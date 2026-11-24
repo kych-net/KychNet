@@ -26,6 +26,8 @@ pub(crate) struct ProjectImportBody {
 pub(crate) struct ProjectUpdateBody {
     description: Option<String>,
     archived: Option<bool>,
+    /// 隐藏项目：只从内容端剔除，Git / MCP / 管理端 / 编辑器等照旧。
+    hidden: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -401,6 +403,14 @@ pub(crate) async fn project_update(
         } else if body.archived == Some(false) {
             crate::project::unarchive_project(&state.pool, id).await?;
         }
+    }
+    if let Some(hidden) = body.hidden {
+        // 隐藏决定项目是否出现在公开站点，与归档同级：仅管理员或创建者可改，
+        // 避免任何登录用户擅自让他人项目从内容端消失。
+        if !user.is_admin && existing.created_by != Some(user.id) {
+            api_reject!(StatusCode::FORBIDDEN, "仅管理员或项目创建者可以隐藏/取消隐藏");
+        }
+        crate::project::set_project_hidden(&state.pool, id, hidden).await?;
     }
     let project = crate::project::update_project(
         &state.pool,

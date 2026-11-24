@@ -154,6 +154,8 @@ function DiffList({ files }: { files: PrDetail["files"] }) {
 export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [showArchived, setShowArchived] = useState(false);
+  // 隐藏项目在管理端始终可见（其它照旧），这个开关只是按隐藏状态过滤列表，方便聚焦。
+  const [showHidden, setShowHidden] = useState(true);
   const { error, notice, setError, setNotice } = useFeedback();
   const confirm = useConfirm();
   const promptText = usePrompt();
@@ -1114,6 +1116,28 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     });
   }
 
+  async function hideProject(hidden: boolean) {
+    if (!selected) return;
+    const project = selected;
+    await projectBusy.run(async () => {
+      if (hidden) {
+        const ok = await confirm(
+          `隐藏项目「${project.slug}」？隐藏后仅从公开站点移除，Git / MCP / 编辑等照旧。`,
+          { title: "隐藏项目", confirmLabel: "隐藏" },
+        );
+        if (!ok) return;
+      }
+      try {
+        const result = await api.updateProject(project.id, { hidden });
+        if (selectedRef.current?.id === project.id) setSelected(result.item);
+        setNotice(hidden ? "项目已隐藏，不再出现在内容端" : "项目已取消隐藏，重新出现在内容端");
+        await refreshProjects();
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    });
+  }
+
   async function deleteProject() {
     if (!selected) return;
     const project = selected;
@@ -1173,6 +1197,7 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
             <div className="project-topbar-title">
               <h3>{selected.slug}</h3>
               <span className="pill pill-branch">{selected.default_branch}</span>
+              {selected.hidden && <span className="pill pill-hidden">已隐藏</span>}
               <code className="project-topbar-path">/项目/{selected.slug}/</code>
             </div>
             {selected.description && (
@@ -1194,6 +1219,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
             </button>
             <button type="button" onClick={() => void editProject()}>
               编辑信息
+            </button>
+            <button type="button" onClick={() => void hideProject(!selected.hidden)}>
+              {selected.hidden ? "取消隐藏" : "隐藏"}
             </button>
             {selected.archived_at ? (
               <>
@@ -1229,6 +1257,14 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
               onChange={(e) => setShowArchived(e.target.checked)}
             />
             显示已归档项目
+          </label>
+          <label className="project-archive-toggle">
+            <input
+              type="checkbox"
+              checked={showHidden}
+              onChange={(e) => setShowHidden(e.target.checked)}
+            />
+            显示已隐藏项目
           </label>
           <div className="project-new-row">
             <button
@@ -1358,23 +1394,26 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
           )}
 
           <ul className="project-list">
-            {projects.map((project) => (
-              <li key={project.id}>
-                <button
-                  type="button"
-                  className={selected?.id === project.id ? "active" : ""}
-                  onClick={() => void selectProject(project)}
-                >
-                  <span className="project-avatar">{project.slug.slice(0, 1).toUpperCase()}</span>
-                  <span className="project-list-copy">
-                    <strong>{project.slug}</strong>
-                    {project.description && <small>{project.description}</small>}
-                  </span>
-                  {project.archived_at && <span className="pill pill-archived">已归档</span>}
-                  <span className="project-chevron" aria-hidden="true">›</span>
-                </button>
-              </li>
-            ))}
+            {projects
+              .filter((project) => showHidden || !project.hidden)
+              .map((project) => (
+                <li key={project.id}>
+                  <button
+                    type="button"
+                    className={selected?.id === project.id ? "active" : ""}
+                    onClick={() => void selectProject(project)}
+                  >
+                    <span className="project-avatar">{project.slug.slice(0, 1).toUpperCase()}</span>
+                    <span className="project-list-copy">
+                      <strong>{project.slug}</strong>
+                      {project.description && <small>{project.description}</small>}
+                    </span>
+                    {project.hidden && <span className="pill pill-hidden">隐藏</span>}
+                    {project.archived_at && <span className="pill pill-archived">已归档</span>}
+                    <span className="project-chevron" aria-hidden="true">›</span>
+                  </button>
+                </li>
+              ))}
           </ul>
         </aside>
 

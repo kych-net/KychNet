@@ -3429,6 +3429,13 @@ code,
   background: transparent;
   border-color: color-mix(in srgb, var(--muted) 35%, transparent);
 }
+/* 已隐藏项目:仅从内容端剔除,Git/MCP/编辑照旧,用琥珀色与归档区分 */
+.pill-hidden {
+  flex: 0 0 auto;
+  color: var(--warning, #b45309);
+  background: color-mix(in srgb, var(--warning, #b45309) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning, #b45309) 45%, transparent);
+}
 .project-archive-toggle {
   display: flex;
   align-items: center;

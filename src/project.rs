@@ -84,6 +84,8 @@ pub struct Project {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub archived_at: Option<DateTime<Utc>>,
+    /// 隐藏项目：仅从内容端（静态站点）剔除，Git / MCP / 管理端 / 编辑器等照旧。
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -891,6 +893,17 @@ pub async fn archive_project(pool: &PgPool, id: Uuid) -> Result<()> {
 pub async fn unarchive_project(pool: &PgPool, id: Uuid) -> Result<()> {
     sqlx::query("UPDATE projects SET archived_at = NULL, updated_at = now() WHERE id = $1")
         .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// 设置项目隐藏状态。与归档不同，隐藏只让项目从内容端（站点构建）消失；
+/// Git 通道、MCP 读写、管理端列表、编辑器与工作流等其它能力一律照旧。
+pub async fn set_project_hidden(pool: &PgPool, id: Uuid, hidden: bool) -> Result<()> {
+    sqlx::query("UPDATE projects SET hidden = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(hidden)
         .execute(pool)
         .await?;
     Ok(())
@@ -2308,7 +2321,13 @@ pub struct ProjectSnapshot {
 }
 
 pub async fn snapshots(pool: &PgPool) -> Result<Vec<ProjectSnapshot>> {
-    let projects = list_projects(pool, false).await?;
+    // 内容端唯一的隐藏过滤点：隐藏项目不进静态站点（页面、图标、项目索引），
+    // 但 Git / MCP / 管理端 / 编辑器等其它通道照旧，因此不能改 list_projects。
+    let projects: Vec<Project> = list_projects(pool, false)
+        .await?
+        .into_iter()
+        .filter(|project| !project.hidden)
+        .collect();
     let mut conn = pool.acquire().await?;
     let mut snapshots = Vec::new();
     for project in projects {

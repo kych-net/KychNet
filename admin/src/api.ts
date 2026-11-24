@@ -151,6 +151,8 @@ export type Project = {
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+  /** 是否在内容端隐藏：隐藏项目只从公开站点剔除，其它照旧。 */
+  hidden: boolean;
 };
 
 export type ProjectDirItem = {
@@ -655,7 +657,10 @@ export const api = {
     ),
   project: (id: string) =>
     request<{ item: Project; branches: string[]; tags: TagInfo[] }>(`/projects/${id}`),
-  updateProject: (id: string, payload: { description?: string; archived?: boolean }) =>
+  updateProject: (
+    id: string,
+    payload: { description?: string; archived?: boolean; hidden?: boolean },
+  ) =>
     request<{ item: Project }>(`/projects/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),

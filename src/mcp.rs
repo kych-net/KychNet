@@ -841,6 +841,7 @@ const MCP_KEY_MAP: &[(&str, &str)] = &[
     ("workflow_dir", "工作流目录"),
     ("created_by", "创建者"),
     ("archived_at", "归档时间"),
+    ("hidden", "是否在内容端隐藏（隐藏项目仍可读写）"),
     ("oid", "对象编号"),
     ("content", "内容"),
     ("commit", "提交"),

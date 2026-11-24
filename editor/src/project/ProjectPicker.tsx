@@ -120,6 +120,7 @@ export function ProjectPicker({
             <span className="page-path">{project.slug}</span>
             <span className="page-meta">
               {project.archived_at && <span className="draft-tag">已归档</span>}
+              {project.hidden && <span className="draft-tag">已隐藏</span>}
               <span className="page-date">{formatTime(project.updated_at).slice(0, 10)}</span>
               <span className="chevron" aria-hidden="true">›</span>
             </span>
