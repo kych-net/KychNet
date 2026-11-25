@@ -158,6 +158,7 @@ export type ServerBuildStatus = {
   out_dir: string;
   timeout_secs: number;
   running: boolean;
+  step_up_required: boolean;
   target: string | null;
   artifact: ServerArtifact | null;
   last: BuildRecord | null;
@@ -509,20 +510,28 @@ export function isStepUpRequired(error: unknown): boolean {
   return error instanceof ApiError && error.status === 403;
 }
 
+async function responseError(response: Response): Promise<ApiError> {
+  const data = await response.json().catch(() => null);
+  return new ApiError(data?.error ?? response.statusText, response.status);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(apiUrl(path), {
     credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
   });
-  if (!response.ok) {
-    const data = await response.json().catch(() => null);
-    throw new ApiError(data?.error ?? response.statusText, response.status);
-  }
+  if (!response.ok) throw await responseError(response);
   if (response.status === 204) {
     return undefined as T;
   }
   return (await response.json()) as T;
+}
+
+async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
+  const response = await fetch(apiUrl(path), { credentials: "include", ...init });
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
 }
 
 export const api = {
@@ -650,11 +659,26 @@ export const api = {
       body: JSON.stringify(site),
     }),
 
-  buildStatus: () => request<BuildStatus>("/admin/rebuild"),
+  buildStatus: (signal?: AbortSignal) => request<BuildStatus>("/admin/rebuild", { signal }),
   rebuild: () => request<BuildStatus>("/admin/rebuild", { method: "POST" }),
-  serverBuildStatus: () => request<ServerBuildStatus>("/system/server-build"),
+  serverBuildStatus: (signal?: AbortSignal) =>
+    request<ServerBuildStatus>("/system/server-build", { signal }),
   startServerBuild: () => request<ServerBuildStatus>("/system/server-build", { method: "POST" }),
-  serverBuildDownloadUrl: () => apiUrl("/system/server-build/download"),
+  downloadServerBuild: async (artifact: ServerArtifact) => {
+    const blob = await requestBlob(
+      `/system/server-build/download?sha256=${encodeURIComponent(artifact.sha256)}`,
+    );
+    if (blob.size !== artifact.size) {
+      throw new ApiError("下载文件大小与构建记录不一致", 409);
+    }
+    if (!crypto.subtle) throw new Error("当前浏览器无法校验下载文件");
+    const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+    const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (sha256 !== artifact.sha256) {
+      throw new ApiError("下载文件 SHA-256 校验失败", 409);
+    }
+    return { blob, filename: artifact.filename };
+  },
 
   projects: (includeArchived = false) =>
     request<{ items: Project[] }>(

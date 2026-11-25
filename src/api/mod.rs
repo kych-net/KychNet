@@ -364,7 +364,7 @@ pub(crate) async fn require_step_up(session: &Session) -> ApiResult<()> {
     if !step_up_fresh(auth_at, Utc::now().timestamp()) {
         api_reject!(
             StatusCode::FORBIDDEN,
-            "修改二次验证或通行密钥需要重新登录确认（登录后的 5 分钟内有效）"
+            "执行敏感操作需要重新验证身份（登录后的 5 分钟内有效）"
         );
     }
     Ok(())

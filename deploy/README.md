@@ -181,7 +181,7 @@ SERVER_BUILD_OUT_DIR=/opt/kych-net/server-builds
 SERVER_BUILD_TIMEOUT_SECS=1800
 ```
 
-运行 `kych-net` 的账号需要能读取源码、写入 Cargo 缓存、`SERVER_BUILD_OUT_DIR` 和临时目录。构建前会重新验证管理员身份；接口不会自动替换或重启线上二进制，下载后仍需按上面的备份与 `install` 流程部署。多次编译只保留最近一份成功产物，失败时可继续下载上一份。源码目录必须是受信任目录：Cargo 依赖与构建脚本会执行代码。
+运行 `kych-net` 的账号需要能读取源码、写入 Cargo 缓存、`SERVER_BUILD_OUT_DIR` 和临时目录。源码目标目录、Cargo 缓存、产物目录和临时目录所在文件系统均需至少剩余 2 GiB；编译固定使用单任务以降低内存峰值，生产环境仍建议配置 cgroup 内存限额。构建前会重新验证管理员身份；接口不会自动替换或重启线上二进制，下载后仍需按上面的备份与 `install` 流程部署。多次编译只保留最近一份成功产物，元数据会持久化并在服务重启后恢复；失败时可继续下载上一份。源码目录必须是受信任目录：Cargo 依赖与构建脚本会执行代码。
 
 ## GitHub Secrets
 

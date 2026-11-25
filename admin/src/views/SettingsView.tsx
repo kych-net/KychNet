@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, BuildStatus, isStepUpRequired, NavLink, ServerBuildStatus } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
 import { useFeedback } from "../hooks/useFeedback";
@@ -34,8 +34,11 @@ export function SettingsView() {
   const [buildError, setBuildError] = useState("");
   const [serverBuild, setServerBuild] = useState<ServerBuildStatus | null>(null);
   const [serverBuildError, setServerBuildError] = useState("");
+  const [serverBuildStarting, setServerBuildStarting] = useState(false);
+  const [serverBuildDownloading, setServerBuildDownloading] = useState(false);
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
+  const serverBuildGeneration = useRef(0);
 
   useEffect(() => {
     api
@@ -51,32 +54,70 @@ export function SettingsView() {
         setNav(result.site.nav);
       })
       .catch((e) => setError((e as Error).message));
-    api.buildStatus().then(setBuild).catch(() => {
+    const controller = new AbortController();
+    const generation = serverBuildGeneration.current;
+    api.buildStatus(controller.signal).then(setBuild).catch(() => {
       // 构建状态只是辅助信息，加载失败不挡设置页
     });
-    api.serverBuildStatus().then(setServerBuild).catch((e) => {
-      setServerBuildError((e as Error).message);
-    });
+    api
+      .serverBuildStatus(controller.signal)
+      .then((result) => {
+        if (generation === serverBuildGeneration.current) {
+          setServerBuild(result);
+          setServerBuildError("");
+        }
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setServerBuildError((e as Error).message);
+      });
+    return () => controller.abort();
   }, []);
 
-  // 任一构建期间每 2 秒轮询一次状态，结束后再拉一次拿到最终结果。
   useEffect(() => {
     if (!build?.running && !serverBuild?.running) return;
-    const timer = setInterval(() => {
-      if (build?.running) {
-        api
-          .buildStatus()
-          .then(setBuild)
-          .catch((e) => setBuildError((e as Error).message));
-      }
-      if (serverBuild?.running) {
-        api
-          .serverBuildStatus()
-          .then(setServerBuild)
-          .catch((e) => setServerBuildError((e as Error).message));
-      }
-    }, 2000);
-    return () => clearInterval(timer);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+
+    async function poll() {
+      const generation = serverBuildGeneration.current;
+      await Promise.all([
+        build?.running
+          ? api
+              .buildStatus(controller.signal)
+              .then((result) => {
+                if (!disposed) {
+                  setBuild(result);
+                  setBuildError("");
+                }
+              })
+              .catch((e) => {
+                if (!disposed) setBuildError((e as Error).message);
+              })
+          : Promise.resolve(),
+        serverBuild?.running
+          ? api
+              .serverBuildStatus(controller.signal)
+              .then((result) => {
+                if (!disposed && generation === serverBuildGeneration.current) {
+                  setServerBuild(result);
+                  setServerBuildError("");
+                }
+              })
+              .catch((e) => {
+                if (!disposed) setServerBuildError((e as Error).message);
+              })
+          : Promise.resolve(),
+      ]);
+      if (!disposed) timer = setTimeout(poll, 2000);
+    }
+
+    void poll();
+    return () => {
+      disposed = true;
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
   }, [build?.running, serverBuild?.running]);
 
   async function triggerRebuild() {
@@ -88,10 +129,35 @@ export function SettingsView() {
     }
   }
 
+  async function refreshServerBuild() {
+    const generation = ++serverBuildGeneration.current;
+    try {
+      const result = await api.serverBuildStatus();
+      if (generation === serverBuildGeneration.current) {
+        setServerBuild(result);
+        setServerBuildError("");
+      }
+    } catch (e) {
+      if (generation === serverBuildGeneration.current) {
+        setServerBuildError((e as Error).message);
+      }
+    }
+  }
+
+  function requestServerBuildAccess() {
+    serverBuildGeneration.current += 1;
+    setPendingAction(() => refreshServerBuild);
+    setStepUpOpen(true);
+  }
+
   async function triggerServerBuild() {
+    if (serverBuildStarting) return;
+    const generation = ++serverBuildGeneration.current;
+    setServerBuildStarting(true);
     setServerBuildError("");
     try {
-      setServerBuild(await api.startServerBuild());
+      const result = await api.startServerBuild();
+      if (generation === serverBuildGeneration.current) setServerBuild(result);
     } catch (e) {
       if (isStepUpRequired(e)) {
         setPendingAction(() => triggerServerBuild);
@@ -99,7 +165,52 @@ export function SettingsView() {
       } else {
         setServerBuildError((e as Error).message);
       }
+    } finally {
+      setServerBuildStarting(false);
     }
+  }
+
+  async function performServerBuildDownload() {
+    const generation = ++serverBuildGeneration.current;
+    setServerBuildDownloading(true);
+    setServerBuildError("");
+    try {
+      const latest = await api.serverBuildStatus();
+      if (generation !== serverBuildGeneration.current) return;
+      setServerBuild(latest);
+      if (latest.step_up_required) {
+        setPendingAction(() => performServerBuildDownload);
+        setStepUpOpen(true);
+        return;
+      }
+      if (!latest.artifact) throw new Error("还没有可下载的二进制");
+      const { blob, filename } = await api.downloadServerBuild(latest.artifact);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if (isStepUpRequired(e)) {
+        setPendingAction(() => performServerBuildDownload);
+        setStepUpOpen(true);
+      } else {
+        setServerBuildError((e as Error).message);
+      }
+    } finally {
+      setServerBuildDownloading(false);
+    }
+  }
+
+  function downloadServerBuild() {
+    if (serverBuild?.step_up_required) {
+      serverBuildGeneration.current += 1;
+      setPendingAction(() => performServerBuildDownload);
+      setStepUpOpen(true);
+      return;
+    }
+    void performServerBuildDownload();
   }
 
   function updateLink(index: number, field: keyof NavLink, value: string) {
@@ -262,22 +373,35 @@ export function SettingsView() {
       )}
       {serverBuild?.available && (
         <p className="hint">
-          源码：<code>{serverBuild.source_dir}</code> · 最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
+          最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
+          {!serverBuild.step_up_required && <> · 源码：<code>{serverBuild.source_dir}</code></>}
         </p>
+      )}
+      {serverBuild?.step_up_required && (
+        <p className="hint">重新验证后可查看源码路径、编译日志和下载产物。</p>
       )}
       <div className="row align">
         <button
           type="button"
           className="primary"
           onClick={triggerServerBuild}
-          disabled={!serverBuild?.available || !!serverBuild?.running}
+          disabled={!serverBuild?.available || !!serverBuild?.running || serverBuildStarting}
         >
-          {serverBuild?.running ? "编译中…" : "编译服务端二进制"}
+          {serverBuild?.running
+            ? "编译中…"
+            : serverBuildStarting
+              ? "正在启动…"
+              : "编译服务端二进制"}
         </button>
+        {serverBuild?.step_up_required && (
+          <button type="button" onClick={requestServerBuildAccess}>
+            重新验证以查看构建详情
+          </button>
+        )}
         {serverBuild?.artifact && (
-          <a href={api.serverBuildDownloadUrl()} download>
-            下载二进制
-          </a>
+          <button type="button" onClick={downloadServerBuild} disabled={serverBuildDownloading}>
+            {serverBuildDownloading ? "正在校验并下载…" : "下载上次成功产物"}
+          </button>
         )}
       </div>
       {serverBuild?.running && <p>服务器正在编译，关闭页面不会中断；重新打开页面可继续查看状态。</p>}
@@ -285,7 +409,7 @@ export function SettingsView() {
         <p>
           上次编译：
           {serverBuild.last.exit_code === null
-            ? "启动失败"
+            ? "构建失败"
             : serverBuild.last.exit_code === 0
               ? "成功"
               : `失败（退出码 ${serverBuild.last.exit_code}）`}
@@ -300,10 +424,13 @@ export function SettingsView() {
           <p className="hint">
             目标平台：<code>{serverBuild.artifact.target}</code> · 版本 {serverBuild.artifact.version}
           </p>
+          <p className="hint">构建于 {formatTime(serverBuild.artifact.built_at)}</p>
           <p className="hint">
             SHA-256：<code>{serverBuild.artifact.sha256}</code>
           </p>
-          {serverBuild.last?.exit_code !== 0 && <p>最近一次编译未成功，当前下载的是上一次成功产物。</p>}
+          {serverBuild.last && serverBuild.last.exit_code !== 0 && (
+            <p>最近一次编译未成功，当前下载的是上一次成功产物。</p>
+          )}
         </div>
       )}
       {!!serverBuild?.last?.tail && <pre className="build-log">{serverBuild.last.tail}</pre>}
