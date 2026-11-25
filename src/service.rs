@@ -1,8 +1,9 @@
 use anyhow::{bail, Context, Result};
+use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::models::{Content, ContentFormat, CreatedInvite, Invite, SiteSettings, User};
@@ -12,6 +13,29 @@ pub fn generate_invite_code() -> String {
     let mut bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut bytes);
     base32::encode(base32::Alphabet::Crockford, &bytes)
+}
+
+/// 普通内容页的 8 位短 UUID。字符集是 base64url(A-Z a-z 0-9 - _，共 64 种)，
+/// 6 字节 CSPRNG 经无填充 base64 编码后正好 8 位，搜索空间 2^48。
+pub fn generate_short_uuid() -> String {
+    let mut bytes = [0u8; 6];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// 在同一事务里分配一个尚未被占用的短 UUID。
+async fn fresh_short_uuid(tx: &mut Transaction<'_, Postgres>) -> Result<String> {
+    for _ in 0..8 {
+        let code = generate_short_uuid();
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM contents WHERE short_uuid = $1)")
+            .bind(&code)
+            .fetch_one(&mut **tx)
+            .await?;
+        if !taken {
+            return Ok(code);
+        }
+    }
+    bail!("无法分配唯一短 UUID")
 }
 
 /// 邀请码只以 SHA-256 摘要入库，与迁移 SQL 的 `encode(digest(...), 'hex')` 一致。
@@ -625,7 +649,7 @@ pub async fn list_content_summaries(
 ) -> Result<Vec<crate::models::ContentSummary>> {
     let limit = limit.clamp(1, 500);
     Ok(sqlx::query_as::<_, crate::models::ContentSummary>(
-        "SELECT id, slug, format, published, created_at, updated_at, rev_seq,
+        "SELECT id, slug, short_uuid, format, published, created_at, updated_at, rev_seq,
                 octet_length(body)::bigint AS size
          FROM contents ORDER BY updated_at DESC LIMIT $1 OFFSET $2",
     )
@@ -812,13 +836,15 @@ pub async fn upsert_content(
             .await?
         }
     } else {
+        let short_uuid = fresh_short_uuid(&mut tx).await?;
         let content = sqlx::query_as::<_, Content>(
-            "INSERT INTO contents (id, slug, format, body, head, published, rev_seq)
-             VALUES ($1, $2, $3, $4, COALESCE($5, ''), $6, 1)
+            "INSERT INTO contents (id, slug, short_uuid, format, body, head, published, rev_seq)
+             VALUES ($1, $2, $3, $4, $5, COALESCE($6, ''), $7, 1)
              RETURNING *",
         )
         .bind(Uuid::new_v4())
         .bind(slug)
+        .bind(&short_uuid)
         .bind(format)
         .bind(body)
         .bind(head)
@@ -845,9 +871,24 @@ pub async fn upsert_content(
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_content_path, parse_expiry, source_path, valid_content_slug, HOME_SLUG,
+        generate_short_uuid, normalize_content_path, parse_expiry, source_path,
+        valid_content_slug, HOME_SLUG,
     };
     use crate::models::ContentFormat;
+
+    #[test]
+    fn short_uuid_is_eight_base64url_chars() {
+        const ALPHABET: &str =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        for _ in 0..200 {
+            let code = generate_short_uuid();
+            assert_eq!(code.len(), 8, "短码必须是 8 字符: {code}");
+            assert!(
+                code.chars().all(|c| ALPHABET.contains(c)),
+                "短码含非法字符: {code}"
+            );
+        }
+    }
 
     #[test]
     fn parses_expiry_specs() {

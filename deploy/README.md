@@ -227,6 +227,11 @@ rsync -az --delete editor/dist/ deploy-admin@<源站IP>:/opt/kych-editor/ \
 以下为 nginx 配置约定，部署后应自行复核：`GET /管理` → `301 /管理/`、
 `/管理/` 下任意深链接回退到管理端 `index.html`、未知 Host 的 80 请求返回 `444`。
 
+`/uuid/` 单独配置了 `Cache-Control: no-cache`（含不带斜杠时的 301）。短码绑定内容
+ID 而非路径，改 slug 后跳转页会更新到新路径；若 CDN 缓存了旧跳转页，短链会指向
+已删除的旧路径而 404，违背短链稳定的意义。因此该目录必须实时回源，EO 控制台
+也不能对它开强制缓存。
+
 ## 只走 HTTPS
 
 源站 80 端口只放行 `/.well-known/acme-challenge/`，其余一律 301 到 HTTPS，

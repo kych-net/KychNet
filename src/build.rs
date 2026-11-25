@@ -447,6 +447,104 @@ fn write_sitemap(out: &Path, cfg: &Config, pages: &[BuiltPage]) -> Result<()> {
     write_raw(out, "sitemap.xml", xml.as_bytes())
 }
 
+/// 短链输出目录。项目页面没有 short_uuid，不参与这里的任何输出。
+const UUID_NAMESPACE: &str = "uuid";
+
+/// 为已发布的普通内容生成 `/uuid/{短码}/` 跳转页与 `/uuid/` 索引页。
+/// `rendered` 是实际渲染成功的页面路径集合，避免给渲染失败的页留下死链。
+fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, String)> {
+    let mut links: Vec<(String, String, String)> = contents
+        .iter()
+        .filter(|c| !c.short_uuid.is_empty() && rendered.contains(&c.slug))
+        .map(|c| {
+            (
+                c.short_uuid.clone(),
+                content_url(&c.slug),
+                source_filename(&c.slug, c.format()),
+            )
+        })
+        .collect();
+    // 按短码排序，索引页顺序稳定；短码本身即唯一键。
+    links.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut pages = Vec::with_capacity(links.len() + 1);
+    for (code, target, title) in &links {
+        let target = escape_html(target);
+        let title = escape_html(title);
+        // 用 DOM 里的链接做跳转，避免把 URL 再转义一次写进 <script> 字符串。
+        let html = format!(
+            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+             <meta http-equiv=\"refresh\" content=\"0;url={target}\">\n\
+             <title>正在跳转…</title>\n</head>\n<body>\n\
+             <p>正在跳转到 <a id=\"target\" href=\"{target}\">{title}</a> …</p>\n\
+             <script>location.replace(document.getElementById('target').href)</script>\n\
+             </body>\n</html>\n"
+        );
+        pages.push((format!("{UUID_NAMESPACE}/{code}/index.html"), html));
+    }
+
+    let mut rows = String::new();
+    for (code, target, title) in &links {
+        rows.push_str(&format!(
+            "      <li><code>{}</code> → <a href=\"{}\">{}</a></li>\n",
+            escape_html(code),
+            escape_html(target),
+            escape_html(title)
+        ));
+    }
+    let index = format!(
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>短链接</title>\n<style>\n\
+         body{{font-family:system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem;line-height:1.7}}\n\
+         li{{margin:.4rem 0}} code{{background:#eee;padding:.1rem .35rem;border-radius:3px}}\n\
+         </style>\n</head>\n<body>\n\
+         <h1>短链接</h1>\n<p>每个普通内容页对应一个 8 位短码，访问 <code>/uuid/短码/</code> 即可跳转。</p>\n\
+         <ul>\n{rows}      </ul>\n</body>\n</html>\n"
+    );
+    pages.push((format!("{UUID_NAMESPACE}/index.html"), index));
+    pages
+}
+
+/// 单页构建后同步短链产物：覆盖仍有效的跳转页，删除已失效的旧产物。
+fn sync_uuid_pages(out: &Path, contents: &[Content]) -> Result<()> {
+    let rendered: HashSet<String> = contents.iter().map(|c| c.slug.clone()).collect();
+    let pages = uuid_pages(contents, &rendered);
+    let mut keep: HashSet<String> = pages.iter().map(|(slug, _)| slug.clone()).collect();
+
+    for (slug, html) in &pages {
+        write_raw(out, slug, html.as_bytes())?;
+    }
+
+    let dir = out.join(UUID_NAMESPACE);
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            let index = path.join("index.html");
+            if !index.exists() {
+                continue;
+            }
+            let slug = format!("{UUID_NAMESPACE}/{name}/index.html");
+            if !keep.remove(&slug) {
+                std::fs::remove_file(&index)?;
+                let _ = std::fs::remove_dir(&path);
+            }
+        } else if path.is_file() {
+            let slug = format!("{UUID_NAMESPACE}/{name}");
+            if !keep.remove(&slug) {
+                std::fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 清理 macOS 在资源文件旁生成的 AppleDouble (`._*`)。
 fn remove_appledouble(out: &Path) -> Result<()> {
     fn walk(dir: &Path) -> std::io::Result<()> {
@@ -659,6 +757,8 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                     contents.push(Content {
                         id: Uuid::new_v4(),
                         slug: slug.clone(),
+                        // 项目页面不参与短 UUID：空串让构建层跳过它们。
+                        short_uuid: String::new(),
                         format: format.as_str().to_string(),
                         body,
                         head: String::new(),
@@ -870,6 +970,10 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
     let mut pages: Vec<BuiltPage> = ordered.into_iter().map(|(_, page)| page).collect();
     cache.sweep(&used_keys);
 
+    // 短 UUID 只给成功渲染的普通内容页：项目页 short_uuid 为空，自动排除。
+    let rendered: HashSet<String> = pages.iter().map(|page| page.slug.clone()).collect();
+    let uuid_output = uuid_pages(&contents, &rendered);
+
     // /项目/ 索引页由项目列表自动生成，不允许被普通内容占用。
     if !snapshots.is_empty() {
         let index_slug = format!("{}/index.html", crate::project::PROJECT_NAMESPACE);
@@ -948,6 +1052,9 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             outputs.push(pdf_path(&page.slug));
         }
     }
+    for (slug, _) in &uuid_output {
+        outputs.push(slug.clone());
+    }
     outputs.push(service::HOME_SLUG.to_string());
     for slug in &outputs {
         safe_output_path(out, slug)?;
@@ -992,6 +1099,9 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             std::fs::write(&pdf_target, pdf)?;
             make_public(&pdf_target, false)?;
         }
+    }
+    for (slug, html) in &uuid_output {
+        write_raw(out, slug, html.as_bytes())?;
     }
     // 项目资产（SVG/未知扩展名文件）按原路径输出，可能撞上页面产物：
     // 仓库里的 x.pdf 会覆盖 x.typ 编译出的 PDF。页面产物优先，冲突资产跳过。
@@ -1102,6 +1212,7 @@ pub async fn run_one(
             bail!("主页不能被删除或取消发布");
         }
         remove_output(out, only)?;
+        sync_uuid_pages(out, &contents)?;
         return Ok(());
     };
 
@@ -1192,6 +1303,7 @@ pub async fn run_one(
         std::fs::write(&pdf_target, pdf)?;
         make_public(&pdf_target, false)?;
     }
+    sync_uuid_pages(out, &contents)?;
     Ok(())
 }
 
@@ -1281,6 +1393,43 @@ mod tests {
 
     fn settings() -> SiteSettings {
         SiteSettings::default()
+    }
+
+    fn sample_content(slug: &str, short_uuid: &str) -> Content {
+        Content {
+            id: Uuid::new_v4(),
+            slug: slug.to_string(),
+            short_uuid: short_uuid.to_string(),
+            format: "markdown".into(),
+            body: String::new(),
+            head: String::new(),
+            published: true,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            rev_seq: 0,
+        }
+    }
+
+    #[test]
+    fn uuid_pages_only_cover_regular_rendered_pages() {
+        let regular = sample_content("xef/index.html", "Abc123_-");
+        let project = sample_content("项目/demo/说明.html", "");
+        let unrendered = sample_content("broken.html", "Zz_98765");
+        let rendered: HashSet<String> = ["xef/index.html", "项目/demo/说明.html"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let pages = uuid_pages(&[regular, project, unrendered], &rendered);
+        assert_eq!(pages.len(), 2, "一个跳转页 + 一个索引页");
+        assert_eq!(pages[0].0, "uuid/Abc123_-/index.html");
+        assert!(pages[0]
+            .1
+            .contains("http-equiv=\"refresh\" content=\"0;url=/xef/\""));
+        assert!(pages[0].1.contains("location.replace"));
+        assert_eq!(pages[1].0, "uuid/index.html");
+        assert!(!pages[1].1.contains("项目/demo"));
+        assert!(!pages[1].1.contains("Zz_98765"));
     }
 
     #[test]
@@ -1395,6 +1544,7 @@ mod tests {
         let content = |slug: &str, _title: &str| Content {
             id: uuid::Uuid::new_v4(),
             slug: slug.to_string(),
+            short_uuid: String::new(),
             format: "markdown".into(),
             body: String::new(),
             head: String::new(),

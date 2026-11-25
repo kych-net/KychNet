@@ -214,6 +214,8 @@ impl ContentFormat {
 pub struct Content {
     pub id: Uuid,
     pub slug: String,
+    /// 8 位短 UUID（base64url 字符集），用于 /uuid/{code} 短链。
+    pub short_uuid: String,
     pub format: String,
     pub body: String,
     pub published: bool,
@@ -235,6 +237,7 @@ pub struct Content {
 pub struct ContentSummary {
     pub id: Uuid,
     pub slug: String,
+    pub short_uuid: String,
     pub format: String,
     pub published: bool,
     pub created_at: DateTime<Utc>,
