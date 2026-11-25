@@ -3,7 +3,7 @@ use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::models::{Content, ContentFormat, CreatedInvite, Invite, SiteSettings, User};
@@ -21,21 +21,6 @@ pub fn generate_short_uuid() -> String {
     let mut bytes = [0u8; 6];
     rand::thread_rng().fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-/// 在同一事务里分配一个尚未被占用的短 UUID。
-async fn fresh_short_uuid(tx: &mut Transaction<'_, Postgres>) -> Result<String> {
-    for _ in 0..8 {
-        let code = generate_short_uuid();
-        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM contents WHERE short_uuid = $1)")
-            .bind(&code)
-            .fetch_one(&mut **tx)
-            .await?;
-        if !taken {
-            return Ok(code);
-        }
-    }
-    bail!("无法分配唯一短 UUID")
 }
 
 /// 邀请码只以 SHA-256 摘要入库，与迁移 SQL 的 `encode(digest(...), 'hex')` 一致。
@@ -67,6 +52,9 @@ pub fn parse_expiry(spec: &str) -> Result<Option<DateTime<Utc>>> {
 /// 网站主页在数据库里的固定路径。它可编辑，但不可删除。
 pub const HOME_SLUG: &str = "index.html";
 
+/// 短链接产物独占的顶层命名空间。
+pub const UUID_NAMESPACE: &str = "uuid";
+
 const MAX_PATH_BYTES: usize = 512;
 const MAX_SEGMENT_BYTES: usize = 200;
 
@@ -91,11 +79,12 @@ pub fn valid_content_slug(slug: &str) -> bool {
     if segments.is_empty() || segments.iter().any(|s| !valid_segment(s)) {
         return false;
     }
-    // `/api`、`/css` 与 `/管理` 是保留命名空间：前两者是后端接口与样式，
-    // `/管理` 被 nginx 优先匹配到管理端 SPA，内容写进去会被遮蔽。
+    // `/api`、`/css`、`/管理` 与 `/uuid` 是保留命名空间：前两者是后端接口与样式，
+    // `/管理` 被 nginx 优先匹配到管理端 SPA，`/uuid` 由短链构建独占。
     !segments[0].eq_ignore_ascii_case("api")
         && !segments[0].eq_ignore_ascii_case("css")
         && segments[0] != "管理"
+        && !segments[0].eq_ignore_ascii_case(UUID_NAMESPACE)
 }
 
 /// 校验原始 SVG 路径（数据库里的输出路径，例如 `media/logo.svg`）。
@@ -111,6 +100,7 @@ pub fn valid_svg_slug(slug: &str) -> bool {
         && segments.iter().all(|segment| valid_segment(segment))
         && !segments[0].eq_ignore_ascii_case("api")
         && !segments[0].eq_ignore_ascii_case("css")
+        && !segments[0].eq_ignore_ascii_case(UUID_NAMESPACE)
 }
 
 /// 校验 `/css/...css` 路径（数据库里的输出路径，例如 `css/theme.css`）。
@@ -181,7 +171,7 @@ pub async fn cleanup_legacy_root_indexes(pool: &PgPool) -> Result<Vec<String>> {
 /// - 同一路径只能存在一条记录，因此 `.html/.md/.typ` 天然互斥；
 /// - 扩展名和请求格式不一致时直接报错，避免静默改格式；
 /// - 网站根目录只允许 `index.html`，其它格式的 index 一律拒绝；其它目录不限制；
-/// - `/api` 与 `/api/...` 保留，拒绝写入。
+/// - `/api`、`/css`、`/管理` 与 `/uuid` 命名空间保留，拒绝写入。
 pub fn normalize_content_path(
     input: &str,
     requested: ContentFormat,
@@ -314,7 +304,7 @@ pub fn normalize_content_path(
         bail!("路径不能超过 {MAX_PATH_BYTES} 字节");
     }
     if !valid_content_slug(&slug) {
-        bail!("路径只能包含 Unicode 字母/数字、-、_ 和 /，且不能使用 /api 保留路径");
+        bail!("路径只能包含 Unicode 字母/数字、-、_ 和 /，且不能使用 /api、/css、/管理 或 /uuid 保留路径");
     }
     let format = if slug == HOME_SLUG {
         requested
@@ -836,21 +826,29 @@ pub async fn upsert_content(
             .await?
         }
     } else {
-        let short_uuid = fresh_short_uuid(&mut tx).await?;
-        let content = sqlx::query_as::<_, Content>(
-            "INSERT INTO contents (id, slug, short_uuid, format, body, head, published, rev_seq)
-             VALUES ($1, $2, $3, $4, $5, COALESCE($6, ''), $7, 1)
-             RETURNING *",
-        )
-        .bind(Uuid::new_v4())
-        .bind(slug)
-        .bind(&short_uuid)
-        .bind(format)
-        .bind(body)
-        .bind(head)
-        .bind(published)
-        .fetch_one(&mut *tx)
-        .await?;
+        let id = Uuid::new_v4();
+        let mut content = None;
+        for _ in 0..8 {
+            content = sqlx::query_as::<_, Content>(
+                "INSERT INTO contents (id, slug, short_uuid, format, body, head, published, rev_seq)
+                 VALUES ($1, $2, $3, $4, $5, COALESCE($6, ''), $7, 1)
+                 ON CONFLICT (short_uuid) DO NOTHING
+                 RETURNING *",
+            )
+            .bind(id)
+            .bind(slug)
+            .bind(generate_short_uuid())
+            .bind(format)
+            .bind(body)
+            .bind(head)
+            .bind(published)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if content.is_some() {
+                break;
+            }
+        }
+        let content = content.context("无法分配唯一短 UUID")?;
         // 新内容的第一版就是全文基线。
         crate::history::record_full_baseline(
             &mut tx,
@@ -968,6 +966,9 @@ mod tests {
             ("/api", ContentFormat::Html),
             ("/api/index.html", ContentFormat::Html),
             ("/API/foo", ContentFormat::Html),
+            ("/uuid/index", ContentFormat::Html),
+            ("/UUID/short", ContentFormat::Html),
+            ("/uuid/logo.svg", ContentFormat::Svg),
             ("/a//b", ContentFormat::Html),
             ("/a/../b", ContentFormat::Html),
             ("/a/./b", ContentFormat::Html),
@@ -997,6 +998,8 @@ mod tests {
             "xef/index.html",
             "reff/93df/l.html",
             "apiary.html",
+            "uuid.html",
+            "uuidary/page.html",
         ] {
             assert!(valid_content_slug(slug), "应当允许: {slug:?}");
         }
@@ -1019,6 +1022,8 @@ mod tests {
             "api.html",
             "API/index.html",
             "css/index.html",
+            "uuid/index.html",
+            "UUID/page.html",
             "😀.html",
         ] {
             assert!(!valid_content_slug(slug), "应当拒绝: {slug:?}");
@@ -1055,6 +1060,8 @@ mod tests {
         );
         assert!(super::valid_svg_slug("media/logo.svg"));
         assert!(!super::valid_svg_slug("api/logo.svg"));
+        assert!(!super::valid_svg_slug("uuid/logo.svg"));
+        assert!(!super::valid_svg_slug("UUID/logo.svg"));
     }
 
     #[test]

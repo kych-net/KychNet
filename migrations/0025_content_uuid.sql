@@ -2,7 +2,16 @@
 -- 字符集是 base64url: A-Z a-z 0-9 - _ (共 64 种),编码 6 字节随机数得到 8 位,
 -- 搜索空间 2^48。项目页面来自 /项目/ 下的 Git 仓库,不存 contents 表,
 -- 因此不会获得短 UUID。
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- /uuid/ 由短链产物独占；已有内容占用时终止迁移，避免构建清理误删。
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM contents WHERE lower(split_part(slug, '/', 1)) = 'uuid'
+    ) THEN
+        RAISE EXCEPTION 'contents 中存在 /uuid/ 路径，请先迁移这些内容后再启用短链接';
+    END IF;
+END $$;
 
 ALTER TABLE contents ADD COLUMN IF NOT EXISTS short_uuid TEXT;
 
@@ -11,7 +20,7 @@ ALTER TABLE contents ADD COLUMN IF NOT EXISTS short_uuid TEXT;
 UPDATE contents
 SET short_uuid = translate(
     encode(
-        substring(decode(md5(id::text || encode(gen_random_bytes(8), 'hex')), 'hex') from 1 for 6),
+        substring(decode(md5(id::text || gen_random_uuid()::text), 'hex') from 1 for 6),
         'base64'
     ),
     '+/', '-_'
@@ -27,7 +36,7 @@ BEGIN
         UPDATE contents
         SET short_uuid = translate(
             encode(
-                substring(decode(md5(id::text || encode(gen_random_bytes(8), 'hex')), 'hex') from 1 for 6),
+                substring(decode(md5(id::text || gen_random_uuid()::text), 'hex') from 1 for 6),
                 'base64'
             ),
             '+/', '-_'

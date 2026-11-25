@@ -8,6 +8,7 @@ use uuid::Uuid;
 use ftml::data::PageRef;
 
 use crate::models::{Content, ContentFormat, SiteSettings};
+use crate::service::UUID_NAMESPACE;
 use crate::{config::Config, render, service};
 
 #[derive(Template)]
@@ -447,9 +448,6 @@ fn write_sitemap(out: &Path, cfg: &Config, pages: &[BuiltPage]) -> Result<()> {
     write_raw(out, "sitemap.xml", xml.as_bytes())
 }
 
-/// 短链输出目录。项目页面没有 short_uuid，不参与这里的任何输出。
-const UUID_NAMESPACE: &str = "uuid";
-
 /// 为已发布的普通内容生成 `/uuid/{短码}/` 跳转页与 `/uuid/` 索引页。
 /// `rendered` 是实际渲染成功的页面路径集合，避免给渲染失败的页留下死链。
 fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, String)> {
@@ -507,9 +505,24 @@ fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, 
     pages
 }
 
+fn is_short_uuid_code(code: &str) -> bool {
+    code.len() == 8
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// 单页构建后同步短链产物：覆盖仍有效的跳转页，删除已失效的旧产物。
 fn sync_uuid_pages(out: &Path, contents: &[Content]) -> Result<()> {
-    let rendered: HashSet<String> = contents.iter().map(|c| c.slug.clone()).collect();
+    let rendered: HashSet<String> = contents
+        .iter()
+        .filter(|content| {
+            safe_output_path(out, &content.slug)
+                .map(|path| path.is_file())
+                .unwrap_or(false)
+        })
+        .map(|content| content.slug.clone())
+        .collect();
     let pages = uuid_pages(contents, &rendered);
     let mut keep: HashSet<String> = pages.iter().map(|(slug, _)| slug.clone()).collect();
 
@@ -525,7 +538,7 @@ fn sync_uuid_pages(out: &Path, contents: &[Content]) -> Result<()> {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() {
+        if path.is_dir() && is_short_uuid_code(&name) {
             let index = path.join("index.html");
             if !index.exists() {
                 continue;
@@ -534,11 +547,6 @@ fn sync_uuid_pages(out: &Path, contents: &[Content]) -> Result<()> {
             if !keep.remove(&slug) {
                 std::fs::remove_file(&index)?;
                 let _ = std::fs::remove_dir(&path);
-            }
-        } else if path.is_file() {
-            let slug = format!("{UUID_NAMESPACE}/{name}");
-            if !keep.remove(&slug) {
-                std::fs::remove_file(&path)?;
             }
         }
     }
@@ -1430,6 +1438,31 @@ mod tests {
         assert_eq!(pages[1].0, "uuid/index.html");
         assert!(!pages[1].1.contains("项目/demo"));
         assert!(!pages[1].1.contains("Zz_98765"));
+    }
+
+    #[test]
+    fn sync_uuid_pages_uses_existing_outputs_and_preserves_unmanaged_files() {
+        let base = std::env::temp_dir().join(format!("kych-net-uuid-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let uuid = base.join("uuid");
+        std::fs::create_dir_all(uuid.join("Abc123_-")).unwrap();
+        std::fs::write(uuid.join("Abc123_-/index.html"), "old").unwrap();
+        std::fs::write(uuid.join("keep.html"), "keep").unwrap();
+        std::fs::create_dir_all(uuid.join("notes")).unwrap();
+        std::fs::write(uuid.join("notes/index.html"), "keep").unwrap();
+        std::fs::write(base.join("ready.html"), "ready").unwrap();
+
+        let ready = sample_content("ready.html", "Ready123");
+        let missing = sample_content("missing.html", "Missing1");
+        sync_uuid_pages(&base, &[ready, missing]).unwrap();
+
+        assert!(!uuid.join("Abc123_-/index.html").exists());
+        assert!(uuid.join("Ready123/index.html").exists());
+        assert!(!uuid.join("Missing1/index.html").exists());
+        assert!(uuid.join("keep.html").exists());
+        assert!(uuid.join("notes/index.html").exists());
+        assert!(uuid.join("index.html").exists());
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
