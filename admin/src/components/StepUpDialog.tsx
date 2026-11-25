@@ -135,7 +135,7 @@ export function StepUpDialog({ open, onClose, onSuccess }: Props) {
       >
         <h3 id="step-up-title">重新验证身份</h3>
         <p className="hint">
-          修改二次验证或通行密钥前需要确认是你本人；验证成功后 5 分钟内有效。
+          执行敏感操作前需要确认是你本人；验证成功后 5 分钟内有效。
         </p>
         <div className="tabs">
           <button

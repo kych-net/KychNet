@@ -1,10 +1,22 @@
 import { useEffect, useState } from "react";
-import { api, BuildStatus, NavLink } from "../api";
+import { api, BuildStatus, isStepUpRequired, NavLink, ServerBuildStatus } from "../api";
+import { StepUpDialog } from "../components/StepUpDialog";
 import { useFeedback } from "../hooks/useFeedback";
 import { useBusy } from "../hooks/useBusy";
 
 function formatTime(ts: number): string {
   return new Date(ts * 1000).toLocaleString();
+}
+
+function formatBytes(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
 export function SettingsView() {
@@ -20,6 +32,10 @@ export function SettingsView() {
   const { busy, run } = useBusy();
   const [build, setBuild] = useState<BuildStatus | null>(null);
   const [buildError, setBuildError] = useState("");
+  const [serverBuild, setServerBuild] = useState<ServerBuildStatus | null>(null);
+  const [serverBuildError, setServerBuildError] = useState("");
+  const [stepUpOpen, setStepUpOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     api
@@ -38,19 +54,30 @@ export function SettingsView() {
     api.buildStatus().then(setBuild).catch(() => {
       // 构建状态只是辅助信息，加载失败不挡设置页
     });
+    api.serverBuildStatus().then(setServerBuild).catch((e) => {
+      setServerBuildError((e as Error).message);
+    });
   }, []);
 
-  // 构建期间每 2 秒轮询一次状态，结束后再拉一次拿到最终结果。
+  // 任一构建期间每 2 秒轮询一次状态，结束后再拉一次拿到最终结果。
   useEffect(() => {
-    if (!build?.running) return;
+    if (!build?.running && !serverBuild?.running) return;
     const timer = setInterval(() => {
-      api
-        .buildStatus()
-        .then(setBuild)
-        .catch((e) => setBuildError((e as Error).message));
+      if (build?.running) {
+        api
+          .buildStatus()
+          .then(setBuild)
+          .catch((e) => setBuildError((e as Error).message));
+      }
+      if (serverBuild?.running) {
+        api
+          .serverBuildStatus()
+          .then(setServerBuild)
+          .catch((e) => setServerBuildError((e as Error).message));
+      }
     }, 2000);
     return () => clearInterval(timer);
-  }, [build?.running]);
+  }, [build?.running, serverBuild?.running]);
 
   async function triggerRebuild() {
     setBuildError("");
@@ -58,6 +85,20 @@ export function SettingsView() {
       setBuild(await api.rebuild());
     } catch (e) {
       setBuildError((e as Error).message);
+    }
+  }
+
+  async function triggerServerBuild() {
+    setServerBuildError("");
+    try {
+      setServerBuild(await api.startServerBuild());
+    } catch (e) {
+      if (isStepUpRequired(e)) {
+        setPendingAction(() => triggerServerBuild);
+        setStepUpOpen(true);
+      } else {
+        setServerBuildError((e as Error).message);
+      }
     }
   }
 
@@ -209,6 +250,77 @@ export function SettingsView() {
       {build?.last?.exit_code != null && build.last.exit_code !== 0 && (
         <pre className="build-log">{build.last.tail || "（无输出）"}</pre>
       )}
+
+      <h3>服务端二进制</h3>
+      <p className="hint">
+        在服务器上执行 <code>cargo build --release --locked</code>，编译当前源码并下载本机平台的
+        <code>kych-net</code>。构建不会替换正在运行的程序；部署前请校验 SHA-256 并备份旧版本。
+      </p>
+      {serverBuildError && <p className="error" role="alert">{serverBuildError}</p>}
+      {serverBuild && !serverBuild.available && (
+        <p className="error">{serverBuild.unavailable_reason || "当前服务器不支持二进制构建"}</p>
+      )}
+      {serverBuild?.available && (
+        <p className="hint">
+          源码：<code>{serverBuild.source_dir}</code> · 最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
+        </p>
+      )}
+      <div className="row align">
+        <button
+          type="button"
+          className="primary"
+          onClick={triggerServerBuild}
+          disabled={!serverBuild?.available || !!serverBuild?.running}
+        >
+          {serverBuild?.running ? "编译中…" : "编译服务端二进制"}
+        </button>
+        {serverBuild?.artifact && (
+          <a href={api.serverBuildDownloadUrl()} download>
+            下载二进制
+          </a>
+        )}
+      </div>
+      {serverBuild?.running && <p>服务器正在编译，关闭页面不会中断；重新打开页面可继续查看状态。</p>}
+      {serverBuild?.last && !serverBuild.running && (
+        <p>
+          上次编译：
+          {serverBuild.last.exit_code === null
+            ? "启动失败"
+            : serverBuild.last.exit_code === 0
+              ? "成功"
+              : `失败（退出码 ${serverBuild.last.exit_code}）`}
+          {serverBuild.last.finished_at !== null && <>，{formatTime(serverBuild.last.finished_at)} 结束</>}
+        </p>
+      )}
+      {serverBuild?.artifact && (
+        <div className="settings-panel">
+          <p>
+            <code>{serverBuild.artifact.filename}</code> · {formatBytes(serverBuild.artifact.size)}
+          </p>
+          <p className="hint">
+            目标平台：<code>{serverBuild.artifact.target}</code> · 版本 {serverBuild.artifact.version}
+          </p>
+          <p className="hint">
+            SHA-256：<code>{serverBuild.artifact.sha256}</code>
+          </p>
+          {serverBuild.last?.exit_code !== 0 && <p>最近一次编译未成功，当前下载的是上一次成功产物。</p>}
+        </div>
+      )}
+      {!!serverBuild?.last?.tail && <pre className="build-log">{serverBuild.last.tail}</pre>}
+
+      <StepUpDialog
+        open={stepUpOpen}
+        onClose={() => {
+          setStepUpOpen(false);
+          setPendingAction(null);
+        }}
+        onSuccess={() => {
+          setStepUpOpen(false);
+          const action = pendingAction;
+          setPendingAction(null);
+          if (action) void action();
+        }}
+      />
     </section>
   );
 }

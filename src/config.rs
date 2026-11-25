@@ -19,6 +19,12 @@ pub struct Config {
     /// 站点产物输出目录，`build` 子命令与管理端触发的重建共用这个路径。
     /// serve 进程需要知道它，才能把重建请求落在对的地方。
     pub build_out_dir: PathBuf,
+    /// 服务端二进制构建所使用的 Rust 源码目录。
+    pub server_build_source_dir: PathBuf,
+    /// 编译完成后供管理员下载的二进制存放目录。
+    pub server_build_out_dir: PathBuf,
+    /// 单次服务端二进制构建的最长运行时间（秒）。
+    pub server_build_timeout_secs: u64,
     /// 是否信任 `X-Forwarded-For`。只有当服务确实只经由可信 CDN/反代进来时才开。
     pub trust_proxy_headers: bool,
     /// Git LFS 二进制对象的落盘根目录。
@@ -91,6 +97,9 @@ impl Config {
             webauthn_rp_name: env_or("WEBAUTHN_RP_NAME", ""),
             content_root: PathBuf::from(env_or("CONTENT_ROOT", "content")),
             build_out_dir: PathBuf::from(env_or("BUILD_OUT_DIR", "dist")),
+            server_build_source_dir: PathBuf::from(env_or("SERVER_BUILD_SOURCE_DIR", ".")),
+            server_build_out_dir: PathBuf::from(env_or("SERVER_BUILD_OUT_DIR", "server-builds")),
+            server_build_timeout_secs: env_num("SERVER_BUILD_TIMEOUT_SECS", 1800).clamp(60, 86_400),
             trust_proxy_headers: env_flag("TRUST_PROXY_HEADERS"),
             lfs_root: PathBuf::from(env_or("LFS_ROOT", "lfs")),
             git_root: PathBuf::from(env_or("GIT_ROOT", "git-objects")),

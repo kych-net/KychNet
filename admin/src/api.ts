@@ -142,6 +142,27 @@ export type BuildStatus = {
   last: BuildRecord | null;
 };
 
+export type ServerArtifact = {
+  filename: string;
+  version: string;
+  target: string;
+  size: number;
+  sha256: string;
+  built_at: number;
+};
+
+export type ServerBuildStatus = {
+  available: boolean;
+  unavailable_reason: string | null;
+  source_dir: string;
+  out_dir: string;
+  timeout_secs: number;
+  running: boolean;
+  target: string | null;
+  artifact: ServerArtifact | null;
+  last: BuildRecord | null;
+};
+
 export type Project = {
   id: string;
   slug: string;
@@ -631,6 +652,9 @@ export const api = {
 
   buildStatus: () => request<BuildStatus>("/admin/rebuild"),
   rebuild: () => request<BuildStatus>("/admin/rebuild", { method: "POST" }),
+  serverBuildStatus: () => request<ServerBuildStatus>("/system/server-build"),
+  startServerBuild: () => request<ServerBuildStatus>("/system/server-build", { method: "POST" }),
+  serverBuildDownloadUrl: () => apiUrl("/system/server-build/download"),
 
   projects: (includeArchived = false) =>
     request<{ items: Project[] }>(

@@ -129,6 +129,9 @@ Origin 白名单的等值比较基准，写成已停用的域名会让管理端�
 | `ADMIN_URL` | `https://kych.net/管理/`（可省略） | 页面里「管理端」按钮的地址，允许带子路径；缺省由 `ADMIN_ORIGIN` 拼出 `/管理/` |
 | `WEBAUTHN_ORIGIN` | `https://kych.net` | WebAuthn 校验的 origin |
 | `WEBAUTHN_RP_ID` | `kych.net` | 通行密钥的绑定域，不要写成子域 |
+| `SERVER_BUILD_SOURCE_DIR` | `.` | 管理端编译服务端二进制时使用的 Rust 源码目录 |
+| `SERVER_BUILD_OUT_DIR` | `server-builds` | 编译完成后供管理员下载的产物目录 |
+| `SERVER_BUILD_TIMEOUT_SECS` | `1800` | 单次二进制构建超时，允许 60–86400 秒 |
 
 `ADMIN_ORIGIN` 与 `ADMIN_URL` 分开是必要的：前者参与等值比较，一旦带上 `/管理/`
 就再也匹配不上浏览器发来的 `Origin: https://kych.net`，会导致所有写请求被拒。
@@ -166,6 +169,19 @@ ssh root@<源站IP> "sudo -u kych-net bash -c 'cd /opt/kych-net && ./kych-net bu
 ```
 
 替换二进制不会动 `.env`；若本次改了配置项，需同步修改 `/opt/kych-net/.env` 并重启。
+
+### 从管理端直接编译
+
+服务器装有 Rust 工具链且源码位于本机时，可在「站点设置 → 服务端二进制」直接编译并下载，无需经过 GitHub Actions：
+
+```bash
+# 源码与运行目录分开时，显式指定源码位置
+SERVER_BUILD_SOURCE_DIR=/opt/kych-net-src
+SERVER_BUILD_OUT_DIR=/opt/kych-net/server-builds
+SERVER_BUILD_TIMEOUT_SECS=1800
+```
+
+运行 `kych-net` 的账号需要能读取源码、写入 Cargo 缓存、`SERVER_BUILD_OUT_DIR` 和临时目录。构建前会重新验证管理员身份；接口不会自动替换或重启线上二进制，下载后仍需按上面的备份与 `install` 流程部署。多次编译只保留最近一份成功产物，失败时可继续下载上一份。源码目录必须是受信任目录：Cargo 依赖与构建脚本会执行代码。
 
 ## GitHub Secrets
 
