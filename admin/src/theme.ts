@@ -1,6 +1,7 @@
 export type Theme = "light" | "dark";
 
-const STORAGE_KEY = "kych-net-admin-theme";
+// 与内容站、短链页共用同一个主题键：在一处切换，全站观感一致。
+const STORAGE_KEY = "kych-net-theme";
 
 export function readTheme(): Theme {
   const saved = localStorage.getItem(STORAGE_KEY);

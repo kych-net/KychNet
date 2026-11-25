@@ -448,6 +448,342 @@ fn write_sitemap(out: &Path, cfg: &Config, pages: &[BuiltPage]) -> Result<()> {
     write_raw(out, "sitemap.xml", xml.as_bytes())
 }
 
+/// 短链页与内容站共用同一套「晨昏」主题。这里内联的样式与主题脚本刻意跟
+/// `templates/layout.html` 保持一致：短链产物是纯静态文件，不依赖后端模板渲染，
+/// 但配色、顶栏渐变线和深浅切换必须像内容站的一部分。
+/// 主题键沿用内容站的 `kych-net-theme`，在一处切换后各页面观感统一。
+const UUID_THEME_CSS: &str = r#"
+:root {
+  --bg: #faf8f5;
+  --panel: #ffffff;
+  --panel-soft: #f6f3ee;
+  --text: #26221e;
+  --muted: #7c756c;
+  --border: #e9e3da;
+  --border-strong: #dcd4c8;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: #fbf1e3;
+  --accent-2: #6d5ce7;
+  --dawn: #f59e0b;
+  --dusk: #6366f1;
+  --glow: rgba(245, 158, 11, 0.10);
+  --code-bg: #f7f5f1;
+  --shadow-sm: 0 1px 2px rgba(40, 30, 20, 0.05);
+  --shadow-md: 0 12px 30px rgba(40, 30, 20, 0.10);
+  --radius: 12px;
+  --serif: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", serif;
+  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --bg: #10131c;
+  --panel: #171c27;
+  --panel-soft: #1c2230;
+  --text: #e9e7e2;
+  --muted: #9a9aa6;
+  --border: #2a3140;
+  --border-strong: #384156;
+  --accent: #f0b057;
+  --accent-hover: #f7c982;
+  --accent-soft: #2a2216;
+  --accent-2: #a78bfa;
+  --dawn: #fbbf24;
+  --dusk: #818cf8;
+  --glow: rgba(99, 102, 241, 0.14);
+  --code-bg: #1b2130;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.38);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 460px at 50% -140px, var(--glow), transparent 72%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.8;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  min-height: 3.9rem;
+  padding: 0.6rem clamp(1rem, 3vw, 2rem);
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  backdrop-filter: blur(8px) saturate(1.3);
+  -webkit-backdrop-filter: blur(8px) saturate(1.3);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
+  box-shadow: var(--shadow-sm);
+  z-index: 30;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .topbar { background: var(--panel); }
+}
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--dusk), var(--accent-2) 48%, var(--dawn));
+  opacity: 0.66;
+  pointer-events: none;
+}
+.brand { display: flex; align-items: center; gap: 0.55rem; color: var(--text); text-decoration: none; font-weight: 600; }
+.brand-mark {
+  width: 2.25rem; height: 2.25rem; border-radius: 10px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--dusk), var(--accent-2) 55%, var(--dawn));
+  color: #fff;
+  font-weight: 800; font-size: 0.9rem;
+  box-shadow: var(--shadow-sm);
+}
+.actions { display: flex; align-items: center; gap: 0.55rem; margin-left: auto; }
+.actions button, .actions .btn {
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 0.4rem 0.85rem;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+.actions button:hover, .actions .btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.actions button:active, .actions .btn:active { transform: translateY(1px); }
+#theme-toggle::before {
+  content: "";
+  display: inline-block;
+  width: 0.8rem; height: 0.8rem;
+  margin-right: 0.4rem;
+  vertical-align: -0.02rem;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: inset -0.32rem 0 0 0 var(--panel);
+}
+[data-theme="light"] #theme-toggle::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.actions .btn {
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  border-color: transparent;
+  color: #fff;
+}
+[data-theme="dark"] .actions .btn { color: #1a1204; }
+.actions .btn:hover { filter: brightness(1.06); }
+main {
+  max-width: 47rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 5rem;
+  font-family: var(--serif);
+}
+.page-title {
+  position: relative;
+  font-size: clamp(1.8rem, 4vw, 2.35rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  margin: 0 0 2rem;
+}
+.page-title::after {
+  content: "";
+  display: block;
+  width: 3.4rem; height: 3px;
+  margin-top: 1rem;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--dusk), var(--accent-2) 52%, var(--dawn));
+}
+.intro { color: var(--muted); font-size: 0.94rem; margin: 0 0 2rem; }
+.intro code, .post-list code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0.1rem 0.35rem;
+}
+.post-list { list-style: none; padding: 0; margin: 0; }
+.post-list li {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 1.2rem;
+  margin-bottom: 0.7rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.post-list li:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+}
+.post-list a { flex: 1; color: var(--text); text-decoration: none; font-weight: 600; }
+.post-list a:hover { color: var(--accent); }
+.copy-link {
+  flex: 0 0 auto;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-family: var(--sans);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.copy-link:hover { color: var(--accent); border-color: var(--accent); }
+.copy-link.copied { color: #16a34a; border-color: #16a34a; }
+.redirect-wrap { min-height: 100vh; display: grid; place-items: center; padding: 2rem 1rem; }
+.redirect-card {
+  width: min(32rem, 100%);
+  padding: 2rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  text-align: center;
+  font-family: var(--serif);
+}
+.redirect-card h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+.redirect-card a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.small { color: var(--muted); font-size: 0.82rem; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
+}
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; gap: 0.5rem 0.7rem; padding: 0.55rem 0.85rem; min-height: auto;
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    background: color-mix(in srgb, var(--panel) 92%, transparent); }
+  .brand-mark { width: 1.95rem; height: 1.95rem; }
+  main { padding: 2rem 1rem 3.5rem; }
+  .post-list li { gap: 0.6rem; padding: 0.85rem 0.95rem; }
+}
+"#;
+
+/// 主题必须在首屏绘制前落到 <html> 上，否则深色模式用户会先看到一帧白底。
+const UUID_THEME_BOOTSTRAP: &str = r#"<script>
+(function () {
+  var root = document.documentElement;
+  try {
+    var saved = localStorage.getItem("kych-net-theme");
+    var dark = saved
+      ? saved === "dark"
+      : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    root.setAttribute("data-theme", dark ? "dark" : "light");
+  } catch (e) {
+    root.setAttribute("data-theme", "light");
+  }
+})();
+</script>
+"#;
+
+const UUID_THEME_TOGGLE: &str = r#"<script>
+(function () {
+  var root = document.documentElement;
+  var toggle = document.getElementById("theme-toggle");
+  if (!toggle) return;
+  function sync() {
+    var dark = root.getAttribute("data-theme") === "dark";
+    toggle.setAttribute("aria-pressed", String(dark));
+    toggle.title = dark ? "切换到浅色主题" : "切换到深色主题";
+  }
+  sync();
+  toggle.addEventListener("click", function () {
+    var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("kych-net-theme", next); } catch (e) {}
+    sync();
+  });
+})();
+</script>
+"#;
+
+/// 索引页每条短链的「复制链接」按钮：复制完整的 `/uuid/{短码}/` 地址，
+/// 用 data-code 读出短码，避免把 URL 拼进内联事件（转义与 CSP 都更稳）。
+const UUID_COPY_SCRIPT: &str = r#"<script>
+(function () {
+  var buttons = document.querySelectorAll(".copy-link[data-code]");
+  Array.prototype.forEach.call(buttons, function (button) {
+    button.addEventListener("click", function () {
+      var code = button.getAttribute("data-code") || "";
+      var url = location.origin + "/uuid/" + encodeURIComponent(code) + "/";
+      function done() {
+        button.textContent = "已复制";
+        button.classList.add("copied");
+        setTimeout(function () {
+          button.textContent = "复制链接";
+          button.classList.remove("copied");
+        }, 1400);
+      }
+      function fallback() {
+        var area = document.createElement("textarea");
+        area.value = url;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.top = "-1000px";
+        document.body.appendChild(area);
+        area.select();
+        var ok = false;
+        try { ok = document.execCommand("copy"); } catch (e) {}
+        document.body.removeChild(area);
+        if (ok) done();
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done, fallback);
+      } else {
+        fallback();
+      }
+    });
+  });
+})();
+</script>
+"#;
+
+/// 拼装短链页文档骨架：内容站同款主题、字体与主题切换，页面内容由调用方给出。
+/// `extra_scripts` 放页面独有的脚本（目前只有索引页的复制链接按钮）。
+fn uuid_document(title: &str, extra_head: &str, body: &str, extra_scripts: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         {bootstrap}\
+         <title>{title}</title>\n\
+         <link rel=\"stylesheet\" href=\"/fonts/lxgw-wenkai-screen/lxgwwenkaiscreen.css\">\n\
+         <style>{css}</style>\n\
+         {extra_head}\
+         </head>\n<body>\n{body}\n{toggle}\n{extra_scripts}\
+         </body>\n</html>\n",
+        bootstrap = UUID_THEME_BOOTSTRAP,
+        title = escape_html(title),
+        css = UUID_THEME_CSS,
+        extra_head = extra_head,
+        body = body,
+        toggle = UUID_THEME_TOGGLE,
+        extra_scripts = extra_scripts,
+    )
+}
+
 /// 为已发布的普通内容生成 `/uuid/{短码}/` 跳转页与 `/uuid/` 索引页。
 /// `rendered` 是实际渲染成功的页面路径集合，避免给渲染失败的页留下死链。
 fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, String)> {
@@ -465,42 +801,57 @@ fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, 
     // 按短码排序，索引页顺序稳定；短码本身即唯一键。
     links.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let topbar = "<header class=\"topbar\">\n\
+                  <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">链</span><span>短链接</span></a>\n\
+                  <div class=\"actions\">\n\
+                    <button id=\"theme-toggle\" type=\"button\" aria-label=\"切换主题\" aria-pressed=\"false\" title=\"切换深色/浅色主题\">主题</button>\n\
+                    <a class=\"btn\" href=\"/\">返回内容站</a>\n\
+                  </div>\n\
+                  </header>";
+
     let mut pages = Vec::with_capacity(links.len() + 1);
     for (code, target, title) in &links {
         let target = escape_html(target);
         let title = escape_html(title);
         // 用 DOM 里的链接做跳转，避免把 URL 再转义一次写进 <script> 字符串。
-        let html = format!(
-            "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
-             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-             <meta http-equiv=\"refresh\" content=\"0;url={target}\">\n\
-             <title>正在跳转…</title>\n</head>\n<body>\n\
-             <p>正在跳转到 <a id=\"target\" href=\"{target}\">{title}</a> …</p>\n\
-             <script>location.replace(document.getElementById('target').href)</script>\n\
-             </body>\n</html>\n"
+        let head = format!(
+            "<meta http-equiv=\"refresh\" content=\"0;url={target}\">\n",
+            target = target
         );
+        let body = format!(
+            "<div class=\"redirect-wrap\">\n  <div class=\"redirect-card\">\n\
+             <h1>正在跳转…</h1>\n\
+             <p>即将前往 <a id=\"target\" href=\"{target}\">{title}</a></p>\n\
+             <p class=\"small\">若未自动跳转，请点击上方链接。</p>\n\
+             </div>\n</div>\n\
+             <script>location.replace(document.getElementById('target').href)</script>\n",
+            target = target,
+            title = title
+        );
+        let html = uuid_document("正在跳转…", &head, &body, "");
         pages.push((format!("{UUID_NAMESPACE}/{code}/index.html"), html));
     }
 
     let mut rows = String::new();
     for (code, target, title) in &links {
+        let safe_code = escape_html(code);
         rows.push_str(&format!(
-            "      <li><code>{}</code> → <a href=\"{}\">{}</a></li>\n",
-            escape_html(code),
+            "      <li><code>{safe_code}</code> → <a href=\"{}\">{}</a>\n\
+             <button class=\"copy-link\" type=\"button\" data-code=\"{safe_code}\" aria-label=\"复制短码 {safe_code} 的链接\">复制链接</button></li>\n",
             escape_html(target),
-            escape_html(title)
+            escape_html(title),
+            safe_code = safe_code
         ));
     }
-    let index = format!(
-        "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>短链接</title>\n<style>\n\
-         body{{font-family:system-ui,sans-serif;max-width:48rem;margin:3rem auto;padding:0 1rem;line-height:1.7}}\n\
-         li{{margin:.4rem 0}} code{{background:#eee;padding:.1rem .35rem;border-radius:3px}}\n\
-         </style>\n</head>\n<body>\n\
-         <h1>短链接</h1>\n<p>每个普通内容页对应一个 8 位短码，访问 <code>/uuid/短码/</code> 即可跳转。</p>\n\
-         <ul>\n{rows}      </ul>\n</body>\n</html>\n"
+    let body = format!(
+        "{topbar}\n<main id=\"main\">\n\
+         <h1 class=\"page-title\">短链接</h1>\n\
+         <p class=\"intro\">每个普通内容页对应一个 8 位短码，访问 <code>/uuid/短码/</code> 即可跳转；点「复制链接」可复制完整短链。</p>\n\
+         <ul class=\"post-list\">\n{rows}      </ul>\n</main>\n",
+        topbar = topbar,
+        rows = rows
     );
+    let index = uuid_document("短链接", "", &body, UUID_COPY_SCRIPT);
     pages.push((format!("{UUID_NAMESPACE}/index.html"), index));
     pages
 }
@@ -1438,6 +1789,20 @@ mod tests {
         assert_eq!(pages[1].0, "uuid/index.html");
         assert!(!pages[1].1.contains("项目/demo"));
         assert!(!pages[1].1.contains("Zz_98765"));
+        // 短链页沿用内容站晨昏主题：首屏主题脚本、主题键与切换控件都要在。
+        for (_, html) in &pages {
+            assert!(html.contains("kych-net-theme"));
+            assert!(html.contains("data-theme"));
+            assert!(html.contains("--dawn"));
+            assert!(html.contains("--dusk"));
+            assert!(html.contains("theme-toggle"));
+        }
+        assert!(pages[1].1.contains("class=\"page-title\""));
+        assert!(pages[1].1.contains("class=\"post-list\""));
+        // 索引页每条短链带一个「复制链接」按钮，复制脚本用短码拼出完整地址。
+        assert!(pages[1].1.contains("class=\"copy-link\""));
+        assert!(pages[1].1.contains("data-code=\"Abc123_-\""));
+        assert!(pages[1].1.contains("navigator.clipboard.writeText"));
     }
 
     #[test]

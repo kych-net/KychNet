@@ -3,6 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 主题须在首屏绘制前落到 <html>，否则深色模式用户会先看到一帧白底。 -->
+    <script>
+      (function () {
+        var root = document.documentElement;
+        try {
+          var saved = localStorage.getItem("kych-net-theme");
+          var dark = saved
+            ? saved === "dark"
+            : window.matchMedia("(prefers-color-scheme: dark)").matches;
+          root.setAttribute("data-theme", dark ? "dark" : "light");
+        } catch (e) {
+          root.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
     <!-- 只作 JS 加载前的兜底；站点名由 App 从 /api/settings 取到后动态覆盖。 -->
     <title>管理</title>
   </head>

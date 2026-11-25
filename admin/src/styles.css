@@ -1,34 +1,64 @@
 :root,
 [data-theme="light"] {
-  --bg: #f6f7f9;
+  /* 晨昏 · 浅色：暖纸底 + 破晓琥珀 + 暮色靛，与内容站保持同一套配色。 */
+  --bg: #faf8f5;
   --panel: #ffffff;
-  --text: #1f2328;
-  --muted: #656d76;
-  --border: #e1e4e8;
-  --accent: #1f6feb;
+  --panel-soft: #f6f3ee;
+  --text: #26221e;
+  --muted: #7c756c;
+  --border: #e9e3da;
+  --border-strong: #dcd4c8;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: #fbf1e3;
+  --accent-2: #6d5ce7;
   --accent-text: #ffffff;
-  --error-bg: #ffebe9;
-  --error-border: #ffcecb;
-  --error-text: #cf222e;
-  --notice-bg: #dafbe1;
-  --notice-border: #aceebb;
-  --notice-text: #116329;
+  --dawn: #f59e0b;
+  --dusk: #6366f1;
+  --glow: rgba(245, 158, 11, 0.10);
+  --code-bg: #f7f5f1;
+  --surface: #ffffff;
+  --warning: #b45309;
+  --radius: 12px;
+  --serif: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", serif;
+  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --error-bg: #fdf1ed;
+  --error-border: #f3c9bb;
+  --error-text: #b4361f;
+  --notice-bg: #eaf5e9;
+  --notice-border: #bfe0bb;
+  --notice-text: #256b33;
+  color-scheme: light;
 }
 
 [data-theme="dark"] {
-  --bg: #0d1117;
-  --panel: #161b22;
-  --text: #e6edf3;
-  --muted: #8b949e;
-  --border: #30363d;
-  --accent: #388bfd;
-  --accent-text: #ffffff;
-  --error-bg: #3d1418;
-  --error-border: #6e2b30;
-  --error-text: #ff9a9a;
-  --notice-bg: #12261a;
-  --notice-border: #2b5c3a;
+  /* 晨昏 · 深色：夜靛底 + 琥珀金 + 暮紫。 */
+  --bg: #10131c;
+  --panel: #171c27;
+  --panel-soft: #1c2230;
+  --text: #e9e7e2;
+  --muted: #9a9aa6;
+  --border: #2a3140;
+  --border-strong: #384156;
+  --accent: #f0b057;
+  --accent-hover: #f7c982;
+  --accent-soft: #2a2216;
+  --accent-2: #a78bfa;
+  --accent-text: #1a1204;
+  --dawn: #fbbf24;
+  --dusk: #818cf8;
+  --glow: rgba(99, 102, 241, 0.14);
+  --code-bg: #1b2130;
+  --surface: #171c27;
+  --warning: #f0b057;
+  --radius: 12px;
+  --error-bg: #321a16;
+  --error-border: #6b342a;
+  --error-text: #f5a08c;
+  --notice-bg: #15271c;
+  --notice-border: #2d5b3a;
   --notice-text: #8ee6a8;
+  color-scheme: dark;
 }
 
 * {
@@ -43,8 +73,9 @@ body {
 }
 
 body {
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  line-height: 1.6;
+  font-family: var(--sans);
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
 }
 
 .shell {
@@ -78,13 +109,14 @@ body {
 .brand-mark {
   width: 2rem;
   height: 2rem;
-  border-radius: 8px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-weight: 700;
+  background: linear-gradient(135deg, var(--dusk), var(--accent-2) 55%, var(--dawn));
+  color: #fff;
+  font-weight: 800;
   font-size: 0.9rem;
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(40, 30, 20, 0.05));
 }
 
 .appnav {
@@ -124,13 +156,36 @@ body {
 
 .theme-button {
   border: 1px solid var(--border);
-  background: transparent;
+  background: var(--panel);
   color: var(--text);
-  border-radius: 6px;
-  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  padding: 0.4rem 0.85rem;
   font: inherit;
   font-size: 0.85rem;
+  font-weight: 600;
   cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.theme-button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+/* 主题按钮：浅色显示太阳轮廓，深色显示弯月，与内容站一致。 */
+.theme-button::before {
+  content: "";
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-right: 0.4rem;
+  vertical-align: -0.02rem;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: inset -0.32rem 0 0 0 var(--panel);
+}
+[data-theme="light"] .theme-button::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .avatar-wrap {
@@ -1132,45 +1187,29 @@ td button {
 }
 
 /* ---------- 2026 UI refresh ---------- */
+/* 这里只补阴影变量；配色统一由文件开头的晨昏变量定义，避免覆盖成蓝色系。 */
 :root,
 [data-theme="light"] {
-  --bg: #f4f6fa;
-  --panel: #ffffff;
-  --panel-soft: #f8fafc;
-  --text: #172033;
-  --muted: #6b7486;
-  --border: #e2e7f0;
-  --border-strong: #d3dae7;
-  --accent: #2563eb;
-  --accent-soft: #eaf1ff;
-  --accent-text: #ffffff;
-  --shadow: 0 10px 30px rgba(23, 32, 51, 0.06);
-  --shadow-soft: 0 2px 10px rgba(23, 32, 51, 0.04);
+  --shadow: 0 12px 30px rgba(40, 30, 20, 0.10);
+  --shadow-soft: 0 1px 2px rgba(40, 30, 20, 0.05);
 }
 
 [data-theme="dark"] {
-  --bg: #0b111b;
-  --panel: #121a27;
-  --panel-soft: #0f1724;
-  --text: #e8eef8;
-  --muted: #93a0b5;
-  --border: #253044;
-  --border-strong: #33415a;
-  --accent: #6ea0ff;
-  --accent-soft: #17233b;
-  --accent-text: #08101d;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-  --shadow-soft: 0 2px 10px rgba(0, 0, 0, 0.2);
+  --shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 body {
   background:
-    radial-gradient(1000px 500px at 8% -8%, var(--accent-soft), transparent 60%),
+    radial-gradient(1100px 460px at 50% -140px, var(--glow), transparent 72%),
     var(--bg);
   min-height: 100vh;
 }
 
 .shell .appbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
   min-height: 4.25rem;
   padding: 0.55rem clamp(1rem, 3vw, 2.25rem);
   background: color-mix(in srgb, var(--panel) 88%, transparent);
@@ -1178,6 +1217,18 @@ body {
   -webkit-backdrop-filter: blur(8px) saturate(1.25);
   border-bottom-color: color-mix(in srgb, var(--border) 78%, transparent);
   box-shadow: var(--shadow-soft);
+}
+/* 顶栏底缘的晨昏渐变线：靛 → 紫 → 金，与内容站一致。 */
+.shell .appbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--dusk), var(--accent-2) 48%, var(--dawn));
+  opacity: 0.66;
+  pointer-events: none;
 }
 
 /* 不支持毛玻璃时回退为纯色，避免半透明顶栏与正文互相干扰。 */
@@ -1511,12 +1562,23 @@ code,
 }
 
 .page-head h1 {
-  margin: 0;
+  position: relative;
+  margin: 0 0 0.9rem;
   color: var(--text);
   font-size: clamp(1.55rem, 3vw, 2.15rem);
   font-weight: 760;
   letter-spacing: -0.045em;
   line-height: 1.1;
+}
+/* 页头标题下的晨昏渐变短线，呼应内容站的 .page-title。 */
+.page-head h1::after {
+  content: "";
+  display: block;
+  width: 3.4rem;
+  height: 3px;
+  margin-top: 0.85rem;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--dusk), var(--accent-2) 52%, var(--dawn));
 }
 
 .page-head p {
@@ -2634,7 +2696,7 @@ code,
 }
 
 .revision-list li.is-current {
-  border-color: var(--accent, #2f7d5c);
+  border-color: var(--accent, #b45309);
 }
 
 .revision-line {
@@ -2650,7 +2712,7 @@ code,
 .revision-badge {
   padding: 0.05rem 0.4rem;
   color: #fff;
-  background: var(--accent, #2f7d5c);
+  background: var(--accent, #b45309);
   border-radius: 999px;
   font-size: 0.62rem;
   font-weight: 700;
@@ -2688,7 +2750,7 @@ code,
 
 .diff-add { color: #1a7f37; background: rgba(26, 127, 55, 0.12); }
 .diff-del { color: #cf222e; background: rgba(207, 34, 46, 0.12); }
-.diff-hunk { color: #1f6feb; }
+.diff-hunk { color: var(--accent); }
 .diff-head { color: var(--muted); }
 
 .revision-body {
@@ -2709,7 +2771,7 @@ code,
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent, #1f6feb);
+  color: var(--accent, #b45309);
   cursor: pointer;
   font-size: 0.74rem;
 }
@@ -3580,7 +3642,7 @@ code,
   white-space: pre-wrap;
 }
 .blame-seq {
-  color: var(--accent, #1f6feb);
+  color: var(--accent, #b45309);
   white-space: nowrap;
 }
 .blame-no {
@@ -3815,7 +3877,7 @@ code,
 .res-bar-fill {
   height: 100%;
   border-radius: 4px;
-  background: var(--accent, #4a7dff);
+  background: var(--accent, #b45309);
   transition: width 0.4s ease;
 }
 
@@ -3947,7 +4009,7 @@ code,
 }
 
 .res-branch code {
-  color: var(--accent, #4a7dff);
+  color: var(--accent, #b45309);
   font-size: 0.74rem;
 }
 
@@ -3974,7 +4036,7 @@ code,
 
 .res-commit-oid {
   flex: none;
-  color: var(--accent, #4a7dff);
+  color: var(--accent, #b45309);
   font-size: 0.78rem;
 }
 
@@ -4103,8 +4165,8 @@ code,
 .confirm-message{margin:.4rem 0 .2rem;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;}
 .confirm-message:empty{display:none;}
 .confirm-dialog .modal-actions button.danger{
-  background:#c62828;
-  border-color:#c62828;
+  background:var(--error-text);
+  border-color:var(--error-text);
   color:#fff;
 }
 .confirm-dialog .modal-actions button.danger:hover{filter:brightness(1.08);}
@@ -4119,9 +4181,9 @@ code,
 
 /* ---------- 登录 / 注册页 · 晨昏主题 ---------- */
 .auth {
-  --auth-dawn: #e89a34;
-  --auth-dusk: #7b6bef;
-  --auth-night: #4b64d8;
+  --auth-dawn: var(--dawn);
+  --auth-dusk: var(--accent-2);
+  --auth-night: var(--dusk);
   min-height: 100vh;
   max-width: none;
   margin: 0;
@@ -4137,9 +4199,9 @@ code,
     var(--bg);
 }
 [data-theme="dark"] .auth {
-  --auth-dawn: #f2b254;
-  --auth-dusk: #9a8cff;
-  --auth-night: #5b73e8;
+  --auth-dawn: var(--dawn);
+  --auth-dusk: var(--accent-2);
+  --auth-night: var(--dusk);
   background:
     radial-gradient(900px 440px at 10% 0%, color-mix(in srgb, var(--auth-dawn) 11%, transparent), transparent 60%),
     radial-gradient(780px 480px at 96% 100%, color-mix(in srgb, var(--auth-night) 16%, transparent), transparent 62%),
