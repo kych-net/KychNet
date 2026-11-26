@@ -8,6 +8,14 @@ function formatTime(ts: number): string {
   return new Date(ts * 1000).toLocaleString();
 }
 
+function formatDuration(seconds: number | null | undefined): string {
+  if (seconds == null) return "未知";
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`;
+}
+
 function formatBytes(bytes: number): string {
   const units = ["B", "KiB", "MiB", "GiB"];
   let value = bytes;
@@ -122,12 +130,21 @@ export function SettingsView() {
     };
   }, [build?.running, serverBuild?.running, serverBuild?.deployment?.state]);
 
+  function requestStepUp(action: () => Promise<void>) {
+    setPendingAction(() => action);
+    setStepUpOpen(true);
+  }
+
   async function triggerRebuild() {
     setBuildError("");
     try {
       setBuild(await api.rebuild());
     } catch (e) {
-      setBuildError((e as Error).message);
+      if (isStepUpRequired(e)) {
+        requestStepUp(triggerRebuild);
+      } else {
+        setBuildError((e as Error).message);
+      }
     }
   }
 
@@ -162,8 +179,7 @@ export function SettingsView() {
       if (generation === serverBuildGeneration.current) setServerBuild(result);
     } catch (e) {
       if (isStepUpRequired(e)) {
-        setPendingAction(() => triggerServerBuild);
-        setStepUpOpen(true);
+        requestStepUp(triggerServerBuild);
       } else {
         setServerBuildError((e as Error).message);
       }
@@ -181,8 +197,7 @@ export function SettingsView() {
       if (generation !== serverBuildGeneration.current) return;
       setServerBuild(latest);
       if (latest.step_up_required) {
-        setPendingAction(() => performServerBuildDownload);
-        setStepUpOpen(true);
+        requestStepUp(performServerBuildDownload);
         return;
       }
       if (!latest.artifact) throw new Error("还没有可下载的二进制");
@@ -195,8 +210,7 @@ export function SettingsView() {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       if (isStepUpRequired(e)) {
-        setPendingAction(() => performServerBuildDownload);
-        setStepUpOpen(true);
+        requestStepUp(performServerBuildDownload);
       } else {
         setServerBuildError((e as Error).message);
       }
@@ -208,8 +222,7 @@ export function SettingsView() {
   function downloadServerBuild() {
     if (serverBuild?.step_up_required) {
       serverBuildGeneration.current += 1;
-      setPendingAction(() => performServerBuildDownload);
-      setStepUpOpen(true);
+      requestStepUp(performServerBuildDownload);
       return;
     }
     void performServerBuildDownload();
@@ -453,15 +466,18 @@ export function SettingsView() {
           </p>
         </div>
       )}
-      {serverBuild?.last && !serverBuild.running && (
+      {serverBuild?.last && (
         <p>
-          上次编译：
+          {serverBuild.running ? "本次编译：" : "上次编译："}
           {serverBuild.last.exit_code === null
-            ? "构建失败"
+            ? serverBuild.running
+              ? "进行中"
+              : "构建失败"
             : serverBuild.last.exit_code === 0
               ? "成功"
               : `失败（退出码 ${serverBuild.last.exit_code}）`}
           {serverBuild.last.finished_at !== null && <>，{formatTime(serverBuild.last.finished_at)} 结束</>}
+          {serverBuild.last.duration_secs != null && <> · 总耗时 {formatDuration(serverBuild.last.duration_secs)}</>}
         </p>
       )}
       {serverBuild?.artifact && (
@@ -472,6 +488,18 @@ export function SettingsView() {
           <p className="hint">
             目标平台：<code>{serverBuild.artifact.target}</code> · 版本 {serverBuild.artifact.version}
           </p>
+          <p className="hint">
+            源码分支：<code>{serverBuild.artifact.branch || "未知"}</code> · 提交：{" "}
+            <code title={serverBuild.artifact.commit || undefined}>
+              {serverBuild.artifact.commit || "未知"}
+            </code>
+          </p>
+          <p className="hint">
+            工作区：{serverBuild.artifact.dirty == null ? "未知" : serverBuild.artifact.dirty ? "有未提交改动" : "干净"}
+            {serverBuild.artifact.build_duration_secs != null && (
+              <> · 编译耗时 {formatDuration(serverBuild.artifact.build_duration_secs)}</>
+            )}
+          </p>
           <p className="hint">构建于 {formatTime(serverBuild.artifact.built_at)}</p>
           <p className="hint">
             SHA-256：<code>{serverBuild.artifact.sha256}</code>
@@ -481,7 +509,11 @@ export function SettingsView() {
           )}
         </div>
       )}
-      {!!serverBuild?.last?.tail && <pre className="build-log">{serverBuild.last.tail}</pre>}
+      {serverBuild?.last && (
+        <pre className="build-log" aria-label="服务端编译日志">
+          {serverBuild.last.tail || "正在等待编译输出…"}
+        </pre>
+      )}
 
       <StepUpDialog
         open={stepUpOpen}

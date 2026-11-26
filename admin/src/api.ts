@@ -133,6 +133,7 @@ export function editorPath(item: { slug: string; format: ContentFormat }): strin
 export type BuildRecord = {
   started_at: number;
   finished_at: number | null;
+  duration_secs?: number | null;
   exit_code: number | null;
   tail: string;
 };
@@ -149,6 +150,10 @@ export type ServerArtifact = {
   size: number;
   sha256: string;
   built_at: number;
+  branch?: string | null;
+  commit?: string | null;
+  dirty?: boolean | null;
+  build_duration_secs?: number | null;
 };
 
 export type DeploymentState = "queued" | "succeeded" | "failed" | "rolled_back";

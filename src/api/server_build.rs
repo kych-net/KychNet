@@ -36,6 +36,14 @@ pub(crate) struct ServerArtifact {
     sha256: String,
     built_at: i64,
     #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    dirty: Option<bool>,
+    #[serde(default)]
+    build_duration_secs: Option<u64>,
+    #[serde(default)]
     deployment_request_id: Option<String>,
 }
 
@@ -43,8 +51,16 @@ pub(crate) struct ServerArtifact {
 struct ServerBuildRecord {
     started_at: i64,
     finished_at: Option<i64>,
+    duration_secs: Option<u64>,
     exit_code: Option<i32>,
     tail: String,
+}
+
+#[derive(Clone, Default)]
+struct SourceRevision {
+    branch: Option<String>,
+    commit: Option<String>,
+    dirty: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -77,6 +93,7 @@ pub(crate) struct ServerBuildCtl {
     unavailable_reason: Option<String>,
     running: AtomicBool,
     last: Mutex<Option<ServerBuildRecord>>,
+    log: Mutex<Vec<u8>>,
     artifact: Mutex<Option<ServerArtifact>>,
     deployment: Mutex<Option<DeploymentResult>>,
 }
@@ -128,6 +145,7 @@ impl ServerBuildCtl {
             unavailable_reason,
             running: AtomicBool::new(false),
             last: Mutex::new(None),
+            log: Mutex::new(Vec::new()),
             artifact: Mutex::new(artifact),
             deployment: Mutex::new(deployment),
         }
@@ -171,6 +189,7 @@ impl ServerBuildCtl {
             self.record_deployment_result(result.clone()).await;
             deployment = Some(result);
         }
+        let log = log_text(&self.log.lock().await);
         ServerBuildStatus {
             available: self.unavailable_reason.is_none(),
             unavailable_reason: self.unavailable_reason.clone(),
@@ -184,7 +203,10 @@ impl ServerBuildCtl {
             target: artifact.as_ref().map(|item| item.target.clone()),
             artifact,
             deployment,
-            last: self.last.lock().await.clone(),
+            last: self.last.lock().await.clone().map(|mut record| {
+                record.tail = log;
+                record
+            }),
         }
     }
 
@@ -311,16 +333,18 @@ impl ServerBuildCtl {
         *self.last.lock().await = Some(ServerBuildRecord {
             started_at: Utc::now().timestamp(),
             finished_at: None,
+            duration_secs: None,
             exit_code: None,
             tail: String::new(),
         });
+        *self.log.lock().await = Vec::new();
         *self.deployment.lock().await = None;
         let ctl = Arc::clone(self);
         tokio::spawn(async move {
             let user_label = user_id.to_string();
             if let Err(error) = ctl.execute().await {
                 tracing::warn!(%user_label, error = %format_args!("{error:#}"), "服务端二进制构建失败");
-                ctl.finish(None, format!("{error:#}")).await;
+                ctl.finish(None, format!("\n{error:#}")).await;
             }
         });
         Ok(self.status().await)
@@ -330,6 +354,21 @@ impl ServerBuildCtl {
         let deadline = Instant::now() + self.timeout;
         let cargo = self.cargo.as_ref().context("cargo 不可用")?;
         let rustc = self.rustc.as_ref().context("rustc 不可用")?;
+        let revision = source_revision(&self.source_dir, deadline).await;
+        self.append_log(&format!(
+            "源码分支：{} · 提交：{} · 工作区：{}\n",
+            revision
+                .branch
+                .as_deref()
+                .unwrap_or("（非 Git 仓库或游离 HEAD）"),
+            revision.commit.as_deref().unwrap_or("未知"),
+            match revision.dirty {
+                Some(false) => "干净",
+                Some(true) => "有未提交改动",
+                None => "未知",
+            }
+        ))
+        .await;
         let host = host_target(rustc, deadline).await?;
         let metadata = cargo_metadata(cargo, &self.source_dir, deadline).await?;
         let version = metadata
@@ -350,16 +389,16 @@ impl ServerBuildCtl {
 
         tokio::fs::create_dir_all(&self.out_dir).await?;
         self.check_disk_space(&metadata.target_directory)?;
-        let (status, log) = run_build_command(
+        let build_started = Instant::now();
+        let (status, _) = run_build_command(
             build_command(cargo, &self.source_dir, &host),
             remaining(deadline)?,
+            &self.log,
         )
         .await?;
+        let build_duration_secs = build_started.elapsed().as_secs();
         if !status.success() {
-            bail!(
-                "cargo build 失败（退出码 {}）\n{log}",
-                status.code().unwrap_or(-1)
-            );
+            bail!("cargo build 失败（退出码 {}）", status.code().unwrap_or(-1));
         }
         if !binary.is_file() {
             bail!("编译成功但未找到产物 {}", binary.display());
@@ -400,6 +439,10 @@ impl ServerBuildCtl {
             size,
             sha256,
             built_at,
+            branch: revision.branch,
+            commit: revision.commit,
+            dirty: revision.dirty,
+            build_duration_secs: Some(build_duration_secs),
             deployment_request_id: request.as_ref().map(|item| item.id.clone()),
         };
         if let Err(error) = persist_artifact(&self.out_dir, &artifact).await {
@@ -416,7 +459,7 @@ impl ServerBuildCtl {
             self.remove_previous_artifact(previous).await;
             String::new()
         };
-        self.finish(Some(0), format!("{log}{deployment_log}")).await;
+        self.finish(Some(0), deployment_log).await;
         Ok(())
     }
 
@@ -533,12 +576,21 @@ impl ServerBuildCtl {
         Ok(())
     }
 
-    async fn finish(&self, exit_code: Option<i32>, tail: String) {
+    async fn append_log(&self, text: &str) {
+        let mut log = self.log.lock().await;
+        log.extend_from_slice(text.as_bytes());
+        truncate_bytes(&mut log, LOG_TAIL_BYTES);
+    }
+
+    async fn finish(&self, exit_code: Option<i32>, suffix: String) {
+        self.append_log(&suffix).await;
+        let finished_at = Utc::now().timestamp();
         let mut last = self.last.lock().await;
         if let Some(record) = last.as_mut() {
-            record.finished_at = Some(Utc::now().timestamp());
+            record.finished_at = Some(finished_at);
+            record.duration_secs = Some((finished_at - record.started_at).max(0) as u64);
             record.exit_code = exit_code;
-            record.tail = truncate_tail(&tail, LOG_TAIL_BYTES);
+            record.tail = log_text(&self.log.lock().await);
         }
         drop(last);
         self.running.store(false, Ordering::SeqCst);
@@ -697,22 +749,19 @@ async fn run_command(mut command: Command, timeout: Duration) -> Result<CommandO
 async fn run_build_command(
     mut command: Command,
     timeout: Duration,
+    log: &Mutex<Vec<u8>>,
 ) -> Result<(std::process::ExitStatus, String)> {
     let mut child = ProcessGuard::new(command.spawn().context("命令启动失败")?);
     let stdout = child.child.stdout.take().context("无法读取构建标准输出")?;
     let stderr = child.child.stderr.take().context("无法读取构建标准错误")?;
     let result = tokio::time::timeout(timeout, async {
-        let (stdout, stderr, status) = tokio::try_join!(
-            read_tail(stdout, LOG_TAIL_BYTES),
-            read_tail(stderr, LOG_TAIL_BYTES),
+        let (_, _, status) = tokio::try_join!(
+            read_live_tail(stdout, log),
+            read_live_tail(stderr, log),
             child.child.wait().map_err(anyhow::Error::from),
         )?;
-        let log = format!(
-            "{}{}",
-            String::from_utf8_lossy(&stdout),
-            String::from_utf8_lossy(&stderr)
-        );
-        Ok::<_, anyhow::Error>((status, log))
+        let text = log_text(log.lock().await.as_slice());
+        Ok::<_, anyhow::Error>((status, text))
     })
     .await;
     match result {
@@ -741,6 +790,30 @@ async fn read_capped(mut reader: impl AsyncReadExt + Unpin, limit: usize) -> Res
         }
         output.extend_from_slice(&buffer[..count]);
     }
+}
+
+async fn read_live_tail(mut reader: impl AsyncReadExt + Unpin, log: &Mutex<Vec<u8>>) -> Result<()> {
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let count = reader.read(&mut buffer).await?;
+        if count == 0 {
+            return Ok(());
+        }
+        let mut log = log.lock().await;
+        log.extend_from_slice(&buffer[..count]);
+        truncate_bytes(&mut log, LOG_TAIL_BYTES);
+    }
+}
+
+fn truncate_bytes(output: &mut Vec<u8>, limit: usize) {
+    let overflow = output.len().saturating_sub(limit);
+    if overflow > 0 {
+        output.drain(..overflow);
+    }
+}
+
+fn log_text(log: &[u8]) -> String {
+    String::from_utf8_lossy(log).into_owned()
 }
 
 async fn read_tail(mut reader: impl AsyncReadExt + Unpin, limit: usize) -> Result<Vec<u8>> {
@@ -835,6 +908,39 @@ async fn cargo_metadata(
         );
     }
     serde_json::from_slice(&output.stdout).context("解析 Cargo 元数据失败")
+}
+
+async fn source_revision(source_dir: &Path, deadline: Instant) -> SourceRevision {
+    async fn git_output(source_dir: &Path, args: &[&str], deadline: Instant) -> Option<String> {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(source_dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        isolate_environment(&mut command);
+        let output = run_command(command, remaining(deadline).ok()?).await.ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    let branch = git_output(source_dir, &["rev-parse", "--abbrev-ref", "HEAD"], deadline)
+        .await
+        .filter(|value| value != "HEAD");
+    let commit = git_output(source_dir, &["rev-parse", "HEAD"], deadline).await;
+    let dirty = git_output(source_dir, &["status", "--porcelain"], deadline)
+        .await
+        .map(|value| !value.is_empty());
+    SourceRevision {
+        branch,
+        commit,
+        dirty,
+    }
 }
 
 fn truncate_tail(text: &str, max_bytes: usize) -> String {
@@ -1220,6 +1326,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_log_is_bounded_and_available_build_command_finishes() {
+        let log = Mutex::new(Vec::new());
+        read_live_tail(&vec![b'x'; LOG_TAIL_BYTES + 8192][..], &log)
+            .await
+            .unwrap();
+        assert_eq!(log.lock().await.len(), LOG_TAIL_BYTES);
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "printf first; printf second >&2"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (status, text) = run_build_command(command, Duration::from_secs(5), &log)
+            .await
+            .unwrap();
+        assert!(status.success());
+        assert!(text.contains("first"));
+        assert!(text.contains("second"));
+    }
+
+    #[tokio::test]
+    async fn source_revision_reads_the_current_git_commit() {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let revision = source_revision(&source, Instant::now() + Duration::from_secs(5)).await;
+        let commit = revision.commit.expect("当前工作区应能读取 Git 提交");
+        assert!(commit.len() == 40 || commit.len() == 64);
+        assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if let Some(branch) = revision.branch {
+            assert!(!branch.is_empty());
+            assert_ne!(branch, "HEAD");
+        }
+        assert!(revision.dirty.is_some());
+    }
+
+    #[tokio::test]
     async fn artifact_metadata_survives_restart_and_removes_stale_files() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1230,6 +1372,10 @@ mod tests {
             size: 4,
             sha256: "0".repeat(64),
             built_at: 1,
+            branch: Some("main".into()),
+            commit: Some("a".repeat(40)),
+            dirty: Some(false),
+            build_duration_secs: Some(12),
             deployment_request_id: None,
         };
         std::fs::write(root.join(&artifact.filename), b"test").unwrap();
@@ -1238,16 +1384,27 @@ mod tests {
         assert_eq!(restore_artifact(&root), Some(artifact.clone()));
         assert!(!root.join("kych-net-stale").exists());
         let mut legacy = serde_json::to_value(&artifact).unwrap();
-        legacy
-            .as_object_mut()
-            .unwrap()
-            .remove("deployment_request_id");
+        for field in [
+            "branch",
+            "commit",
+            "dirty",
+            "build_duration_secs",
+            "deployment_request_id",
+        ] {
+            legacy.as_object_mut().unwrap().remove(field);
+        }
         std::fs::write(
             root.join(ARTIFACT_METADATA_FILE),
             serde_json::to_vec(&legacy).unwrap(),
         )
         .unwrap();
-        assert_eq!(restore_artifact(&root), Some(artifact));
+        let mut legacy_artifact = artifact.clone();
+        legacy_artifact.branch = None;
+        legacy_artifact.commit = None;
+        legacy_artifact.dirty = None;
+        legacy_artifact.build_duration_secs = None;
+        legacy_artifact.deployment_request_id = None;
+        assert_eq!(restore_artifact(&root), Some(legacy_artifact));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1327,6 +1484,10 @@ mod tests {
             size: 4,
             sha256: "a".repeat(64),
             built_at: 1,
+            branch: None,
+            commit: None,
+            dirty: None,
+            build_duration_secs: None,
             deployment_request_id: None,
         };
         std::fs::write(out_dir.join(&artifact.filename), b"test").unwrap();
@@ -1412,6 +1573,10 @@ mod tests {
             size: request.size,
             sha256: request.sha256.clone(),
             built_at: request.requested_at,
+            branch: None,
+            commit: None,
+            dirty: None,
+            build_duration_secs: None,
             deployment_request_id: Some(request.id.clone()),
         };
         std::fs::write(out_dir.join(&artifact.filename), b"test").unwrap();
@@ -1497,6 +1662,10 @@ mod tests {
             size: 4,
             sha256: "a".repeat(64),
             built_at: 1,
+            branch: None,
+            commit: None,
+            dirty: None,
+            build_duration_secs: None,
             deployment_request_id: None,
         };
         *ctl.artifact.lock().await = Some(artifact.clone());
@@ -1562,6 +1731,10 @@ mod tests {
             size: request.size,
             sha256: request.sha256.clone(),
             built_at: request.requested_at,
+            branch: None,
+            commit: None,
+            dirty: None,
+            build_duration_secs: None,
             deployment_request_id: Some(request.id.clone()),
         });
         *ctl.deployment.lock().await = Some(DeploymentResult {
@@ -1599,6 +1772,10 @@ mod tests {
             size: 4,
             sha256: "a".repeat(64),
             built_at: 1,
+            branch: None,
+            commit: None,
+            dirty: None,
+            build_duration_secs: None,
             deployment_request_id: None,
         };
         let request = DeploymentRequest {

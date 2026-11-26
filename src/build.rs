@@ -823,11 +823,18 @@ fn uuid_document(title: &str, extra_head: &str, body: &str, extra_scripts: &str)
     )
 }
 
-/// 为已发布的普通内容生成 `/uuid/{短码}/` 跳转页与 `/uuid/` 索引页。
-/// `rendered` 是实际渲染成功的页面路径集合，避免给渲染失败的页留下死链。
-fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, String)> {
+/// 为已发布的普通页面、CSS 和 SVG 生成 `/uuid/{短码}/` 跳转页与 `/uuid/` 索引页。
+/// `rendered` 是实际渲染成功的路径集合，避免给渲染失败的页留下死链。
+fn uuid_pages(
+    contents: &[Content],
+    styles: &[Content],
+    raw_assets: &[Content],
+    rendered: &HashSet<String>,
+) -> Vec<(String, String)> {
     let mut links: Vec<(String, String, String)> = contents
         .iter()
+        .chain(styles)
+        .chain(raw_assets)
         .filter(|c| !c.short_uuid.is_empty() && rendered.contains(&c.slug))
         .map(|c| {
             (
@@ -885,7 +892,7 @@ fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, 
     let body = format!(
         "{topbar}\n<main id=\"main\">\n\
          <h1 class=\"page-title\">短链接</h1>\n\
-         <p class=\"intro\">每个普通内容页对应一个 8 位短码，访问 <code>/uuid/短码/</code> 即可跳转；点「复制链接」可复制完整短链。</p>\n\
+         <p class=\"intro\">每个已发布页面和 CSS/SVG 静态资源对应一个 8 位短码，访问 <code>/uuid/短码/</code> 即可跳转；点「复制链接」可复制完整短链。</p>\n\
          <ul class=\"post-list\">\n{rows}      </ul>\n<span id=\"copy-status\" class=\"copy-status\" role=\"status\" aria-live=\"polite\"></span>\n</main>\n",
         topbar = topbar,
         rows = rows
@@ -903,9 +910,16 @@ fn is_short_uuid_code(code: &str) -> bool {
 }
 
 /// 单页构建后同步短链产物：覆盖仍有效的跳转页，删除已失效的旧产物。
-fn sync_uuid_pages(out: &Path, contents: &[Content]) -> Result<()> {
+fn sync_uuid_pages(
+    out: &Path,
+    contents: &[Content],
+    styles: &[Content],
+    raw_assets: &[Content],
+) -> Result<()> {
     let rendered: HashSet<String> = contents
         .iter()
+        .chain(styles)
+        .chain(raw_assets)
         .filter(|content| {
             safe_output_path(out, &content.slug)
                 .map(|path| path.is_file())
@@ -913,7 +927,7 @@ fn sync_uuid_pages(out: &Path, contents: &[Content]) -> Result<()> {
         })
         .map(|content| content.slug.clone())
         .collect();
-    let pages = uuid_pages(contents, &rendered);
+    let pages = uuid_pages(contents, styles, raw_assets, &rendered);
     let mut keep: HashSet<String> = pages.iter().map(|(slug, _)| slug.clone()).collect();
 
     for (slug, html) in &pages {
@@ -1042,7 +1056,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
     let mut styles = Vec::new();
     /// 原样输出的静态资源（目前是 SVG）：不参与页面渲染、目录树与 sitemap，
     /// 只按 slug 把字节写回磁盘。
-    let mut raw_assets: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut raw_assets: Vec<Content> = Vec::new();
     for content in all {
         if content.format() == ContentFormat::Css {
             if service::valid_style_slug(&content.slug) {
@@ -1052,7 +1066,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             }
         } else if content.format() == ContentFormat::Svg {
             if service::valid_svg_slug(&content.slug) {
-                raw_assets.push((content.slug, content.body.into_bytes()));
+                raw_assets.push(content);
             } else {
                 tracing::warn!("跳过非法 SVG slug: {:?}", content.slug);
             }
@@ -1368,9 +1382,14 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
     let mut pages: Vec<BuiltPage> = ordered.into_iter().map(|(_, page)| page).collect();
     cache.sweep(&used_keys);
 
-    // 短 UUID 只给成功渲染的普通内容页：项目页 short_uuid 为空，自动排除。
-    let rendered: HashSet<String> = pages.iter().map(|page| page.slug.clone()).collect();
-    let uuid_output = uuid_pages(&contents, &rendered);
+    // 短 UUID 覆盖成功渲染的普通页面，以及随本次构建输出的 CSS/SVG 资源。
+    let rendered: HashSet<String> = pages
+        .iter()
+        .map(|page| page.slug.clone())
+        .chain(styles.iter().map(|style| style.slug.clone()))
+        .chain(raw_assets.iter().map(|asset| asset.slug.clone()))
+        .collect();
+    let uuid_output = uuid_pages(&contents, &styles, &raw_assets, &rendered);
 
     // /项目/ 索引页由项目列表自动生成，不允许被普通内容占用。
     if !snapshots.is_empty() {
@@ -1441,8 +1460,8 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
     for (slug, _) in &project_assets {
         outputs.push(slug.clone());
     }
-    for (slug, _) in &raw_assets {
-        outputs.push(slug.clone());
+    for asset in &raw_assets {
+        outputs.push(asset.slug.clone());
     }
     for page in &pages {
         outputs.push(page.slug.clone());
@@ -1520,8 +1539,8 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
         }
         write_raw(out, slug, data)?;
     }
-    for (slug, data) in &raw_assets {
-        write_raw(out, slug, data)?;
+    for asset in &raw_assets {
+        write_raw(out, &asset.slug, asset.body.as_bytes())?;
     }
     if let Some(index_html) = index_html {
         let index_path = safe_output_path(out, service::HOME_SLUG)?;
@@ -1556,7 +1575,7 @@ pub async fn run_one(
     let all = service::list_published(pool).await?;
     let mut contents = Vec::new();
     let mut styles = Vec::new();
-    let mut raw_assets: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut raw_assets: Vec<Content> = Vec::new();
     for content in all {
         if content.format() == ContentFormat::Css {
             if service::valid_style_slug(&content.slug) {
@@ -1564,7 +1583,7 @@ pub async fn run_one(
             }
         } else if content.format() == ContentFormat::Svg {
             if service::valid_svg_slug(&content.slug) {
-                raw_assets.push((content.slug, content.body.into_bytes()));
+                raw_assets.push(content);
             }
         } else if service::valid_content_slug(&content.slug) {
             contents.push(content);
@@ -1573,11 +1592,15 @@ pub async fn run_one(
     styles.sort_by(|a, b| a.slug.cmp(&b.slug));
 
     if service::valid_svg_slug(only) {
-        if let Some((_, data)) = raw_assets.iter().find(|(slug, _)| slug == only) {
-            write_raw(out, only, data)?;
+        if let Some(asset) = raw_assets.iter().find(|asset| asset.slug == only) {
+            write_raw(out, only, asset.body.as_bytes())?;
         } else {
             remove_output(out, only)?;
         }
+        if let Some(old) = remove.filter(|old| *old != only) {
+            remove_output(out, old)?;
+        }
+        sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
         return Ok(());
     }
 
@@ -1587,6 +1610,10 @@ pub async fn run_one(
         } else {
             remove_output(out, only)?;
         }
+        if let Some(old) = remove.filter(|old| *old != only) {
+            remove_output(out, old)?;
+        }
+        sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
         return Ok(());
     }
 
@@ -1610,11 +1637,11 @@ pub async fn run_one(
             bail!("主页不能被删除或取消发布");
         }
         remove_output(out, only)?;
-        sync_uuid_pages(out, &contents)?;
+        sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
         return Ok(());
     };
 
-    let (styles, body) = parse_page_styles(&content.body)?;
+    let (page_styles, body) = parse_page_styles(&content.body)?;
     let page = content
         .slug
         .strip_suffix(".html")
@@ -1666,7 +1693,7 @@ pub async fn run_one(
         content: rendered.html,
         pdf_url,
         tree: tree_html,
-        styles,
+        styles: page_styles,
         icon: settings.icon_url.clone(),
         head: content.head.clone(),
     }
@@ -1701,7 +1728,7 @@ pub async fn run_one(
         std::fs::write(&pdf_target, pdf)?;
         make_public(&pdf_target, false)?;
     }
-    sync_uuid_pages(out, &contents)?;
+    sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
     Ok(())
 }
 
@@ -1818,7 +1845,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
 
-        let pages = uuid_pages(&[regular, project, unrendered], &rendered);
+        let pages = uuid_pages(&[regular, project, unrendered], &[], &[], &rendered);
         assert_eq!(pages.len(), 2, "一个跳转页 + 一个索引页");
         assert_eq!(pages[0].0, "uuid/Abc123_-/index.html");
         assert!(pages[0]
@@ -1850,6 +1877,38 @@ mod tests {
     }
 
     #[test]
+    fn uuid_pages_include_published_css_and_svg_assets() {
+        let mut image = sample_content("图片/图标.svg", "Image123");
+        image.format = "svg".into();
+        let mut style = sample_content("css/theme.css", "Style123");
+        style.format = "css".into();
+        let rendered: HashSet<String> = ["图片/图标.svg", "css/theme.css"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+
+        let pages = uuid_pages(&[], &[style], &[image], &rendered);
+        assert_eq!(pages.len(), 3);
+        assert_eq!(pages[0].0, "uuid/Image123/index.html");
+        let image_target = pages[0]
+            .1
+            .lines()
+            .find(|line| line.contains("http-equiv"))
+            .unwrap();
+        assert!(
+            image_target.contains("url=/%E5%9B%BE%E7%89%87/%E5%9B%BE%E6%A0%87.svg"),
+            "{image_target}"
+        );
+        assert_eq!(pages[1].0, "uuid/Style123/index.html");
+        assert!(pages[1].1.contains("url=/css/theme.css"));
+        assert_eq!(pages[2].0, "uuid/index.html");
+        assert!(pages[2]
+            .1
+            .contains("href=\"/%E5%9B%BE%E7%89%87/%E5%9B%BE%E6%A0%87.svg\""));
+        assert!(pages[2].1.contains("href=\"/css/theme.css\""));
+    }
+
+    #[test]
     fn sync_uuid_pages_uses_existing_outputs_and_preserves_unmanaged_files() {
         let base = std::env::temp_dir().join(format!("kych-net-uuid-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -1863,7 +1922,7 @@ mod tests {
 
         let ready = sample_content("ready.html", "Ready123");
         let missing = sample_content("missing.html", "Missing1");
-        sync_uuid_pages(&base, &[ready, missing]).unwrap();
+        sync_uuid_pages(&base, &[ready, missing], &[], &[]).unwrap();
 
         assert!(!uuid.join("Abc123_-/index.html").exists());
         assert!(uuid.join("Ready123/index.html").exists());
