@@ -518,10 +518,12 @@ body {
   gap: 1.5rem;
   min-height: 3.9rem;
   padding: 0.6rem clamp(1rem, 3vw, 2rem);
+  background: var(--panel);
   background: color-mix(in srgb, var(--panel) 86%, transparent);
   backdrop-filter: blur(8px) saturate(1.3);
   -webkit-backdrop-filter: blur(8px) saturate(1.3);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
+  border-bottom: 1px solid var(--border);
+  border-bottom-color: color-mix(in srgb, var(--border) 76%, transparent);
   box-shadow: var(--shadow-sm);
   z-index: 30;
 }
@@ -634,9 +636,10 @@ main {
 .post-list li:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-md);
+  border-color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
 }
-.post-list a { flex: 1; color: var(--text); text-decoration: none; font-weight: 600; }
+.post-list a { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text); text-decoration: none; font-weight: 600; }
 .post-list a:hover { color: var(--accent); }
 .copy-link {
   flex: 0 0 auto;
@@ -654,6 +657,8 @@ main {
 }
 .copy-link:hover { color: var(--accent); border-color: var(--accent); }
 .copy-link.copied { color: #16a34a; border-color: #16a34a; }
+.copy-link[aria-disabled="true"] { cursor: wait; opacity: 0.7; }
+.copy-status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .redirect-wrap { min-height: 100vh; display: grid; place-items: center; padding: 2rem 1rem; }
 .redirect-card {
   width: min(32rem, 100%);
@@ -675,6 +680,7 @@ main {
 @media (max-width: 640px) {
   .topbar { flex-wrap: wrap; gap: 0.5rem 0.7rem; padding: 0.55rem 0.85rem; min-height: auto;
     backdrop-filter: none; -webkit-backdrop-filter: none;
+    background: var(--panel);
     background: color-mix(in srgb, var(--panel) 92%, transparent); }
   .brand-mark { width: 1.95rem; height: 1.95rem; }
   main { padding: 2rem 1rem 3.5rem; }
@@ -688,7 +694,7 @@ const UUID_THEME_BOOTSTRAP: &str = r#"<script>
   var root = document.documentElement;
   try {
     var saved = localStorage.getItem("kych-net-theme");
-    var dark = saved
+    var dark = saved === "light" || saved === "dark"
       ? saved === "dark"
       : window.matchMedia("(prefers-color-scheme: dark)").matches;
     root.setAttribute("data-theme", dark ? "dark" : "light");
@@ -725,19 +731,42 @@ const UUID_THEME_TOGGLE: &str = r#"<script>
 const UUID_COPY_SCRIPT: &str = r#"<script>
 (function () {
   var buttons = document.querySelectorAll(".copy-link[data-code]");
+  var status = document.getElementById("copy-status");
   Array.prototype.forEach.call(buttons, function (button) {
     button.addEventListener("click", function () {
+      if (button.dataset.copying === "1") return;
+      button.dataset.copying = "1";
+      button.setAttribute("aria-disabled", "true");
       var code = button.getAttribute("data-code") || "";
       var url = location.origin + "/uuid/" + encodeURIComponent(code) + "/";
-      function done() {
-        button.textContent = "已复制";
-        button.classList.add("copied");
+      var finished = false;
+      var timer;
+      function reset(message) {
+        button.textContent = message === "链接已复制" ? "已复制" : "复制失败";
+        button.classList.toggle("copied", message === "链接已复制");
+        if (status) status.textContent = message;
         setTimeout(function () {
           button.textContent = "复制链接";
           button.classList.remove("copied");
+          button.removeAttribute("aria-disabled");
+          delete button.dataset.copying;
+          if (status) status.textContent = "";
         }, 1400);
       }
+      function done() {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        reset("链接已复制");
+      }
+      function fail() {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        reset("复制失败，请手动复制地址栏链接");
+      }
       function fallback() {
+        if (finished) return;
         var area = document.createElement("textarea");
         area.value = url;
         area.setAttribute("readonly", "");
@@ -749,9 +778,19 @@ const UUID_COPY_SCRIPT: &str = r#"<script>
         try { ok = document.execCommand("copy"); } catch (e) {}
         document.body.removeChild(area);
         if (ok) done();
+        else fail();
       }
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).then(done, fallback);
+        timer = setTimeout(fallback, 1200);
+        try {
+          navigator.clipboard.writeText(url).then(done, function () {
+            clearTimeout(timer);
+            fallback();
+          });
+        } catch (e) {
+          clearTimeout(timer);
+          fallback();
+        }
       } else {
         fallback();
       }
@@ -847,7 +886,7 @@ fn uuid_pages(contents: &[Content], rendered: &HashSet<String>) -> Vec<(String, 
         "{topbar}\n<main id=\"main\">\n\
          <h1 class=\"page-title\">短链接</h1>\n\
          <p class=\"intro\">每个普通内容页对应一个 8 位短码，访问 <code>/uuid/短码/</code> 即可跳转；点「复制链接」可复制完整短链。</p>\n\
-         <ul class=\"post-list\">\n{rows}      </ul>\n</main>\n",
+         <ul class=\"post-list\">\n{rows}      </ul>\n<span id=\"copy-status\" class=\"copy-status\" role=\"status\" aria-live=\"polite\"></span>\n</main>\n",
         topbar = topbar,
         rows = rows
     );
@@ -1792,6 +1831,7 @@ mod tests {
         // 短链页沿用内容站晨昏主题：首屏主题脚本、主题键与切换控件都要在。
         for (_, html) in &pages {
             assert!(html.contains("kych-net-theme"));
+            assert!(html.contains("saved === \"light\" || saved === \"dark\""));
             assert!(html.contains("data-theme"));
             assert!(html.contains("--dawn"));
             assert!(html.contains("--dusk"));
@@ -1799,10 +1839,14 @@ mod tests {
         }
         assert!(pages[1].1.contains("class=\"page-title\""));
         assert!(pages[1].1.contains("class=\"post-list\""));
+        assert!(pages[1].1.contains("id=\"copy-status\""));
+        assert!(pages[1].1.contains("aria-live=\"polite\""));
         // 索引页每条短链带一个「复制链接」按钮，复制脚本用短码拼出完整地址。
         assert!(pages[1].1.contains("class=\"copy-link\""));
         assert!(pages[1].1.contains("data-code=\"Abc123_-\""));
         assert!(pages[1].1.contains("navigator.clipboard.writeText"));
+        assert!(pages[1].1.contains("setTimeout(fallback, 1200)"));
+        assert!(pages[1].1.contains("复制失败，请手动复制地址栏链接"));
     }
 
     #[test]
