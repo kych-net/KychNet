@@ -2,6 +2,31 @@ use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
+pub struct ServerBuildConfig {
+    pub source_dir: PathBuf,
+    pub out_dir: PathBuf,
+    pub timeout_secs: u64,
+    pub cargo: Option<PathBuf>,
+    pub rustc: Option<PathBuf>,
+    pub auto_deploy: bool,
+    pub deploy_timeout_secs: u64,
+}
+
+impl Default for ServerBuildConfig {
+    fn default() -> Self {
+        Self {
+            source_dir: PathBuf::from("."),
+            out_dir: PathBuf::from("server-builds"),
+            timeout_secs: 1800,
+            cargo: None,
+            rustc: None,
+            auto_deploy: false,
+            deploy_timeout_secs: 180,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub bind: String,
     pub database_url: String,
@@ -19,6 +44,8 @@ pub struct Config {
     /// 站点产物输出目录，`build` 子命令与管理端触发的重建共用这个路径。
     /// serve 进程需要知道它，才能把重建请求落在对的地方。
     pub build_out_dir: PathBuf,
+    /// 管理端触发的服务端二进制构建与自动部署配置。
+    pub server_build: ServerBuildConfig,
     /// 是否信任 `X-Forwarded-For`。只有当服务确实只经由可信 CDN/反代进来时才开。
     pub trust_proxy_headers: bool,
     /// Git LFS 二进制对象的落盘根目录。
@@ -64,6 +91,12 @@ fn env_flag(key: &str) -> bool {
     )
 }
 
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         dotenvy::dotenv().ok();
@@ -91,6 +124,16 @@ impl Config {
             webauthn_rp_name: env_or("WEBAUTHN_RP_NAME", ""),
             content_root: PathBuf::from(env_or("CONTENT_ROOT", "content")),
             build_out_dir: PathBuf::from(env_or("BUILD_OUT_DIR", "dist")),
+            server_build: ServerBuildConfig {
+                source_dir: PathBuf::from(env_or("SERVER_BUILD_SOURCE_DIR", ".")),
+                out_dir: PathBuf::from(env_or("SERVER_BUILD_OUT_DIR", "server-builds")),
+                timeout_secs: env_num("SERVER_BUILD_TIMEOUT_SECS", 1800).clamp(60, 86_400),
+                cargo: env_path("SERVER_BUILD_CARGO"),
+                rustc: env_path("SERVER_BUILD_RUSTC"),
+                auto_deploy: env_flag("SERVER_BUILD_AUTO_DEPLOY"),
+                deploy_timeout_secs: env_num("SERVER_BUILD_DEPLOY_TIMEOUT_SECS", 180)
+                    .clamp(60, 900),
+            },
             trust_proxy_headers: env_flag("TRUST_PROXY_HEADERS"),
             lfs_root: PathBuf::from(env_or("LFS_ROOT", "lfs")),
             git_root: PathBuf::from(env_or("GIT_ROOT", "git-objects")),

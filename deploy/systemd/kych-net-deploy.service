@@ -1,0 +1,21 @@
+[Unit]
+Description=Install a KychNet server binary built by the backend
+After=kych-net.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/kych-net/kych-net deploy --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --result-dir /opt/kych-net/server-builds/deploy-results --binary /opt/kych-net/kych-net --service kych-net --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
+TimeoutStartSec=400
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+ReadWritePaths=/opt/kych-net

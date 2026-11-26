@@ -35,7 +35,11 @@ export function StepUpDialog({ open, onClose, onSuccess }: Props) {
   const openerRef = useRef<HTMLElement | null>(null);
   // 父组件每次渲染都会传新的内联 onClose；用 ref 保持 effect 只随 open 变化。
   const onCloseRef = useRef(onClose);
+  const openRef = useRef(open);
+  const busyRef = useRef(busy);
   onCloseRef.current = onClose;
+  openRef.current = open;
+  busyRef.current = busy;
 
   useEffect(() => {
     if (open) {
@@ -55,7 +59,7 @@ export function StepUpDialog({ open, onClose, onSuccess }: Props) {
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        if (!busyRef.current) onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -99,9 +103,9 @@ export function StepUpDialog({ open, onClose, onSuccess }: Props) {
     setBusy(true);
     try {
       await api.stepUpTotp(code);
-      onSuccess();
+      if (openRef.current) onSuccess();
     } catch (e) {
-      setError((e as Error).message);
+      if (openRef.current) setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -115,9 +119,9 @@ export function StepUpDialog({ open, onClose, onSuccess }: Props) {
       const options = started.options.publicKey ?? started.options;
       const credential = await startAuthentication({ optionsJSON: options });
       await api.stepUpPasskeyFinish(started.flow_id, credential);
-      onSuccess();
+      if (openRef.current) onSuccess();
     } catch (e) {
-      setError((e as Error).message);
+      if (openRef.current) setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -135,7 +139,7 @@ export function StepUpDialog({ open, onClose, onSuccess }: Props) {
       >
         <h3 id="step-up-title">重新验证身份</h3>
         <p className="hint">
-          修改二次验证或通行密钥前需要确认是你本人；验证成功后 5 分钟内有效。
+          执行敏感操作前需要确认是你本人；验证成功后 5 分钟内有效。
         </p>
         <div className="tabs">
           <button

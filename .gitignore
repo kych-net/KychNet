@@ -27,6 +27,7 @@ rustc-ice-*.txt
 node_modules/
 admin/dist/
 editor/dist/
+server-builds/
 .pnpm-store/
 
 # Local env

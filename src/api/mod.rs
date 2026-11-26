@@ -40,6 +40,7 @@ pub mod content;
 pub mod git;
 pub mod pr;
 pub mod project;
+pub mod server_build;
 pub mod system;
 
 // 路由表集中在 serve() 里注册，把各子模块的 handler 展平到本模块作用域。
@@ -50,6 +51,7 @@ use content::*;
 use git::*;
 use pr::*;
 use project::*;
+use server_build::*;
 use system::*;
 
 // `BuildCtl` 原本定义在 api.rs 顶层，workflow 等模块按 `crate::api::BuildCtl` 引用。
@@ -78,6 +80,8 @@ pub(crate) struct AppState {
     /// 管理端触发整站重建的协调器。构建独立成子进程跑，serve 自身
     /// 不引入 Typst 渲染逻辑（见 `BuildCtl` 注释）。
     pub(crate) build_ctl: Arc<BuildCtl>,
+    /// 管理端直接编译服务端 Rust 二进制的协调器，与站点内容构建互不影响。
+    pub(crate) server_build_ctl: Arc<server_build::ServerBuildCtl>,
     /// 与 workflow 模块共享的发布队列：worktree 写入不再同步阻塞构建。
     pub(crate) build_queue: crate::workflow::queue::BuildQueue,
     /// Git LFS 二进制对象的落盘根目录。
@@ -360,7 +364,7 @@ pub(crate) async fn require_step_up(session: &Session) -> ApiResult<()> {
     if !step_up_fresh(auth_at, Utc::now().timestamp()) {
         api_reject!(
             StatusCode::FORBIDDEN,
-            "修改二次验证或通行密钥需要重新登录确认（登录后的 5 分钟内有效）"
+            "执行敏感操作需要重新验证身份（登录后的 5 分钟内有效）"
         );
     }
     Ok(())
@@ -418,6 +422,8 @@ pub async fn serve(cfg: Config) -> Result<()> {
 
     let auth = Arc::new(Auth::new(&cfg.rp_id, &cfg.rp_origin, &cfg.webauthn_rp_name)?);
     let build_ctl = Arc::new(BuildCtl::new(cfg.build_out_dir.clone()));
+    let server_build_ctl = Arc::new(server_build::ServerBuildCtl::new(cfg.server_build.clone()));
+    server_build_ctl.clone().spawn_recovery();
     let build_queue = crate::workflow::queue::BuildQueue::start(build_ctl.clone());
 
     // 升级时的一次性清理：早期版本可能把 index.md / index.typ / index.svg
@@ -458,6 +464,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
         trust_proxy_headers: cfg.trust_proxy_headers,
         content_root: cfg.content_root.clone(),
         build_ctl: build_ctl.clone(),
+        server_build_ctl,
         build_queue: build_queue.clone(),
         lfs_root: cfg.lfs_root.clone(),
         archive_slots: Arc::new(tokio::sync::Semaphore::new(archive_parallel)),
@@ -586,6 +593,11 @@ pub async fn serve(cfg: Config) -> Result<()> {
         .route("/api/projects/{id}/commits", get(project_commits))
         .route("/api/system/resources", get(system_resources))
         .route("/api/system/repos/{id}", get(repo_detail))
+        .route(
+            "/api/system/server-build",
+            get(server_build_status).post(start_server_build),
+        )
+        .route("/api/system/server-build/download", get(download_server_build))
         .route("/api/projects/{id}/compare", get(project_compare))
         .route(
             "/api/projects/{id}/workflows",

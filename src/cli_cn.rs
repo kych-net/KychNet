@@ -197,7 +197,7 @@ fn match_command(line: &str) -> Option<(&'static Cmd, usize)> {
 }
 
 pub(crate) fn is_english_command(s: &str) -> bool {
-    matches!(s, "serve" | "build" | "db" | "invite" | "user" | "passkey")
+    matches!(s, "serve" | "build" | "db" | "invite" | "user" | "passkey" | "deploy")
 }
 
 /// 参数里出现非 ASCII 字符就当作中文命令处理。
