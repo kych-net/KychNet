@@ -422,11 +422,8 @@ pub async fn serve(cfg: Config) -> Result<()> {
 
     let auth = Arc::new(Auth::new(&cfg.rp_id, &cfg.rp_origin, &cfg.webauthn_rp_name)?);
     let build_ctl = Arc::new(BuildCtl::new(cfg.build_out_dir.clone()));
-    let server_build_ctl = Arc::new(server_build::ServerBuildCtl::new(
-        cfg.server_build_source_dir.clone(),
-        cfg.server_build_out_dir.clone(),
-        cfg.server_build_timeout_secs,
-    ));
+    let server_build_ctl = Arc::new(server_build::ServerBuildCtl::new(cfg.server_build.clone()));
+    server_build_ctl.clone().spawn_recovery();
     let build_queue = crate::workflow::queue::BuildQueue::start(build_ctl.clone());
 
     // 升级时的一次性清理：早期版本可能把 index.md / index.typ / index.svg

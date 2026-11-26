@@ -151,16 +151,29 @@ export type ServerArtifact = {
   built_at: number;
 };
 
+export type DeploymentState = "queued" | "succeeded" | "failed" | "rolled_back";
+
+export type DeploymentResult = {
+  id: string;
+  artifact_sha256: string;
+  state: DeploymentState;
+  message: string;
+  finished_at: number | null;
+};
+
 export type ServerBuildStatus = {
   available: boolean;
   unavailable_reason: string | null;
   source_dir: string;
   out_dir: string;
   timeout_secs: number;
+  auto_deploy: boolean;
+  deploy_timeout_secs: number;
   running: boolean;
   step_up_required: boolean;
   target: string | null;
   artifact: ServerArtifact | null;
+  deployment: DeploymentResult | null;
   last: BuildRecord | null;
 };
 

@@ -5,6 +5,7 @@ mod cli_cn;
 mod collab;
 mod config;
 mod db;
+mod deploy;
 mod git;
 mod history;
 mod mcp;
@@ -76,6 +77,23 @@ enum Command {
         /// 项目名（slug）
         #[arg(long)]
         project: String,
+    },
+    /// 由 root 处理服务端二进制部署请求
+    Deploy {
+        #[arg(long)]
+        artifact_dir: PathBuf,
+        #[arg(long)]
+        request_dir: PathBuf,
+        #[arg(long)]
+        result_dir: PathBuf,
+        #[arg(long)]
+        binary: PathBuf,
+        #[arg(long, default_value = "kych-net")]
+        service: String,
+        #[arg(long, default_value = "http://127.0.0.1:8080/api/health")]
+        health_url: String,
+        #[arg(long, default_value_t = 180)]
+        timeout_secs: u64,
     },
 }
 
@@ -221,6 +239,30 @@ async fn main() -> Result<()> {
             std::process::exit(1);
         }
     };
+
+    if matches!(&cli.command, Command::Deploy { .. }) {
+        let Command::Deploy {
+            artifact_dir,
+            request_dir,
+            result_dir,
+            binary,
+            service,
+            health_url,
+            timeout_secs,
+        } = cli.command
+        else {
+            unreachable!();
+        };
+        return deploy::run(deploy::DeployConfig {
+            artifact_dir,
+            request_dir,
+            result_dir,
+            binary,
+            service,
+            health_url,
+            timeout: std::time::Duration::from_secs(timeout_secs.clamp(60, 900)),
+        });
+    }
 
     let cfg = Config::from_env()?;
     // 磁盘对象存储是显式开关：不设置时全局 OnceLock 为空，所有读写路径
@@ -402,6 +444,7 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
+        Command::Deploy { .. } => unreachable!("部署命令已在加载业务配置前处理"),
     }
 }
 

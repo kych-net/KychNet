@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch KychNet server binary deployment requests
+
+[Path]
+PathExistsGlob=/opt/kych-net/server-builds/deploy-requests/*.json
+Unit=kych-net-deploy.service
+
+[Install]
+WantedBy=multi-user.target

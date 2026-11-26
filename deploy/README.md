@@ -129,9 +129,16 @@ Origin 白名单的等值比较基准，写成已停用的域名会让管理端�
 | `ADMIN_URL` | `https://kych.net/管理/`（可省略） | 页面里「管理端」按钮的地址，允许带子路径；缺省由 `ADMIN_ORIGIN` 拼出 `/管理/` |
 | `WEBAUTHN_ORIGIN` | `https://kych.net` | WebAuthn 校验的 origin |
 | `WEBAUTHN_RP_ID` | `kych.net` | 通行密钥的绑定域，不要写成子域 |
-| `SERVER_BUILD_SOURCE_DIR` | `.` | 管理端编译服务端二进制时使用的 Rust 源码目录 |
-| `SERVER_BUILD_OUT_DIR` | `server-builds` | 编译完成后供管理员下载的产物目录 |
+| `SERVER_BUILD_SOURCE_DIR` | `/opt/kych-net-src` | 含 `Cargo.toml` 的可信 Rust 源码目录 |
+| `SERVER_BUILD_OUT_DIR` | `/opt/kych-net/server-builds` | 编译产物、部署请求与部署结果目录 |
+| `SERVER_BUILD_CARGO` | `/opt/kych-rust/cargo/bin/cargo` | 服务账号可访问的 cargo 绝对路径 |
+| `SERVER_BUILD_RUSTC` | `/opt/kych-rust/cargo/bin/rustc` | 服务账号可访问的 rustc 绝对路径 |
+| `CARGO_HOME` | `/opt/kych-rust/cargo` | 共享 Cargo 缓存，必须允许服务账号写入 |
+| `RUSTUP_HOME` | `/opt/kych-rust/rustup` | 共享 Rust 工具链，root 所有、服务账号可读 |
+| `CARGO_TARGET_DIR` | `/opt/kych-rust/target` | 共享构建目录，必须允许服务账号写入 |
 | `SERVER_BUILD_TIMEOUT_SECS` | `1800` | 单次二进制构建超时，允许 60–86400 秒 |
+| `SERVER_BUILD_AUTO_DEPLOY` | `0` | 改为 `1` 后在编译成功后自动安装、重启并健康检查 |
+| `SERVER_BUILD_DEPLOY_TIMEOUT_SECS` | `180` | 等待结果的提醒超时；超时后仍保持排队并继续轮询，不中断 root 部署 |
 
 `ADMIN_ORIGIN` 与 `ADMIN_URL` 分开是必要的：前者参与等值比较，一旦带上 `/管理/`
 就再也匹配不上浏览器发来的 `Origin: https://kych.net`，会导致所有写请求被拒。
@@ -170,18 +177,82 @@ ssh root@<源站IP> "sudo -u kych-net bash -c 'cd /opt/kych-net && ./kych-net bu
 
 替换二进制不会动 `.env`；若本次改了配置项，需同步修改 `/opt/kych-net/.env` 并重启。
 
-### 从管理端直接编译
+### 从管理端直接编译与自动部署
 
-服务器装有 Rust 工具链且源码位于本机时，可在「站点设置 → 服务端二进制」直接编译并下载，无需经过 GitHub Actions：
+共享工具链必须放在 `/home` 之外：当前服务是 `User=kych-net` 且启用了
+`ProtectHome=true`，不能直接使用 `/home/ubuntu/.cargo`。下面以复用服务器已有的
+Ubuntu 工具链为例；只复制工具链和依赖缓存，**不要复制 Cargo 凭据文件**。
 
 ```bash
-# 源码与运行目录分开时，显式指定源码位置
-SERVER_BUILD_SOURCE_DIR=/opt/kych-net-src
-SERVER_BUILD_OUT_DIR=/opt/kych-net/server-builds
-SERVER_BUILD_TIMEOUT_SECS=1800
+# 1. 准备共享工具链与缓存（root 执行）
+install -d -m 755 -o root -g root /opt/kych-rust
+cp -a /home/ubuntu/.rustup /opt/kych-rust/rustup
+install -d -m 755 -o root -g root /opt/kych-rust/cargo
+cp -a /home/ubuntu/.cargo/bin /opt/kych-rust/cargo/bin
+for dir in registry git; do
+  if [ -d "/home/ubuntu/.cargo/$dir" ]; then
+    cp -a "/home/ubuntu/.cargo/$dir" "/opt/kych-rust/cargo/$dir"
+  fi
+done
+chmod -R a+rX /opt/kych-rust/rustup
+chown -R root:root /opt/kych-rust/rustup
+install -d -m 750 -o kych-net -g kych-net /opt/kych-rust/target
+chown -R kych-net:kych-net /opt/kych-rust/cargo /opt/kych-rust/target
+
+# 2. 放置受信任源码与产物目录
+install -d -m 750 -o root -g kych-net /opt/kych-net-src
+# 将仓库克隆到 /opt/kych-net-src；不要放 .env、云凭据或不受信任的构建脚本
+install -d -m 750 -o kych-net -g kych-net /opt/kych-net/server-builds
+
+# 3. 安装本仓库的 systemd 示例；先保持 SERVER_BUILD_AUTO_DEPLOY=0
+install -m 644 deploy/systemd/kych-net.service /etc/systemd/system/kych-net.service
+install -m 644 deploy/systemd/kych-net-deploy.path /etc/systemd/system/kych-net-deploy.path
+install -m 644 deploy/systemd/kych-net-deploy.service /etc/systemd/system/kych-net-deploy.service
+systemctl daemon-reload
 ```
 
-运行 `kych-net` 的账号需要能读取源码、写入 Cargo 缓存、`SERVER_BUILD_OUT_DIR` 和临时目录。源码目标目录、Cargo 缓存、产物目录和临时目录所在文件系统均需至少剩余 2 GiB；编译固定使用单任务以降低内存峰值，生产环境仍建议配置 cgroup 内存限额。构建前会重新验证管理员身份；接口不会自动替换或重启线上二进制，下载后仍需按上面的备份与 `install` 流程部署。多次编译只保留最近一份成功产物，元数据会持久化并在服务重启后恢复；失败时可继续下载上一份。源码目录必须是受信任目录：Cargo 依赖与构建脚本会执行代码。
+`.env` 使用本节前面的共享路径配置。`kych-net.service` 的 `ReadWritePaths` 必须包含
+`SERVER_BUILD_OUT_DIR`、`CARGO_HOME` 和 `CARGO_TARGET_DIR`；`RUSTUP_HOME` 只需可读。
+源码目标目录、Cargo 缓存、产物目录和临时目录所在文件系统均需至少剩余 2 GiB。
+编译固定使用单任务以降低内存峰值，生产环境仍建议配置 cgroup 内存限额。
+
+> **信任边界**：开启自动部署后，`kych-net` 服务账号和它读取的源码会被 root 部署器
+> 信任为“可以替换线上二进制”。虽然部署器会拒绝符号链接、路径穿越、非 ELF 文件以及
+> 大小/摘要不匹配的产物，服务账号被攻破仍可提交任意 ELF。只应启用本功能于受信任源码
+> 和已加固的服务账号；不要把它当作对服务账号的权限隔离。
+
+首次启用前，先按上一节用 root 手工安装包含 `deploy` 子命令的新二进制并重启，确认
+`/api/health` 正常。随后把 `.env` 中的 `SERVER_BUILD_AUTO_DEPLOY` 改为 `1`，重启后端并启用
+路径触发器：
+
+```bash
+systemctl restart kych-net
+systemctl enable --now kych-net-deploy.path
+systemctl start kych-net-deploy.service
+journalctl -u kych-net-deploy.service -n 50 --no-pager
+```
+
+之后在「站点设置 → 服务端二进制」重新验证管理员身份并点击“编译并自动部署”：
+
+1. `kych-net` 使用共享工具链编译，校验大小与 SHA-256 后发布不可变产物，并把本次部署
+   请求 ID 写入产物元数据，再向 `deploy-requests/` 提交请求。
+2. 服务账号只在 `deploy-requests/` 写入请求；root oneshot 通过 `kych-net-deploy.path` 触发。
+   每次 oneshot 只处理一个请求，处理完并由 path 单元触发下一次。
+3. 部署器重新打开并校验同一个产物，复制到 root 私有暂存目录，备份旧二进制后原子替换。
+4. 部署器执行 `systemctl restart kych-net`，轮询 `http://127.0.0.1:8080/api/health`。
+5. 失败时恢复备份并再次重启、健康检查；最终状态写入 `deploy-results/`，管理端展示
+   “成功 / 失败 / 失败并已回滚”。回滚也失败时，备份保留在 `/opt/kych-net/deploy-backups/`。
+6. 服务重启后会从产物元数据恢复部署意图，请求文件缺失时重新提交；部署器中断后按当前
+   二进制摘要和 root 私有的 `installing` / `rolling_back` / `verified` 阶段标记续做、重试或
+   恢复备份。只有健康检查成功后才会写入 `verified`，未确认成功的中断一律保守回滚。
+
+多次编译只保留最近一份成功产物，元数据和最近部署结果会在服务重启后恢复；构建失败时
+可继续下载上一份。部署请求提交成功后才删除旧产物，最终结果落盘并清除元数据中的部署
+意图。自动部署期间关闭页面不会中断操作，排队期间也会阻止新构建删除仍被部署器使用的
+产物。等待结果超过 `SERVER_BUILD_DEPLOY_TIMEOUT_SECS` 只显示检查提示，状态仍为“已排队”
+并继续轮询。健康检查地址不是 127.0.0.1:8080 时，必须同步修改 `kych-net-deploy.service`
+的 `--health-url`；`TimeoutStartSec` 还须大于部署超时加回滚预算（默认 180 + 160 秒，因此
+示例为 400 秒）。
 
 ## GitHub Secrets
 

@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::TryFutureExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,11 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::*;
+use crate::config::ServerBuildConfig;
+use crate::deploy::{
+    request_filename, result_filename, valid_artifact_filename, DeploymentRequest,
+    DeploymentResult, DeploymentState,
+};
 
 const LOG_TAIL_BYTES: usize = 8192;
 const COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -29,6 +35,8 @@ pub(crate) struct ServerArtifact {
     size: u64,
     sha256: String,
     built_at: i64,
+    #[serde(default)]
+    deployment_request_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -46,10 +54,13 @@ pub(crate) struct ServerBuildStatus {
     source_dir: String,
     out_dir: String,
     timeout_secs: u64,
+    auto_deploy: bool,
+    deploy_timeout_secs: u64,
     running: bool,
     step_up_required: bool,
     target: Option<String>,
     artifact: Option<ServerArtifact>,
+    deployment: Option<DeploymentResult>,
     last: Option<ServerBuildRecord>,
 }
 
@@ -59,16 +70,21 @@ pub(crate) struct ServerBuildCtl {
     timeout: Duration,
     cargo: Option<PathBuf>,
     rustc: Option<PathBuf>,
+    auto_deploy: bool,
+    deploy_timeout: Duration,
+    deploy_request_dir: PathBuf,
+    deploy_result_dir: PathBuf,
     unavailable_reason: Option<String>,
     running: AtomicBool,
     last: Mutex<Option<ServerBuildRecord>>,
     artifact: Mutex<Option<ServerArtifact>>,
+    deployment: Mutex<Option<DeploymentResult>>,
 }
 
 impl ServerBuildCtl {
-    pub(crate) fn new(source_dir: PathBuf, out_dir: PathBuf, timeout_secs: u64) -> Self {
-        let source_dir = std::fs::canonicalize(&source_dir).unwrap_or(source_dir);
-        let out_dir = std::fs::canonicalize(&out_dir).unwrap_or(out_dir);
+    pub(crate) fn new(config: ServerBuildConfig) -> Self {
+        let source_dir = std::fs::canonicalize(&config.source_dir).unwrap_or(config.source_dir);
+        let out_dir = std::fs::canonicalize(&config.out_dir).unwrap_or(config.out_dir);
         let mut unavailable_reason = None;
         if source_dir.as_os_str().is_empty() {
             unavailable_reason = Some("SERVER_BUILD_SOURCE_DIR 不能为空".to_string());
@@ -77,40 +93,97 @@ impl ServerBuildCtl {
         } else if out_dir.as_os_str().is_empty() {
             unavailable_reason = Some("SERVER_BUILD_OUT_DIR 不能为空".to_string());
         }
-        let cargo = find_program("cargo");
+        let cargo = find_program(config.cargo.as_deref(), "cargo");
         if cargo.is_none() && unavailable_reason.is_none() {
-            unavailable_reason = Some("服务器 PATH 中找不到 cargo".to_string());
+            unavailable_reason =
+                Some("找不到 cargo，请配置 SERVER_BUILD_CARGO 或 PATH".to_string());
         }
-        let rustc = find_program("rustc");
+        let rustc = find_program(config.rustc.as_deref(), "rustc");
         if rustc.is_none() && unavailable_reason.is_none() {
-            unavailable_reason = Some("服务器 PATH 中找不到 rustc".to_string());
+            unavailable_reason =
+                Some("找不到 rustc，请配置 SERVER_BUILD_RUSTC 或 PATH".to_string());
         }
         let artifact = restore_artifact(&out_dir);
+        let deploy_request_dir = out_dir.join("deploy-requests");
+        let deploy_result_dir = out_dir.join("deploy-results");
+        let pending = artifact
+            .as_ref()
+            .and_then(|item| pending_request_for_artifact(item, &deploy_request_dir));
+        let deployment = restore_deployment(
+            &deploy_result_dir,
+            artifact.as_ref().map(|item| item.sha256.as_str()),
+            pending.as_ref().map(|item| item.id.as_str()),
+        )
+        .or_else(|| pending.as_ref().map(DeploymentResult::queued));
         Self {
             source_dir,
             out_dir,
-            timeout: Duration::from_secs(timeout_secs),
+            timeout: Duration::from_secs(config.timeout_secs),
             cargo,
             rustc,
+            auto_deploy: config.auto_deploy,
+            deploy_timeout: Duration::from_secs(config.deploy_timeout_secs),
+            deploy_request_dir,
+            deploy_result_dir,
             unavailable_reason,
             running: AtomicBool::new(false),
             last: Mutex::new(None),
             artifact: Mutex::new(artifact),
+            deployment: Mutex::new(deployment),
         }
     }
 
     async fn status(&self) -> ServerBuildStatus {
-        let artifact = self.artifact.lock().await;
+        let artifact = self.artifact.lock().await.clone();
+        let mut deployment = self.deployment.lock().await.clone();
+        if deployment.as_ref().is_some_and(|item| {
+            artifact
+                .as_ref()
+                .is_none_or(|value| value.sha256 != item.artifact_sha256)
+        }) {
+            *self.deployment.lock().await = None;
+            deployment = None;
+        }
+        let completed = if deployment
+            .as_ref()
+            .is_some_and(|item| item.state == DeploymentState::Queued)
+        {
+            let queued = deployment.as_ref().expect("排队状态已检查");
+            match read_deployment_result(&self.deploy_result_dir, &queued.id).await {
+                Ok(Some(result)) if result.artifact_sha256 == queued.artifact_sha256 => {
+                    Some(result)
+                }
+                Ok(Some(_)) => Some(failed_deployment(
+                    &queued.id,
+                    &queued.artifact_sha256,
+                    "自动部署结果与本次产物摘要不一致".to_string(),
+                )),
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::debug!(%error, "读取自动部署结果失败");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(result) = completed {
+            self.record_deployment_result(result.clone()).await;
+            deployment = Some(result);
+        }
         ServerBuildStatus {
             available: self.unavailable_reason.is_none(),
             unavailable_reason: self.unavailable_reason.clone(),
             source_dir: self.source_dir.display().to_string(),
             out_dir: self.out_dir.display().to_string(),
             timeout_secs: self.timeout.as_secs(),
+            auto_deploy: self.auto_deploy,
+            deploy_timeout_secs: self.deploy_timeout.as_secs(),
             running: self.running.load(Ordering::SeqCst),
             step_up_required: false,
             target: artifact.as_ref().map(|item| item.target.clone()),
-            artifact: artifact.clone(),
+            artifact,
+            deployment,
             last: self.last.lock().await.clone(),
         }
     }
@@ -125,6 +198,7 @@ impl ServerBuildCtl {
             status.out_dir.clear();
             status.target = None;
             status.artifact = None;
+            status.deployment = None;
             if let Some(last) = status.last.as_mut() {
                 last.tail.clear();
             }
@@ -132,9 +206,101 @@ impl ServerBuildCtl {
         Ok(status)
     }
 
+    pub(crate) fn spawn_recovery(self: Arc<Self>) {
+        tokio::spawn(async move {
+            let Some(request) = self.pending_deployment_request().await else {
+                return;
+            };
+            match read_deployment_result(&self.deploy_result_dir, &request.id).await {
+                Ok(Some(result)) if result.artifact_sha256 == request.sha256 => {
+                    self.record_deployment_result(result).await;
+                    return;
+                }
+                Ok(Some(_)) => {
+                    let result = failed_deployment(
+                        &request.id,
+                        &request.sha256,
+                        "自动部署结果与本次产物摘要不一致".to_string(),
+                    );
+                    self.record_deployment_result(result).await;
+                    return;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "读取自动部署结果失败");
+                }
+            }
+            *self.deployment.lock().await = Some(DeploymentResult::queued(&request));
+            if let Err(error) = self.submit_deployment(&request).await {
+                let message = format!("自动部署请求恢复失败：{error:#}");
+                tracing::warn!(%message, "服务端二进制自动部署失败");
+                let result = failed_deployment(&request.id, &request.sha256, message);
+                self.record_deployment_result(result).await;
+                return;
+            }
+            self.wait_for_deployment(&request, None).await;
+        });
+    }
+
+    async fn pending_deployment_request(&self) -> Option<DeploymentRequest> {
+        let artifact = self.artifact.lock().await.clone();
+        pending_request_for_artifact(artifact.as_ref()?, &self.deploy_request_dir)
+    }
+
+    async fn record_deployment_result(&self, result: DeploymentResult) {
+        let mut current = self.deployment.lock().await;
+        if current.as_ref().is_some_and(|item| {
+            item.id == result.id && item.artifact_sha256 == result.artifact_sha256
+        }) {
+            *current = Some(result.clone());
+        }
+        drop(current);
+        self.clear_deployment_intent(&result.id, &result.artifact_sha256)
+            .await;
+    }
+
+    async fn clear_deployment_intent(&self, id: &str, sha256: &str) {
+        let mut current = self.artifact.lock().await;
+        let Some(artifact) = current.as_ref() else {
+            return;
+        };
+        if artifact.sha256 != sha256
+            || artifact
+                .deployment_request_id
+                .as_deref()
+                .is_none_or(|value| value != id)
+        {
+            return;
+        }
+        let mut updated = artifact.clone();
+        updated.deployment_request_id = None;
+        if let Err(error) = persist_artifact(&self.out_dir, &updated).await {
+            tracing::warn!(%error, "清理自动部署意图失败");
+            return;
+        }
+        *current = Some(updated);
+    }
+
     pub(crate) async fn start(self: &Arc<Self>, user_id: Uuid) -> ApiResult<ServerBuildStatus> {
         if let Some(reason) = &self.unavailable_reason {
             api_reject!(StatusCode::CONFLICT, "{reason}");
+        }
+        let deployment = self.deployment.lock().await.clone();
+        if deployment
+            .as_ref()
+            .is_some_and(|item| item.state == DeploymentState::Queued)
+        {
+            api_reject!(StatusCode::CONFLICT, "自动部署结果尚未确认，请稍后重试");
+        }
+        if let Some(request) = self.pending_deployment_request().await {
+            let settled = deployment.as_ref().is_some_and(|item| {
+                item.id == request.id
+                    && item.artifact_sha256 == request.sha256
+                    && item.state != DeploymentState::Queued
+            });
+            if !settled {
+                api_reject!(StatusCode::CONFLICT, "已有一次自动部署在进行，请等待其结束");
+            }
         }
         if self.running.swap(true, Ordering::SeqCst) {
             api_reject!(
@@ -148,6 +314,7 @@ impl ServerBuildCtl {
             exit_code: None,
             tail: String::new(),
         });
+        *self.deployment.lock().await = None;
         let ctl = Arc::clone(self);
         tokio::spawn(async move {
             let user_label = user_id.to_string();
@@ -218,13 +385,22 @@ impl ServerBuildCtl {
         remaining(deadline)?;
         tokio::fs::rename(&temporary, &destination).await?;
 
+        let built_at = Utc::now().timestamp();
+        let request = self.auto_deploy.then(|| DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: filename.clone(),
+            size,
+            sha256: sha256.clone(),
+            requested_at: built_at,
+        });
         let artifact = ServerArtifact {
             filename,
             version,
             target: host,
             size,
             sha256,
-            built_at: Utc::now().timestamp(),
+            built_at,
+            deployment_request_id: request.as_ref().map(|item| item.id.clone()),
         };
         if let Err(error) = persist_artifact(&self.out_dir, &artifact).await {
             let _ = tokio::fs::remove_file(&destination).await;
@@ -232,14 +408,111 @@ impl ServerBuildCtl {
         }
         let mut current = self.artifact.lock().await;
         let previous = current.replace(artifact);
+        drop(current);
+        drop(temporary_guard);
+        let deployment_log = if let Some(request) = request {
+            self.deploy_artifact(&request, previous).await
+        } else {
+            self.remove_previous_artifact(previous).await;
+            String::new()
+        };
+        self.finish(Some(0), format!("{log}{deployment_log}")).await;
+        Ok(())
+    }
+
+    async fn remove_previous_artifact(&self, previous: Option<ServerArtifact>) {
         if let Some(previous) = previous {
             if let Err(error) = tokio::fs::remove_file(self.out_dir.join(previous.filename)).await {
                 tracing::warn!(%error, "清理旧的服务端二进制失败");
             }
         }
-        drop(current);
-        drop(temporary_guard);
-        self.finish(Some(0), log).await;
+    }
+
+    async fn deploy_artifact(
+        &self,
+        request: &DeploymentRequest,
+        previous: Option<ServerArtifact>,
+    ) -> String {
+        *self.deployment.lock().await = Some(DeploymentResult::queued(request));
+        if let Err(error) = self.submit_deployment(request).await {
+            let message = format!("自动部署请求提交失败：{error:#}");
+            tracing::warn!(%message, "服务端二进制自动部署失败");
+            let result = failed_deployment(&request.id, &request.sha256, message.clone());
+            self.record_deployment_result(result).await;
+            self.remove_previous_artifact(previous).await;
+            return format!("\n{message}\n");
+        }
+
+        self.remove_previous_artifact(previous).await;
+        self.wait_for_deployment(request, Some(self.deploy_timeout))
+            .await
+    }
+
+    async fn wait_for_deployment(
+        &self,
+        request: &DeploymentRequest,
+        timeout: Option<Duration>,
+    ) -> String {
+        let deadline = timeout.map(|value| Instant::now() + value);
+        loop {
+            match read_deployment_result(&self.deploy_result_dir, &request.id).await {
+                Ok(Some(result)) if result.artifact_sha256 == request.sha256 => {
+                    let message = format!(
+                        "\n自动部署{}：{}\n",
+                        deployment_state_label(result.state),
+                        result.message
+                    );
+                    if !matches!(result.state, DeploymentState::Succeeded) {
+                        tracing::warn!(%message, "服务端二进制自动部署未成功");
+                    }
+                    self.record_deployment_result(result).await;
+                    return message;
+                }
+                Ok(Some(_)) => {
+                    let message = "\n自动部署结果与本次产物摘要不一致\n".to_string();
+                    let result = failed_deployment(&request.id, &request.sha256, message.clone());
+                    self.record_deployment_result(result).await;
+                    return message;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "读取自动部署结果失败");
+                }
+            }
+            if deadline.is_some_and(|value| Instant::now() >= value) {
+                let message = format!(
+                    "\n自动部署等待超时（{} 秒），请检查 kych-net-deploy.service\n",
+                    timeout.unwrap_or_default().as_secs()
+                );
+                *self.deployment.lock().await = Some(DeploymentResult {
+                    id: request.id.clone(),
+                    artifact_sha256: request.sha256.clone(),
+                    state: DeploymentState::Queued,
+                    message: message.clone(),
+                    finished_at: None,
+                });
+                return message;
+            }
+            let delay = deadline
+                .map(|value| {
+                    Duration::from_millis(500).min(value.saturating_duration_since(Instant::now()))
+                })
+                .unwrap_or(Duration::from_millis(500));
+            tokio::time::sleep(delay).await;
+        }
+    }
+
+    async fn submit_deployment(&self, request: &DeploymentRequest) -> Result<()> {
+        tokio::fs::create_dir_all(&self.deploy_request_dir).await?;
+        tokio::fs::create_dir_all(&self.deploy_result_dir).await?;
+        let destination = self.deploy_request_dir.join(request_filename(&request.id));
+        let temporary = self
+            .deploy_request_dir
+            .join(format!(".{}.part", request.id));
+        let guard = TemporaryFile(temporary.clone());
+        tokio::fs::write(&temporary, serde_json::to_vec_pretty(request)?).await?;
+        tokio::fs::rename(&temporary, &destination).await?;
+        drop(guard);
         Ok(())
     }
 
@@ -320,17 +593,33 @@ struct CommandOutput {
     stderr: Vec<u8>,
 }
 
-fn find_program(name: &str) -> Option<PathBuf> {
+fn find_program(configured: Option<&Path>, name: &str) -> Option<PathBuf> {
+    if let Some(path) = configured {
+        return executable_file(path).then(|| path.to_path_buf());
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {
         let candidate = dir.join(name);
-        let metadata = std::fs::metadata(&candidate).ok()?;
-        if metadata.is_file() {
-            Some(candidate)
-        } else {
-            None
-        }
+        executable_file(&candidate).then_some(candidate)
     })
+}
+
+fn executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 fn build_command(cargo: &Path, source_dir: &Path, host: &str) -> Command {
@@ -585,16 +874,17 @@ fn artifact_filename(version: &str, host: &str) -> String {
     format!("kych-net-{version}-{host}-{}", Uuid::new_v4())
 }
 
-fn valid_artifact_filename(filename: &str) -> bool {
-    filename.starts_with("kych-net-") && Path::new(filename).components().count() == 1
-}
-
 fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
     let metadata = out_dir.join(ARTIFACT_METADATA_FILE);
     let artifact = std::fs::read(&metadata)
         .ok()
         .and_then(|data| serde_json::from_slice::<ServerArtifact>(&data).ok())
         .filter(|item| valid_artifact_filename(&item.filename))
+        .filter(|item| {
+            item.deployment_request_id
+                .as_ref()
+                .is_none_or(|id| Uuid::parse_str(id).is_ok())
+        })
         .and_then(|item| {
             let path = out_dir.join(&item.filename);
             let info = std::fs::symlink_metadata(path).ok()?;
@@ -629,6 +919,129 @@ async fn persist_artifact(out_dir: &Path, artifact: &ServerArtifact) -> Result<(
     tokio::fs::rename(&temporary, out_dir.join(ARTIFACT_METADATA_FILE)).await?;
     drop(guard);
     Ok(())
+}
+
+fn pending_request_for_artifact(
+    artifact: &ServerArtifact,
+    request_dir: &Path,
+) -> Option<DeploymentRequest> {
+    if let Some(id) = artifact.deployment_request_id.as_deref() {
+        if Uuid::parse_str(id).is_err() {
+            return None;
+        }
+        return Some(DeploymentRequest {
+            id: id.to_string(),
+            filename: artifact.filename.clone(),
+            size: artifact.size,
+            sha256: artifact.sha256.clone(),
+            requested_at: artifact.built_at,
+        });
+    }
+    restore_pending_request(artifact, request_dir)
+}
+
+fn restore_pending_request(
+    artifact: &ServerArtifact,
+    request_dir: &Path,
+) -> Option<DeploymentRequest> {
+    let entries = std::fs::read_dir(request_dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let id = name.strip_suffix(".json")?;
+            if Uuid::parse_str(id).is_err() {
+                return None;
+            }
+            let metadata = std::fs::symlink_metadata(entry.path()).ok()?;
+            if !metadata.is_file() || metadata.is_symlink() || metadata.len() > 64 * 1024 {
+                return None;
+            }
+            let file = std::fs::File::open(entry.path()).ok()?;
+            let mut data = Vec::new();
+            file.take(64 * 1024).read_to_end(&mut data).ok()?;
+            let request = serde_json::from_slice::<DeploymentRequest>(&data).ok()?;
+            request.validate().ok()?;
+            if request.id != id
+                || request.filename != artifact.filename
+                || request.size != artifact.size
+                || request.sha256 != artifact.sha256
+            {
+                return None;
+            }
+            Some(request)
+        })
+        .max_by_key(|request| request.requested_at)
+}
+
+fn restore_deployment(
+    result_dir: &Path,
+    expected_sha256: Option<&str>,
+    expected_id: Option<&str>,
+) -> Option<DeploymentResult> {
+    let entries = std::fs::read_dir(result_dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let id = name.strip_prefix("deploy-result-")?.strip_suffix(".json")?;
+            if Uuid::parse_str(id).is_err() {
+                return None;
+            }
+            let file = std::fs::File::open(entry.path()).ok()?;
+            let mut data = Vec::new();
+            file.take(64 * 1024).read_to_end(&mut data).ok()?;
+            let result = serde_json::from_slice::<DeploymentResult>(&data).ok()?;
+            result.validate().ok()?;
+            if result.id != id
+                || expected_sha256.is_some_and(|value| result.artifact_sha256 != value)
+                || expected_id.is_some_and(|value| result.id != value)
+            {
+                return None;
+            }
+            Some(result)
+        })
+        .max_by_key(|result| result.finished_at)
+}
+
+async fn read_deployment_result(result_dir: &Path, id: &str) -> Result<Option<DeploymentResult>> {
+    let path = result_dir.join(result_filename(id));
+    let metadata = match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.is_file() || metadata.is_symlink() || metadata.len() > 64 * 1024 {
+        anyhow::bail!("部署结果文件不合法");
+    }
+    let data = tokio::fs::read(&path).await?;
+    let result = serde_json::from_slice::<DeploymentResult>(&data)?;
+    result.validate()?;
+    if result.id != id {
+        anyhow::bail!("部署结果 ID 不匹配");
+    }
+    Ok(Some(result))
+}
+
+fn failed_deployment(id: &str, sha256: &str, message: String) -> DeploymentResult {
+    DeploymentResult {
+        id: id.to_string(),
+        artifact_sha256: sha256.to_string(),
+        state: DeploymentState::Failed,
+        message,
+        finished_at: Some(Utc::now().timestamp()),
+    }
+}
+
+fn deployment_state_label(state: crate::deploy::DeploymentState) -> &'static str {
+    match state {
+        crate::deploy::DeploymentState::Queued => "已排队",
+        crate::deploy::DeploymentState::Succeeded => "成功",
+        crate::deploy::DeploymentState::Failed => "失败",
+        crate::deploy::DeploymentState::RolledBack => "失败并已回滚",
+    }
 }
 
 fn ensure_disk_space(path: &Path) -> Result<()> {
@@ -767,7 +1180,11 @@ mod tests {
     #[tokio::test]
     async fn missing_source_is_reported_without_blocking_startup() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
-        let ctl = ServerBuildCtl::new(root.clone(), root.join("out"), 60);
+        let ctl = ServerBuildCtl::new(ServerBuildConfig {
+            source_dir: root.clone(),
+            out_dir: root.join("out"),
+            ..ServerBuildConfig::default()
+        });
         assert!(!ctl.status().await.available);
         assert!(ctl.status().await.unavailable_reason.is_some());
         let _ = std::fs::remove_dir_all(root);
@@ -784,7 +1201,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_target_reads_rustc_output() {
-        let rustc = find_program("rustc").expect("测试环境需要 rustc");
+        let rustc = find_program(None, "rustc").expect("测试环境需要 rustc");
         let host = host_target(&rustc, Instant::now() + Duration::from_secs(10))
             .await
             .unwrap();
@@ -813,12 +1230,402 @@ mod tests {
             size: 4,
             sha256: "0".repeat(64),
             built_at: 1,
+            deployment_request_id: None,
         };
         std::fs::write(root.join(&artifact.filename), b"test").unwrap();
         std::fs::write(root.join("kych-net-stale"), b"stale").unwrap();
         persist_artifact(&root, &artifact).await.unwrap();
-        assert_eq!(restore_artifact(&root), Some(artifact));
+        assert_eq!(restore_artifact(&root), Some(artifact.clone()));
         assert!(!root.join("kych-net-stale").exists());
+        let mut legacy = serde_json::to_value(&artifact).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("deployment_request_id");
+        std::fs::write(
+            root.join(ARTIFACT_METADATA_FILE),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restore_artifact(&root), Some(artifact));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn deployment_request_is_written_as_a_complete_json_file() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let ctl = ServerBuildCtl::new(ServerBuildConfig {
+            source_dir: root.clone(),
+            out_dir: root.join("out"),
+            auto_deploy: true,
+            ..ServerBuildConfig::default()
+        });
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: artifact_filename("0.4.0", "x86_64-unknown-linux-gnu"),
+            size: 4,
+            sha256: "0".repeat(64),
+            requested_at: 1,
+        };
+        ctl.submit_deployment(&request).await.unwrap();
+        let path = ctl.deploy_request_dir.join(request_filename(&request.id));
+        let saved: DeploymentRequest =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, request);
+        assert_eq!(
+            std::fs::read_dir(ctl.deploy_request_dir).unwrap().count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn deployment_result_is_restored_and_bound_to_its_request() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let result_dir = root.join("deploy-results");
+        std::fs::create_dir_all(&result_dir).unwrap();
+        let result = DeploymentResult {
+            id: Uuid::new_v4().to_string(),
+            artifact_sha256: "a".repeat(64),
+            state: crate::deploy::DeploymentState::Succeeded,
+            message: "已通过健康检查".to_string(),
+            finished_at: Some(2),
+        };
+        std::fs::write(
+            result_dir.join(result_filename(&result.id)),
+            serde_json::to_vec(&result).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            restore_deployment(&result_dir, Some(&result.artifact_sha256), Some(&result.id)),
+            Some(result.clone())
+        );
+        assert_eq!(
+            read_deployment_result(&result_dir, &result.id)
+                .await
+                .unwrap(),
+            Some(result)
+        );
+        assert!(
+            read_deployment_result(&result_dir, &Uuid::new_v4().to_string())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn deployment_recovery_observes_a_result_written_after_restart() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let out_dir = root.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let artifact = ServerArtifact {
+            filename: artifact_filename("0.4.0", "x86_64-unknown-linux-gnu"),
+            version: "0.4.0".to_string(),
+            target: "x86_64-unknown-linux-gnu".to_string(),
+            size: 4,
+            sha256: "a".repeat(64),
+            built_at: 1,
+            deployment_request_id: None,
+        };
+        std::fs::write(out_dir.join(&artifact.filename), b"test").unwrap();
+        persist_artifact(&out_dir, &artifact).await.unwrap();
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: artifact.filename.clone(),
+            size: artifact.size,
+            sha256: artifact.sha256.clone(),
+            requested_at: 2,
+        };
+        let request_dir = out_dir.join("deploy-requests");
+        std::fs::create_dir_all(&request_dir).unwrap();
+        std::fs::write(
+            request_dir.join(request_filename(&request.id)),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
+            source_dir: root.clone(),
+            out_dir: out_dir.clone(),
+            auto_deploy: true,
+            ..ServerBuildConfig::default()
+        }));
+        assert_eq!(
+            ctl.status().await.deployment,
+            Some(DeploymentResult::queued(&request))
+        );
+
+        let result_dir = out_dir.join("deploy-results");
+        std::fs::create_dir_all(&result_dir).unwrap();
+        let result = DeploymentResult {
+            id: request.id.clone(),
+            artifact_sha256: request.sha256.clone(),
+            state: DeploymentState::Succeeded,
+            message: "已通过健康检查".to_string(),
+            finished_at: Some(3),
+        };
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::fs::write(
+                result_dir.join(result_filename(&result.id)),
+                serde_json::to_vec(&result).unwrap(),
+            )
+            .unwrap();
+        });
+        ctl.clone().spawn_recovery();
+        let deployment = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let deployment = ctl.deployment.lock().await.clone();
+                if deployment
+                    .as_ref()
+                    .is_some_and(|item| item.state == DeploymentState::Succeeded)
+                {
+                    break deployment;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(deployment.as_ref().unwrap().id, request.id);
+        writer.await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn persisted_deployment_intent_restores_a_missing_request_and_clears_on_completion() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let out_dir = root.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: artifact_filename("0.4.0", "x86_64-unknown-linux-gnu"),
+            size: 4,
+            sha256: "a".repeat(64),
+            requested_at: 1,
+        };
+        let artifact = ServerArtifact {
+            filename: request.filename.clone(),
+            version: "0.4.0".to_string(),
+            target: "x86_64-unknown-linux-gnu".to_string(),
+            size: request.size,
+            sha256: request.sha256.clone(),
+            built_at: request.requested_at,
+            deployment_request_id: Some(request.id.clone()),
+        };
+        std::fs::write(out_dir.join(&artifact.filename), b"test").unwrap();
+        persist_artifact(&out_dir, &artifact).await.unwrap();
+        let request_path = out_dir
+            .join("deploy-requests")
+            .join(request_filename(&request.id));
+        assert!(!request_path.exists());
+
+        let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
+            source_dir: root.clone(),
+            out_dir: out_dir.clone(),
+            auto_deploy: true,
+            ..ServerBuildConfig::default()
+        }));
+        assert_eq!(
+            ctl.status().await.deployment,
+            Some(DeploymentResult::queued(&request))
+        );
+        ctl.clone().spawn_recovery();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !request_path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let saved: DeploymentRequest =
+            serde_json::from_slice(&std::fs::read(&request_path).unwrap()).unwrap();
+        assert_eq!(saved, request);
+
+        let result = DeploymentResult {
+            id: request.id.clone(),
+            artifact_sha256: request.sha256.clone(),
+            state: DeploymentState::Succeeded,
+            message: "已通过健康检查".to_string(),
+            finished_at: Some(2),
+        };
+        std::fs::write(
+            out_dir
+                .join("deploy-results")
+                .join(result_filename(&result.id)),
+            serde_json::to_vec(&result).unwrap(),
+        )
+        .unwrap();
+        let deployment = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let deployment = ctl.deployment.lock().await.clone();
+                if deployment
+                    .as_ref()
+                    .is_some_and(|item| item.state == DeploymentState::Succeeded)
+                {
+                    break deployment;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(deployment, Some(result));
+        let saved: ServerArtifact =
+            serde_json::from_slice(&std::fs::read(out_dir.join(ARTIFACT_METADATA_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(saved.deployment_request_id, None);
+        std::fs::remove_file(&request_path).unwrap();
+        assert!(ctl.pending_deployment_request().await.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn timed_out_deployment_stays_queued_and_status_reads_the_later_result() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
+            source_dir: PathBuf::from("."),
+            out_dir: root.join("out"),
+            auto_deploy: true,
+            ..ServerBuildConfig::default()
+        }));
+        let artifact = ServerArtifact {
+            filename: artifact_filename("0.4.0", "x86_64-unknown-linux-gnu"),
+            version: "0.4.0".to_string(),
+            target: "x86_64-unknown-linux-gnu".to_string(),
+            size: 4,
+            sha256: "a".repeat(64),
+            built_at: 1,
+            deployment_request_id: None,
+        };
+        *ctl.artifact.lock().await = Some(artifact.clone());
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: artifact.filename,
+            size: artifact.size,
+            sha256: artifact.sha256.clone(),
+            requested_at: 1,
+        };
+        ctl.submit_deployment(&request).await.unwrap();
+        let message = ctl
+            .wait_for_deployment(&request, Some(Duration::ZERO))
+            .await;
+        assert!(message.contains("等待超时"));
+        let queued = ctl.status().await.deployment.unwrap();
+        assert_eq!(queued.state, DeploymentState::Queued);
+        assert_eq!(queued.finished_at, None);
+        let error = ctl
+            .start(Uuid::new_v4())
+            .await
+            .err()
+            .expect("排队部署应拒绝新构建");
+        assert!(format!("{:#}", error.error).contains("结果尚未确认"));
+        assert!(!ctl.status().await.running);
+
+        let result = DeploymentResult {
+            id: request.id,
+            artifact_sha256: request.sha256,
+            state: DeploymentState::RolledBack,
+            message: "已恢复旧版本".to_string(),
+            finished_at: Some(2),
+        };
+        std::fs::write(
+            ctl.deploy_result_dir.join(result_filename(&result.id)),
+            serde_json::to_vec(&result).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ctl.status().await.deployment, Some(result));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn settled_deployment_with_a_stale_intent_does_not_block_the_running_build_guard() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
+            source_dir: PathBuf::from("."),
+            out_dir: root.join("out"),
+            auto_deploy: true,
+            ..ServerBuildConfig::default()
+        }));
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: artifact_filename("0.4.0", "x86_64-unknown-linux-gnu"),
+            size: 4,
+            sha256: "a".repeat(64),
+            requested_at: 1,
+        };
+        *ctl.artifact.lock().await = Some(ServerArtifact {
+            filename: request.filename.clone(),
+            version: "0.4.0".to_string(),
+            target: "x86_64-unknown-linux-gnu".to_string(),
+            size: request.size,
+            sha256: request.sha256.clone(),
+            built_at: request.requested_at,
+            deployment_request_id: Some(request.id.clone()),
+        });
+        *ctl.deployment.lock().await = Some(DeploymentResult {
+            id: request.id.clone(),
+            artifact_sha256: request.sha256.clone(),
+            state: DeploymentState::Succeeded,
+            message: "已通过健康检查".to_string(),
+            finished_at: Some(2),
+        });
+        std::fs::create_dir_all(&ctl.deploy_request_dir).unwrap();
+        std::fs::write(
+            ctl.deploy_request_dir.join(request_filename(&request.id)),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        ctl.running.store(true, Ordering::SeqCst);
+        let error = ctl
+            .start(Uuid::new_v4())
+            .await
+            .err()
+            .expect("已终态的部署意图不应阻止运行状态检查");
+        assert!(format!("{:#}", error.error).contains("二进制构建在进行"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pending_request_is_matched_to_the_current_artifact() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let request_dir = root.join("deploy-requests");
+        std::fs::create_dir_all(&request_dir).unwrap();
+        let artifact = ServerArtifact {
+            filename: artifact_filename("0.4.0", "x86_64-unknown-linux-gnu"),
+            version: "0.4.0".to_string(),
+            target: "x86_64-unknown-linux-gnu".to_string(),
+            size: 4,
+            sha256: "a".repeat(64),
+            built_at: 1,
+            deployment_request_id: None,
+        };
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: artifact.filename.clone(),
+            size: artifact.size,
+            sha256: artifact.sha256.clone(),
+            requested_at: 2,
+        };
+        std::fs::write(
+            request_dir.join(request_filename(&request.id)),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let mut stale = request.clone();
+        stale.id = Uuid::new_v4().to_string();
+        stale.requested_at = 3;
+        stale.sha256 = "b".repeat(64);
+        std::fs::write(
+            request_dir.join(request_filename(&stale.id)),
+            serde_json::to_vec(&stale).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            restore_pending_request(&artifact, &request_dir),
+            Some(request)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

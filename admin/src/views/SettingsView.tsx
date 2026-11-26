@@ -74,7 +74,9 @@ export function SettingsView() {
   }, []);
 
   useEffect(() => {
-    if (!build?.running && !serverBuild?.running) return;
+    const serverBuildPending =
+      !!serverBuild?.running || serverBuild?.deployment?.state === "queued";
+    if (!build?.running && !serverBuildPending) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let disposed = false;
@@ -95,7 +97,7 @@ export function SettingsView() {
                 if (!disposed) setBuildError((e as Error).message);
               })
           : Promise.resolve(),
-        serverBuild?.running
+        serverBuildPending
           ? api
               .serverBuildStatus(controller.signal)
               .then((result) => {
@@ -118,7 +120,7 @@ export function SettingsView() {
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [build?.running, serverBuild?.running]);
+  }, [build?.running, serverBuild?.running, serverBuild?.deployment?.state]);
 
   async function triggerRebuild() {
     setBuildError("");
@@ -364,8 +366,11 @@ export function SettingsView() {
 
       <h3>服务端二进制</h3>
       <p className="hint">
-        在服务器上执行 <code>cargo build --release --locked</code>，编译当前源码并下载本机平台的
-        <code>kych-net</code>。构建不会替换正在运行的程序；部署前请校验 SHA-256 并备份旧版本。
+        在服务器上执行 <code>cargo build --release --locked</code>，编译当前源码并生成本机平台的
+        <code>kych-net</code>。
+        {serverBuild?.auto_deploy
+          ? " 编译成功后会自动安装并重启服务，健康检查失败时恢复旧版本。"
+          : " 构建不会替换正在运行的程序；部署前请校验 SHA-256 并备份旧版本。"}
       </p>
       {serverBuildError && <p className="error" role="alert">{serverBuildError}</p>}
       {serverBuild && !serverBuild.available && (
@@ -374,6 +379,7 @@ export function SettingsView() {
       {serverBuild?.available && (
         <p className="hint">
           最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
+          {serverBuild.auto_deploy && <> · 编译后自动部署</>}
           {!serverBuild.step_up_required && <> · 源码：<code>{serverBuild.source_dir}</code></>}
         </p>
       )}
@@ -385,13 +391,22 @@ export function SettingsView() {
           type="button"
           className="primary"
           onClick={triggerServerBuild}
-          disabled={!serverBuild?.available || !!serverBuild?.running || serverBuildStarting}
+          disabled={
+            !serverBuild?.available ||
+            !!serverBuild?.running ||
+            serverBuild?.deployment?.state === "queued" ||
+            serverBuildStarting
+          }
         >
-          {serverBuild?.running
-            ? "编译中…"
-            : serverBuildStarting
-              ? "正在启动…"
-              : "编译服务端二进制"}
+          {serverBuild?.deployment?.state === "queued"
+            ? "等待自动部署…"
+            : serverBuild?.running
+              ? "编译中…"
+              : serverBuildStarting
+                ? "正在启动…"
+                : serverBuild?.auto_deploy
+                  ? "编译并自动部署"
+                  : "编译服务端二进制"}
         </button>
         {serverBuild?.step_up_required && (
           <button type="button" onClick={requestServerBuildAccess}>
@@ -404,7 +419,40 @@ export function SettingsView() {
           </button>
         )}
       </div>
-      {serverBuild?.running && <p>服务器正在编译，关闭页面不会中断；重新打开页面可继续查看状态。</p>}
+      {(serverBuild?.running || serverBuild?.deployment?.state === "queued") && (
+        <p>
+          {serverBuild.deployment?.state === "queued"
+            ? "编译已完成，正在等待 root 部署器安装、重启并检查服务健康状态。"
+            : "服务器正在编译，关闭页面不会中断；重新打开页面可继续查看状态。"}
+        </p>
+      )}
+      {serverBuild?.deployment && (
+        <div className="settings-panel">
+          <p>
+            自动部署：
+            {serverBuild.deployment.state === "queued"
+              ? "已排队"
+              : serverBuild.deployment.state === "succeeded"
+                ? "成功"
+                : serverBuild.deployment.state === "rolled_back"
+                  ? "失败并已回滚"
+                  : "失败"}
+            {serverBuild.deployment.finished_at !== null && (
+              <>，{formatTime(serverBuild.deployment.finished_at)} 结束</>
+            )}
+          </p>
+          <p
+            className={
+              serverBuild.deployment.state === "succeeded" ||
+              serverBuild.deployment.state === "queued"
+                ? "hint"
+                : "error"
+            }
+          >
+            {serverBuild.deployment.message}
+          </p>
+        </div>
+      )}
       {serverBuild?.last && !serverBuild.running && (
         <p>
           上次编译：
