@@ -145,7 +145,10 @@ mod tests {
         for i in 0..100 {
             slots.insert(
                 format!("k{i}"),
-                Window { count: 1, until: now + Duration::from_secs(60) },
+                Window {
+                    count: 1,
+                    until: now + Duration::from_secs(60),
+                },
             );
         }
         evict_random(&mut slots);

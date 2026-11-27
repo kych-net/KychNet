@@ -183,11 +183,7 @@ async fn disk_get_one(project_id: Uuid, oid: Oid) -> Result<Option<Object>> {
         .context("读取磁盘 Git 对象失败")?
 }
 
-pub async fn require_object(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-    oid: Oid,
-) -> Result<Object> {
+pub async fn require_object(conn: &mut PgConnection, project_id: Uuid, oid: Oid) -> Result<Object> {
     get_object(conn, project_id, oid)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Git 对象不存在: {oid}"))
@@ -466,11 +462,7 @@ pub async fn compress_existing_objects(pool: &PgPool) -> Result<(usize, usize)> 
     Ok((compressed_count, skipped))
 }
 
-pub async fn get_ref(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-    name: &str,
-) -> Result<Option<Oid>> {
+pub async fn get_ref(conn: &mut PgConnection, project_id: Uuid, name: &str) -> Result<Option<Oid>> {
     let row = sqlx::query("SELECT target FROM git_refs WHERE project_id = $1 AND name = $2")
         .bind(project_id)
         .bind(name)
@@ -514,11 +506,7 @@ pub async fn set_ref(
 /// 指向 tag 对象（git push 上来的附注标签）。所有按 ref 读取文件树的入口
 /// 都必须经过这里，否则附注标签会被当成「不是 commit」而读不出内容。
 /// 最多剥 8 层，与 smart HTTP 的 `peel_tag_once` 保持一致。
-pub async fn peel_to_commit(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-    oid: Oid,
-) -> Result<Oid> {
+pub async fn peel_to_commit(conn: &mut PgConnection, project_id: Uuid, oid: Oid) -> Result<Oid> {
     let mut current = oid;
     for _ in 0..8 {
         let object = get_object(conn, project_id, current)
@@ -560,11 +548,7 @@ pub fn invalidate_project_caches(project_id: Uuid) -> Result<()> {
     Ok(())
 }
 
-pub async fn delete_ref(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-    name: &str,
-) -> Result<()> {
+pub async fn delete_ref(conn: &mut PgConnection, project_id: Uuid, name: &str) -> Result<()> {
     sqlx::query("DELETE FROM git_refs WHERE project_id = $1 AND name = $2")
         .bind(project_id)
         .bind(name)
@@ -574,10 +558,7 @@ pub async fn delete_ref(
     Ok(())
 }
 
-pub async fn list_refs(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-) -> Result<Vec<(String, Oid)>> {
+pub async fn list_refs(conn: &mut PgConnection, project_id: Uuid) -> Result<Vec<(String, Oid)>> {
     let rows = sqlx::query("SELECT name, target FROM git_refs WHERE project_id = $1 ORDER BY name")
         .bind(project_id)
         .fetch_all(conn)

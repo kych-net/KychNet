@@ -251,12 +251,9 @@ fn keys_for(k: Kind) -> &'static [&'static str] {
     match k {
         Kind::Build => &["输出到", "保存到", "到"],
         Kind::InviteCreate => &["可用", "有效期"],
-        Kind::UserCreate | Kind::UserCreateAdmin => &[
-            "设为管理员",
-            "并设为管理员",
-            "作为管理员",
-            "授予管理员权限",
-        ],
+        Kind::UserCreate | Kind::UserCreateAdmin => {
+            &["设为管理员", "并设为管理员", "作为管理员", "授予管理员权限"]
+        }
         Kind::PasskeyReset => &["的通行密钥", "的密钥"],
         _ => &[],
     }
@@ -335,7 +332,9 @@ fn parse_cn(cmd: &'static Cmd, rest: &str) -> Result<Vec<String>, String> {
                 }
                 out = value;
             }
-            "设为管理员" | "并设为管理员" | "作为管理员" | "授予管理员权限" => admin = true,
+            "设为管理员" | "并设为管理员" | "作为管理员" | "授予管理员权限" => {
+                admin = true
+            }
             "的通行密钥" | "的密钥" => has_de = true,
             _ => unreachable!(),
         }

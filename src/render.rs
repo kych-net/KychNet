@@ -6,23 +6,23 @@ use ftml::render::html::HtmlRender;
 use ftml::render::Render;
 use ftml::settings::{WikitextMode, WikitextSettings};
 use pulldown_cmark::{html, Options, Parser};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use sha2::{Digest, Sha256};
-use typst::diag::{FileError, FileResult};
 use std::sync::{Arc, OnceLock};
+use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime};
-use typst::LibraryExt;
-use typst_html::HtmlDocument;
-use typst_layout::PagedDocument;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
+use typst::LibraryExt;
 use typst::{Feature, Library, World};
+use typst_html::HtmlDocument;
+use typst_layout::PagedDocument;
 
 use crate::models::ContentFormat;
 
@@ -274,7 +274,15 @@ pub fn render_doc(
     root: &Path,
     ctx: &DocContext,
 ) -> Result<Rendered> {
-    render_doc_with_project(format, body, root, ctx, &Arc::new(HashMap::new()), "main.typ", "")
+    render_doc_with_project(
+        format,
+        body,
+        root,
+        ctx,
+        &Arc::new(HashMap::new()),
+        "main.typ",
+        "",
+    )
 }
 
 /// 渲染项目文件。`files` 是项目根下的完整文件快照，Typst 的相对 include
@@ -334,10 +342,7 @@ impl<'t> Includer<'t> for MapIncluder<'_> {
             .collect())
     }
 
-    fn no_such_include(
-        &mut self,
-        page_ref: &PageRef,
-    ) -> Result<Cow<'t, str>, Self::Error> {
+    fn no_such_include(&mut self, page_ref: &PageRef) -> Result<Cow<'t, str>, Self::Error> {
         Ok(Cow::Owned(format!(
             "<div class=\"wiki-error\">include 不存在: {}</div>",
             page_ref.page()
@@ -639,12 +644,7 @@ struct TypstWorld {
 }
 
 impl TypstWorld {
-    fn new(
-        body: &str,
-        root: &Path,
-        main_path: &str,
-        files: &ProjectFiles,
-    ) -> Self {
+    fn new(body: &str, root: &Path, main_path: &str, files: &ProjectFiles) -> Self {
         let main = FileId::new(RootedPath::new(
             VirtualRoot::Project,
             VirtualPath::new(main_path).expect("主文件路径必须合法"),
@@ -796,7 +796,9 @@ impl TypstWorld {
     /// 会构造带 package spec 的 FileId，不能用 `path_for` 的内容根解析。
     fn package_path(&self, id: FileId) -> FileResult<PathBuf> {
         let VirtualRoot::Package(spec) = id.root() else {
-            return Err(FileError::NotFound(PathBuf::from(id.vpath().get_with_slash())));
+            return Err(FileError::NotFound(PathBuf::from(
+                id.vpath().get_with_slash(),
+            )));
         };
         let root = self
             .package_root
@@ -804,7 +806,9 @@ impl TypstWorld {
             .map_err(|_| FileError::NotFound(self.package_root.clone()))?;
         if let Err(error) = self.ensure_package(spec) {
             tracing::warn!(%error, "Typst 包缓存准备失败");
-            return Err(FileError::NotFound(id.vpath().as_rooted_path().to_path_buf()));
+            return Err(FileError::NotFound(
+                id.vpath().as_rooted_path().to_path_buf(),
+            ));
         }
         let package_dir = root
             .join(spec.namespace.as_str())
@@ -946,10 +950,10 @@ fn extract_typst_fragment(full: &str) -> String {
         out.push('\n');
         cursor = end;
     }
+
     out.push_str(&full[body_start..body_end]);
     out
 }
-
 
 #[cfg(test)]
 mod ref_digest_tests {
@@ -1047,7 +1051,10 @@ mod ref_digest_tests {
     fn digest_changes_only_for_referenced_files() {
         let body = "#image(\"/图/a.svg\")";
         let base = files(&[("图/a.svg", "<svg>a</svg>"), ("图/b.svg", "<svg>b</svg>")]);
-        let untouched = files(&[("图/a.svg", "<svg>a</svg>"), ("图/b.svg", "<svg>CHANGED</svg>")]);
+        let untouched = files(&[
+            ("图/a.svg", "<svg>a</svg>"),
+            ("图/b.svg", "<svg>CHANGED</svg>"),
+        ]);
         let touched = files(&[("图/a.svg", "<svg>A2</svg>"), ("图/b.svg", "<svg>b</svg>")]);
 
         // 改没被引用的 b：本页摘要不变（缓存仍可命中）。
@@ -1086,6 +1093,7 @@ mod tests {
         assert!(out.pdf.is_some());
     }
 
+
     #[test]
     fn markdown_keeps_raw_html() {
         let body = "# Hi\n\n<script>alert(1)</script>";
@@ -1093,10 +1101,14 @@ mod tests {
         assert!(out.html.contains("<script>alert(1)</script>"));
     }
 
-
     #[test]
     fn markdown_renders_inline_latex_as_mathml() {
-        let out = render(ContentFormat::Markdown, "质能方程 $E = mc^2$ 很有名", Path::new(".")).unwrap();
+        let out = render(
+            ContentFormat::Markdown,
+            "质能方程 $E = mc^2$ 很有名",
+            Path::new("."),
+        )
+        .unwrap();
         assert!(out.html.contains("<math"), "{}", out.html);
         assert!(out.html.contains("display=\"inline\""), "{}", out.html);
         // 公式两侧的普通文字不能被吞掉
@@ -1138,14 +1150,24 @@ mod tests {
     #[test]
     fn markdown_ignores_isolated_dollar_signs() {
         // 价格里的美元符号不能当公式，也不能让整篇渲染失败
-        let out = render(ContentFormat::Markdown, "苹果 $5 一个，香蕉 $6 一根", Path::new(".")).unwrap();
+        let out = render(
+            ContentFormat::Markdown,
+            "苹果 $5 一个，香蕉 $6 一根",
+            Path::new("."),
+        )
+        .unwrap();
         assert!(!out.html.contains("<math"), "{}", out.html);
         assert!(out.html.contains("$5"), "{}", out.html);
     }
 
     #[test]
     fn markdown_keeps_escaped_dollar_literal() {
-        let out = render(ContentFormat::Markdown, r"路径是 \$DSH_HOME 目录", Path::new(".")).unwrap();
+        let out = render(
+            ContentFormat::Markdown,
+            r"路径是 \$DSH_HOME 目录",
+            Path::new("."),
+        )
+        .unwrap();
         assert!(!out.html.contains("<math"), "{}", out.html);
         assert!(out.html.contains("$DSH_HOME"), "{}", out.html);
     }
@@ -1153,7 +1175,12 @@ mod tests {
     #[test]
     fn markdown_invalid_latex_falls_back_to_text() {
         // 解析不了的公式保留原文，不让整页失败
-        let out = render(ContentFormat::Markdown, "坏公式 $\\undefinedmacro{$ 结束", Path::new(".")).unwrap();
+        let out = render(
+            ContentFormat::Markdown,
+            "坏公式 $\\undefinedmacro{$ 结束",
+            Path::new("."),
+        )
+        .unwrap();
         assert!(out.html.contains("结束"), "{}", out.html);
     }
 
@@ -1203,10 +1230,16 @@ mod tests {
 
         let world = TypstWorld::new("", &content, "main.typ", &Arc::new(HashMap::new()));
         // 普通文件仍然可以解析。
-        let ok = world.path_for(FileId::new(RootedPath::new(VirtualRoot::Project, VirtualPath::new("normal.txt").unwrap())));
+        let ok = world.path_for(FileId::new(RootedPath::new(
+            VirtualRoot::Project,
+            VirtualPath::new("normal.txt").unwrap(),
+        )));
         assert!(ok.is_ok(), "普通文件应通过: {ok:?}");
         // 指向 root 外的符号链接必须被拒绝，而不是被 read 跟进去。
-        let link = world.path_for(FileId::new(RootedPath::new(VirtualRoot::Project, VirtualPath::new("link.txt").unwrap())));
+        let link = world.path_for(FileId::new(RootedPath::new(
+            VirtualRoot::Project,
+            VirtualPath::new("link.txt").unwrap(),
+        )));
         assert!(
             matches!(link, Err(FileError::NotFound(_))),
             "符号链接应被拒绝: {link:?}"
@@ -1225,11 +1258,7 @@ mod tests {
 ///
 /// 反查不到的（Typst 运行时绘制出来的图形）才落成 `media-<hash>.<ext>`，
 /// 作为返回值交给调用方写盘。
-fn rewrite_dom_images(
-    root: &mut typst_html::HtmlElement,
-    files: &ProjectFiles,
-    asset_base: &str,
-) {
+fn rewrite_dom_images(root: &mut typst_html::HtmlElement, files: &ProjectFiles, asset_base: &str) {
     // 内容哈希 → 项目内路径。项目文件通常只有几十到几百个，一次建表足够便宜。
     let mut by_digest: HashMap<[u8; 32], String> = HashMap::with_capacity(files.len());
     for (path, data) in files.iter() {
@@ -1272,6 +1301,8 @@ fn visit_html_element(
             visit_html_element(inner, by_digest, asset_base);
         }
     }
+
+
 }
 
 /// 解析 `data:image/<mime>;base64,<payload>`，返回 (mime, 解码后的字节)。
@@ -1301,5 +1332,3 @@ fn mime_ext(mime: &str) -> &'static str {
         _ => "bin",
     }
 }
-
-

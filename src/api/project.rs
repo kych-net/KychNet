@@ -183,7 +183,9 @@ pub(crate) async fn project_detail(
     };
     let branches = crate::project::list_branches(&state.pool, id).await?;
     let tags = crate::project::list_tags(&state.pool, id).await?;
-    Ok(Json(json!({ "item": project, "branches": branches, "tags": tags })))
+    Ok(Json(
+        json!({ "item": project, "branches": branches, "tags": tags }),
+    ))
 }
 
 /// 一次性拿到分支 / 标签 / 默认分支 / 当前 ref 顶点，供编辑器初始化工作区。
@@ -693,14 +695,8 @@ pub(crate) async fn project_workflows_update(
     Json(body): Json<WorkflowToggleBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let admin = current_admin(&state, &session).await?;
-    crate::workflow::management::set_enabled(
-        &state.pool,
-        id,
-        &body.path,
-        body.enabled,
-        admin.id,
-    )
-    .await?;
+    crate::workflow::management::set_enabled(&state.pool, id, &body.path, body.enabled, admin.id)
+        .await?;
     Ok(Json(json!({ "path": body.path, "enabled": body.enabled })))
 }
 
@@ -747,12 +743,9 @@ pub(crate) async fn runner_create(
     Json(body): Json<RunnerCreateBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     current_admin(&state, &session).await?;
-    let (id, code) = crate::workflow::management::create_registration_code(
-        &state.pool,
-        &body.name,
-        body.labels,
-    )
-    .await?;
+    let (id, code) =
+        crate::workflow::management::create_registration_code(&state.pool, &body.name, body.labels)
+            .await?;
     Ok(Json(json!({ "runner_id": id, "registration_code": code })))
 }
 

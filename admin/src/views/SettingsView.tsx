@@ -377,27 +377,29 @@ export function SettingsView() {
         <pre className="build-log">{build.last.tail || "（无输出）"}</pre>
       )}
 
-      <h3>服务端二进制</h3>
+      <h3>前后端构建与部署</h3>
       <p className="hint">
-        在服务器上执行 <code>cargo build --release --locked</code>，编译当前源码并生成本机平台的
-        <code>kych-net</code>。
+        从仓库最新 <code>main</code> 的同一提交构建 Rust 后端、管理端和编辑器。
         {serverBuild?.auto_deploy
-          ? " 编译成功后会自动安装并重启服务，健康检查失败时恢复旧版本。"
-          : " 构建不会替换正在运行的程序；部署前请校验 SHA-256 并备份旧版本。"}
+          ? " 编译成功后统一安装并重启服务，健康检查失败时恢复旧版本。"
+          : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
       </p>
       {serverBuildError && <p className="error" role="alert">{serverBuildError}</p>}
       {serverBuild && !serverBuild.available && (
-        <p className="error">{serverBuild.unavailable_reason || "当前服务器不支持二进制构建"}</p>
+        <p className="error">{serverBuild.unavailable_reason || "当前服务器不支持前后端构建"}</p>
       )}
       {serverBuild?.available && (
         <p className="hint">
           最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
           {serverBuild.auto_deploy && <> · 编译后自动部署</>}
-          {!serverBuild.step_up_required && <> · 源码：<code>{serverBuild.source_dir}</code></>}
+          {<> · 构建源：仓库 main 最新提交</>}
+          {!serverBuild.step_up_required && (
+            <> · 快照目录：<code>{serverBuild.source_dir}</code></>
+          )}
         </p>
       )}
       {serverBuild?.step_up_required && (
-        <p className="hint">重新验证后可查看源码路径、编译日志和下载产物。</p>
+        <p className="hint">重新验证后可查看快照目录、编译日志和下载产物。</p>
       )}
       <div className="row align">
         <button
@@ -418,8 +420,8 @@ export function SettingsView() {
               : serverBuildStarting
                 ? "正在启动…"
                 : serverBuild?.auto_deploy
-                  ? "编译并自动部署"
-                  : "编译服务端二进制"}
+                  ? "编译前后端并自动部署"
+                  : "编译前后端产物"}
         </button>
         {serverBuild?.step_up_required && (
           <button type="button" onClick={requestServerBuildAccess}>
@@ -428,15 +430,15 @@ export function SettingsView() {
         )}
         {serverBuild?.artifact && (
           <button type="button" onClick={downloadServerBuild} disabled={serverBuildDownloading}>
-            {serverBuildDownloading ? "正在校验并下载…" : "下载上次成功产物"}
+            {serverBuildDownloading ? "正在校验并下载…" : "下载后端产物"}
           </button>
         )}
       </div>
       {(serverBuild?.running || serverBuild?.deployment?.state === "queued") && (
         <p>
           {serverBuild.deployment?.state === "queued"
-            ? "编译已完成，正在等待 root 部署器安装、重启并检查服务健康状态。"
-            : "服务器正在编译，关闭页面不会中断；重新打开页面可继续查看状态。"}
+            ? "编译已完成，正在等待 root 部署器统一安装、重启并检查服务健康状态。"
+            : "服务器正在编译前后端，关闭页面不会中断；重新打开页面可继续查看状态。"}
         </p>
       )}
       {serverBuild?.deployment && (
@@ -483,22 +485,26 @@ export function SettingsView() {
       {serverBuild?.artifact && (
         <div className="settings-panel">
           <p>
+            <strong>后端</strong>
+          </p>
+          <p>
             <code>{serverBuild.artifact.filename}</code> · {formatBytes(serverBuild.artifact.size)}
           </p>
           <p className="hint">
             目标平台：<code>{serverBuild.artifact.target}</code> · 版本 {serverBuild.artifact.version}
           </p>
           <p className="hint">
-            源码分支：<code>{serverBuild.artifact.branch || "未知"}</code> · 提交：{" "}
+            分支：<code>{serverBuild.artifact.branch || "未知"}</code> · 提交：{" "}
             <code title={serverBuild.artifact.commit || undefined}>
               {serverBuild.artifact.commit || "未知"}
             </code>
           </p>
           <p className="hint">
             工作区：{serverBuild.artifact.dirty == null ? "未知" : serverBuild.artifact.dirty ? "有未提交改动" : "干净"}
-            {serverBuild.artifact.build_duration_secs != null && (
-              <> · 编译耗时 {formatDuration(serverBuild.artifact.build_duration_secs)}</>
-            )}
+          </p>
+          <p className="hint">
+            后端编译耗时：{formatDuration(serverBuild.artifact.build_duration_secs)} · 总耗时：
+            {formatDuration(serverBuild.artifact.total_duration_secs)}
           </p>
           <p className="hint">构建于 {formatTime(serverBuild.artifact.built_at)}</p>
           <p className="hint">
@@ -509,8 +515,22 @@ export function SettingsView() {
           )}
         </div>
       )}
+      {serverBuild?.artifact?.frontends?.map((frontend) => (
+        <div className="settings-panel" key={frontend.name}>
+          <p>
+            <strong>{frontend.name === "admin" ? "管理端" : "编辑器"}</strong>
+          </p>
+          <p>
+            <code>{frontend.filename}</code> · {formatBytes(frontend.size)}
+          </p>
+          <p className="hint">编译耗时：{formatDuration(frontend.build_duration_secs)}</p>
+          <p className="hint">
+            SHA-256：<code>{frontend.sha256}</code>
+          </p>
+        </div>
+      ))}
       {serverBuild?.last && (
-        <pre className="build-log" aria-label="服务端编译日志">
+        <pre className="build-log" aria-label="前后端编译日志">
           {serverBuild.last.tail || "正在等待编译输出…"}
         </pre>
       )}

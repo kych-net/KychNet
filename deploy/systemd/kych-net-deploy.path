@@ -1,5 +1,5 @@
 [Unit]
-Description=Watch KychNet server binary deployment requests
+Description=Watch KychNet full-stack deployment requests
 
 [Path]
 PathExistsGlob=/opt/kych-net/server-builds/deploy-requests/*.json

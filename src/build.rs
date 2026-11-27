@@ -270,10 +270,7 @@ pub(crate) fn parse_page_styles(body: &str) -> Result<(Vec<String>, String)> {
 }
 
 /// `base` 为 Some 时用于项目文件：相对 CSS 路径按 `/项目/<项目>/` 解析。
-fn parse_page_styles_with_base(
-    body: &str,
-    base: Option<&str>,
-) -> Result<(Vec<String>, String)> {
+fn parse_page_styles_with_base(body: &str, base: Option<&str>) -> Result<(Vec<String>, String)> {
     let lines: Vec<&str> = body.lines().collect();
     if lines.first().map(|line| line.trim()) != Some("---") {
         return Ok((Vec::new(), body.to_string()));
@@ -405,14 +402,17 @@ fn project_icon_href(slug: &str, icons: &HashMap<String, String>) -> String {
     icons.get(project).cloned().unwrap_or_default()
 }
 
-
-
 const STATIC_FILES: &[(&str, &[u8])] = &[
     ("robots.txt", include_bytes!("../static/robots.txt")),
     ("404.html", include_bytes!("../static/404.html")),
+
+
     ("favicon.ico", include_bytes!("../static/favicon.ico")),
     ("favicon.svg", include_bytes!("../static/favicon.svg")),
-    ("files--static/media/ui.svg", include_bytes!("../static/files--static/media/ui.svg")),
+    (
+        "files--static/media/ui.svg",
+        include_bytes!("../static/files--static/media/ui.svg"),
+    ),
 ];
 
 fn install_static(out: &Path) -> Result<()> {
@@ -1097,9 +1097,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             snapshot
                 .files
                 .iter()
-                .map(|(path, data)| {
-                    (path.clone(), typst::foundations::Bytes::new(data.clone()))
-                })
+                .map(|(path, data)| (path.clone(), typst::foundations::Bytes::new(data.clone())))
                 .collect(),
         );
         // 项目图标：优先用仓库根目录的自定义 SVG，否则按项目名生成字母图标。
@@ -2083,8 +2081,18 @@ mod tests {
     #[test]
     fn safe_output_path_rejects_escape() {
         let base = Path::new("/tmp/dist");
-        assert_eq!(safe_output_path(base, "a/b.html").unwrap(), Path::new("/tmp/dist/a/b.html"));
-        for bad in ["", "/abs.html", "../x.html", "a/../../x.html", "a//b.html", "a\\b.html"] {
+        assert_eq!(
+            safe_output_path(base, "a/b.html").unwrap(),
+            Path::new("/tmp/dist/a/b.html")
+        );
+        for bad in [
+            "",
+            "/abs.html",
+            "../x.html",
+            "a/../../x.html",
+            "a//b.html",
+            "a\\b.html",
+        ] {
             assert!(safe_output_path(base, bad).is_err(), "应拒绝 {bad:?}");
         }
     }
@@ -2096,8 +2104,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("nested")).unwrap();
         std::fs::write(base.join("nested/page.html"), "x").unwrap();
-        std::fs::set_permissions(base.join("nested/page.html"), std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::set_permissions(base.join("nested"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(
+            base.join("nested/page.html"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        std::fs::set_permissions(base.join("nested"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
         make_parent_dirs_public(&base, &base.join("nested")).unwrap();
         make_public(&base.join("nested/page.html"), false).unwrap();
         assert_eq!(std::fs::metadata(base.join("nested")).unwrap().permissions().mode() & 0o777, 0o755);
@@ -2107,10 +2120,8 @@ mod tests {
 
     #[test]
     fn parses_page_css_declaration() {
-        let (styles, body) = parse_page_styles(
-            "---\ncss: /css/theme.css, /css/wikidot\n---\n\n**正文**\n",
-        )
-        .unwrap();
+        let (styles, body) =
+            parse_page_styles("---\ncss: /css/theme.css, /css/wikidot\n---\n\n**正文**\n").unwrap();
         assert_eq!(styles, vec!["/css/theme.css", "/css/wikidot.css"]);
         assert_eq!(body, "\n**正文**\n");
 

@@ -15,8 +15,8 @@ pub mod queue;
 pub mod runner_api;
 pub mod snapshot;
 
-use std::sync::Arc;
 use sqlx::PgPool;
+use std::sync::Arc;
 
 pub use runner_api::{router, WorkflowConfig, WorkflowState};
 

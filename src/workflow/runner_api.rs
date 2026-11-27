@@ -72,10 +72,7 @@ impl WorkflowConfig {
             queue_max: n("WORKFLOW_QUEUE_MAX", 500usize),
             run_lease_secs: n("RUN_LEASE_SECS", 300i64),
             log_root: PathBuf::from(s("WORKFLOW_LOG_ROOT", "logs/workflows")),
-            snapshot_cache: PathBuf::from(s(
-                "WORKFLOW_SNAPSHOT_CACHE",
-                "cache/workflow-snapshots",
-            )),
+            snapshot_cache: PathBuf::from(s("WORKFLOW_SNAPSHOT_CACHE", "cache/workflow-snapshots")),
             max_snapshot_bytes: n("MAX_SNAPSHOT_BYTES", 209_715_200u64),
             max_log_bytes: n("MAX_LOG_BYTES", 8_388_608u64),
             // 默认 7 天 / 30 天：过期 run 早已结束，留着的快照与日志只是占盘。
@@ -116,13 +113,12 @@ async fn authenticate(state: &WorkflowState, headers: &HeaderMap) -> Result<Uuid
         .strip_prefix("Bearer ")
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let hash = Sha256::digest(token.as_bytes()).to_vec();
-    let row: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM workflow_runners WHERE token_hash = $1 AND enabled",
-    )
-    .bind(&hash)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(internal)?;
+    let row: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM workflow_runners WHERE token_hash = $1 AND enabled")
+            .bind(&hash)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(internal)?;
     row.map(|(id,)| id).ok_or(StatusCode::FORBIDDEN)
 }
 
@@ -449,14 +445,20 @@ async fn snapshot_handler(
     let snap = match snapshot::build_snapshot(&state, &run).await {
         Ok(s) => s,
         Err(error) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, format!("snapshot_unavailable: {error:#}"))
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("snapshot_unavailable: {error:#}"),
+            )
                 .into_response()
         }
     };
 
     let mut resp = snap.gz.into_response();
     let h = resp.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/gzip"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/gzip"),
+    );
     if let Ok(v) = HeaderValue::from_str(&snap.headers.commit_oid) {
         h.insert("x-snapshot-commit", v);
     }
@@ -562,8 +564,16 @@ async fn steps(
             .bind(s.get("job_id").and_then(|v| v.as_str()).unwrap_or("job"))
             .bind(s.get("step_index").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
             .bind(s.get("name").and_then(|v| v.as_str()).unwrap_or(""))
-            .bind(s.get("status").and_then(|v| v.as_str()).unwrap_or("pending"))
-            .bind(s.get("exit_code").and_then(|v| v.as_i64()).map(|v| v as i32))
+            .bind(
+                s.get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pending"),
+            )
+            .bind(
+                s.get("exit_code")
+                    .and_then(|v| v.as_i64())
+                    .map(|v| v as i32),
+            )
             .execute(&state.pool)
             .await
             .map_err(internal)?;
@@ -598,7 +608,11 @@ async fn complete(
     .bind(id)
     .bind(status)
     .bind(conclusion)
-    .bind(body.get("exit_code").and_then(|v| v.as_i64()).map(|v| v as i32))
+    .bind(
+        body.get("exit_code")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32),
+    )
     .execute(&state.pool)
     .await
     .map_err(internal)?;

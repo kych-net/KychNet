@@ -32,12 +32,7 @@ pub struct WorkflowEvent {
 }
 
 /// 同一项目 / 同一事件 / 同一 ref / 同一 PR 的连续 push 折叠成一条。
-pub fn dedupe_key(
-    project_id: Uuid,
-    kind: &str,
-    ref_name: &str,
-    pr_number: Option<i32>,
-) -> String {
+pub fn dedupe_key(project_id: Uuid, kind: &str, ref_name: &str, pr_number: Option<i32>) -> String {
     format!("{project_id}:{kind}:{ref_name}:{pr_number:?}")
 }
 

@@ -794,7 +794,11 @@ impl DiskStore {
                     Some(hit) => hit.clone(),
                     None => {
                         let parsed = Arc::new(Idx::parse(&fs::read(&idx_path)?)?);
-                        cache.insert(idx_path.clone(), parsed.clone(), 1 + parsed.oids.len() / 256);
+                        cache.insert(
+                            idx_path.clone(),
+                            parsed.clone(),
+                            1 + parsed.oids.len() / 256,
+                        );
                         parsed
                     }
                 }
@@ -1084,7 +1088,10 @@ pub async fn auto_offload_sweep(
                     dropped = stats.cold_dropped,
                     "自动 offload 完成"
                 );
-                swept.push(SweepStats { project: slug, stats });
+                swept.push(SweepStats {
+                    project: slug,
+                    stats,
+                });
             }
             Err(error) => {
                 tracing::warn!(%slug, %error, "自动 offload 失败，等待下轮重试");
@@ -1380,13 +1387,13 @@ mod tests {
         let at = bytes.len() / 2;
         bytes[at] ^= 0xff;
         fs::write(&path, bytes).unwrap();
+
         idx_cache().lock().unwrap().clear();
         bytes_cache().lock().unwrap().clear();
         assert!(store.get(project, &packed.oid).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }
-
 
 /// 让某个 pack 的字节与索引缓存失效（重写/删除 pack 后调用）。
 fn evict_caches(pack_path: &Path) {

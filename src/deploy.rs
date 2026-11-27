@@ -1,6 +1,10 @@
 use anyhow::{bail, Context, Result};
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +14,8 @@ use uuid::Uuid;
 
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_FRONTEND_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const RESULT_PREFIX: &str = "deploy-result-";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -22,12 +28,22 @@ pub(crate) enum DeploymentState {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct DeployFrontend {
+    pub(crate) name: String,
+    pub(crate) filename: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct DeploymentRequest {
     pub(crate) id: String,
     pub(crate) filename: String,
     pub(crate) size: u64,
     pub(crate) sha256: String,
     pub(crate) requested_at: i64,
+    #[serde(default)]
+    pub(crate) frontends: Vec<DeployFrontend>,
 }
 
 impl DeploymentRequest {
@@ -42,8 +58,39 @@ impl DeploymentRequest {
         if !valid_sha256(&self.sha256) {
             bail!("部署产物 SHA-256 不合法");
         }
-        Ok(())
+        validate_frontends(&self.frontends)
     }
+}
+
+fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
+    if frontends.is_empty() {
+        return Ok(());
+    }
+    if frontends.len() != 2 {
+        bail!("前端部署必须恰好包含 admin 和 editor");
+    }
+    let mut names = HashSet::new();
+    for frontend in frontends {
+        if !matches!(frontend.name.as_str(), "admin" | "editor") {
+            bail!("前端名称只允许 admin 或 editor");
+        }
+        if !names.insert(frontend.name.as_str()) {
+            bail!("前端名称不能重复");
+        }
+        if !valid_frontend_filename(&frontend.name, &frontend.filename) {
+            bail!("前端产物文件名不合法");
+        }
+        if frontend.size == 0 || frontend.size > MAX_FRONTEND_BYTES {
+            bail!("前端归档大小不合法");
+        }
+        if !valid_sha256(&frontend.sha256) {
+            bail!("前端产物 SHA-256 不合法");
+        }
+    }
+    if names.len() != 2 {
+        bail!("前端部署必须恰好包含 admin 和 editor");
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -83,6 +130,8 @@ pub(crate) struct DeployConfig {
     pub(crate) request_dir: PathBuf,
     pub(crate) result_dir: PathBuf,
     pub(crate) binary: PathBuf,
+    pub(crate) admin_dir: PathBuf,
+    pub(crate) editor_dir: PathBuf,
     pub(crate) service: String,
     pub(crate) health_url: String,
     pub(crate) timeout: Duration,
@@ -94,6 +143,27 @@ pub(crate) fn valid_artifact_filename(filename: &str) -> bool {
         && filename
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+pub(crate) fn valid_frontend_filename(name: &str, filename: &str) -> bool {
+    if filename.len() > 200 {
+        return false;
+    }
+    let Some(remainder) = filename.strip_prefix(&format!("kych-{name}-")) else {
+        return false;
+    };
+    let Some(id) = remainder.strip_suffix(".tar.gz") else {
+        return false;
+    };
+    if !id
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return false;
+    }
+    Uuid::parse_str(id)
+        .map(|parsed| parsed.to_string() == id)
+        .unwrap_or(false)
 }
 
 pub(crate) fn valid_sha256(value: &str) -> bool {
@@ -127,6 +197,7 @@ pub(crate) fn run(config: DeployConfig) -> Result<()> {
     {
         bail!("systemd 服务名不合法");
     }
+    validate_deploy_targets(&config)?;
     let health_url = parse_health_url(&config.health_url)?;
 
     let mut entries =
@@ -152,12 +223,64 @@ pub(crate) fn run(config: DeployConfig) -> Result<()> {
     Ok(())
 }
 
+fn validate_deploy_targets(config: &DeployConfig) -> Result<()> {
+    if config.admin_dir == config.editor_dir
+        || config.admin_dir.starts_with(&config.editor_dir)
+        || config.editor_dir.starts_with(&config.admin_dir)
+    {
+        bail!("admin 和 editor 发布目录不能相同或相互包含");
+    }
+    let staging = deploy_staging_dir(config)?;
+    let backups = deploy_backup_dir(config)?;
+    let managed = [
+        &config.artifact_dir,
+        &config.request_dir,
+        &config.result_dir,
+        &config.binary,
+        &staging,
+        &backups,
+    ];
+    for target in [&config.admin_dir, &config.editor_dir] {
+        validate_frontend_target(target)?;
+        if target.parent().is_none()
+            || managed
+                .iter()
+                .any(|path| path.starts_with(target) || target.starts_with(path))
+        {
+            bail!("前端发布目录与部署管理路径重叠");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum RecoveryPhase {
     Installing,
     RollingBack,
     Verified,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FrontendRecoveryState {
+    Pending,
+    BackedUp,
+    Published,
+    Restored,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct FrontendRecovery {
+    name: String,
+    state: FrontendRecoveryState,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct RecoveryMarker {
+    phase: RecoveryPhase,
+    #[serde(default)]
+    frontends: Vec<FrontendRecovery>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,6 +325,46 @@ fn recovery_action(
     }
 }
 
+fn frontend_recovery_action(
+    phase: Option<RecoveryPhase>,
+    states: &[FrontendRecovery],
+    has_backups: bool,
+    binary_recovery: Option<RecoveryAction>,
+) -> bool {
+    if phase == Some(RecoveryPhase::Verified) {
+        return states.len() != 2
+            || !states.iter().all(|state| {
+                matches!(state.name.as_str(), "admin" | "editor")
+                    && state.state == FrontendRecoveryState::Published
+            });
+    }
+    if phase.is_none() {
+        return binary_recovery == Some(RecoveryAction::Complete)
+            || has_backups
+            || states
+                .iter()
+                .any(|state| state.state != FrontendRecoveryState::Pending);
+    }
+    has_backups
+        || !states.is_empty()
+        || matches!(
+            phase,
+            Some(RecoveryPhase::Installing | RecoveryPhase::RollingBack)
+        )
+}
+
+struct StagedFrontend {
+    spec: DeployFrontend,
+    release: PathBuf,
+}
+
+#[derive(Clone)]
+struct FrontendDeployment {
+    name: String,
+    target: PathBuf,
+    backup: PathBuf,
+}
+
 fn deploy_one(
     config: &DeployConfig,
     health_url: &str,
@@ -210,9 +373,21 @@ fn deploy_one(
 ) -> Result<()> {
     let result_path = config.result_dir.join(result_filename(id));
     if result_path.exists() {
-        clear_recovery_phase(config, id);
-        archive_request(config, request_path, id, true)?;
-        return Ok(());
+        match read_recovery_marker(config, id) {
+            Ok(Some(marker))
+                if matches!(
+                    marker.phase,
+                    RecoveryPhase::Installing | RecoveryPhase::RollingBack
+                ) => {}
+            Err(error) => {
+                tracing::warn!(%error, "读取部署恢复标记失败，将尝试继续恢复");
+            }
+            _ => {
+                clear_recovery_phase(config, id)?;
+                archive_request(config, request_path, id, true)?;
+                return Ok(());
+            }
+        }
     }
     let request = match read_request(request_path) {
         Ok(request) if request.id == id => request,
@@ -239,64 +414,107 @@ fn deploy_one(
     }
 
     let deadline = Instant::now() + config.timeout;
-    let staging_dir = config
-        .binary
-        .parent()
-        .context("二进制路径没有父目录")?
-        .join(".kych-net-deploy");
+    let staging_dir = deploy_staging_dir(config)?;
     ensure_private_directory(&staging_dir)?;
     set_permissions(&staging_dir, 0o700)?;
-    let staged = staging_dir.join(format!("new-{id}"));
-    let _staged_guard = TemporaryPath(staged.clone());
-    match std::fs::symlink_metadata(&staged) {
-        Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => {
-            std::fs::remove_file(&staged)?;
-        }
-        Ok(_) => bail!("部署暂存路径不是普通文件"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    if let Err(error) = copy_verified_artifact(
-        &config.artifact_dir.join(&request.filename),
-        &staged,
-        request.size,
-        &request.sha256,
-        deadline,
-    ) {
-        write_failure(
-            config,
-            id,
-            Some(&request.sha256),
-            &format!("产物校验失败：{error:#}"),
-        )?;
-        archive_request(config, request_path, id, false)?;
-        return Ok(());
-    }
+    let run_dir = staging_dir.join(format!("deploy-{id}-{}", Uuid::new_v4()));
+    create_private_directory(&run_dir)?;
+    let _run_guard = TemporaryTree(run_dir.clone());
 
-    let backup_dir = config
-        .binary
-        .parent()
-        .context("二进制路径没有父目录")?
-        .join("deploy-backups");
+    let backup_dir = deploy_backup_dir(config)?;
     ensure_private_directory(&backup_dir)?;
     set_permissions(&backup_dir, 0o700)?;
     let backup = backup_dir.join(format!("kych-net.pre-{id}"));
-    let recovery = match std::fs::symlink_metadata(&backup) {
+    let frontends: Vec<FrontendDeployment> = request
+        .frontends
+        .iter()
+        .map(|frontend| {
+            Ok(FrontendDeployment {
+                name: frontend.name.clone(),
+                target: frontend_target(config, &frontend.name)?,
+                backup: frontend_backup_path(&backup_dir, id, &frontend.name),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (read_phase, mut frontend_states) = match read_recovery_marker(config, id) {
+        Ok(Some(marker)) => (Some(marker.phase), marker.frontends),
+        Ok(None) => (None, Vec::new()),
+        Err(error) => {
+            tracing::warn!(%error, "读取部署恢复标记失败，将按回滚中断处理");
+            (Some(RecoveryPhase::RollingBack), Vec::new())
+        }
+    };
+    ensure_frontend_states(&request, &mut frontend_states);
+    let has_frontend_backups = frontends
+        .iter()
+        .any(|frontend| path_exists(&frontend.backup));
+    let mut recovery = match std::fs::symlink_metadata(&backup) {
         Ok(_) => {
             ensure_regular_file(&backup)?;
-            let phase = match read_recovery_phase(config, id) {
-                Ok(phase) => phase,
-                Err(error) => {
-                    tracing::warn!(%error, "读取部署恢复标记失败，将按回滚中断处理");
-                    Some(RecoveryPhase::RollingBack)
-                }
-            };
             let current = file_sha256(&config.binary, deadline)?;
             let previous = file_sha256(&backup, deadline)?;
-            Some(recovery_action(&current, &previous, &request.sha256, phase))
+            Some(recovery_action(
+                &current,
+                &previous,
+                &request.sha256,
+                read_phase,
+            ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
+    };
+    if !request.frontends.is_empty()
+        && frontend_recovery_action(read_phase, &frontend_states, has_frontend_backups, recovery)
+    {
+        recovery = Some(RecoveryAction::Restore);
+    }
+    if matches!(
+        recovery,
+        Some(RecoveryAction::Restore | RecoveryAction::CompleteRollback)
+    ) {
+        let reason = if recovery == Some(RecoveryAction::CompleteRollback) {
+            "检测到回滚中断，继续恢复旧产物并检查服务健康状态"
+        } else {
+            "检测到部署中断，恢复备份并检查服务健康状态"
+        };
+        let state = rollback_and_record(
+            config,
+            &request,
+            &backup,
+            &frontends,
+            &mut frontend_states,
+            health_url,
+            reason,
+        )?;
+        finish_recovery_request(config, request_path, id, state)?;
+        return Ok(());
+    }
+    if recovery == Some(RecoveryAction::Complete) {
+        let state = finish_installed_deployment(
+            config,
+            &request,
+            &backup,
+            &frontends,
+            &mut frontend_states,
+            health_url,
+            deadline,
+        )?;
+        finish_recovery_request(config, request_path, id, state)?;
+        return Ok(());
+    }
+
+    let (staged, staged_frontends) = match stage_request(config, &request, &run_dir, deadline) {
+        Ok(staged) => staged,
+        Err(error) => {
+            write_failure(
+                config,
+                id,
+                Some(&request.sha256),
+                &format!("产物校验或安全解包失败：{error:#}"),
+            )?;
+            archive_request(config, request_path, id, false)?;
+            return Ok(());
+        }
     };
     if recovery.is_none() {
         if let Err(error) = copy_regular_file(&config.binary, &backup, deadline) {
@@ -310,93 +528,254 @@ fn deploy_one(
             return Ok(());
         }
     }
-    if matches!(
-        recovery,
-        Some(RecoveryAction::Restore | RecoveryAction::CompleteRollback)
-    ) {
-        let reason = if recovery == Some(RecoveryAction::CompleteRollback) {
-            "检测到回滚中断，继续恢复旧二进制并检查服务健康状态"
-        } else {
-            "检测到部署中断，恢复备份并检查服务健康状态"
-        };
-        rollback_and_record(config, &request, &backup, health_url, reason)?;
+    if let Err(error) =
+        write_recovery_marker(config, id, RecoveryPhase::Installing, &frontend_states)
+    {
+        write_failure(
+            config,
+            id,
+            Some(&request.sha256),
+            &format!("写入部署恢复标记失败：{error:#}"),
+        )?;
         archive_request(config, request_path, id, false)?;
         return Ok(());
     }
-    if recovery != Some(RecoveryAction::Complete) {
-        write_recovery_phase(config, id, RecoveryPhase::Installing)?;
-        if let Err(error) = install_binary(&staged, &config.binary, deadline) {
-            write_failure(
-                config,
-                id,
-                Some(&request.sha256),
-                &format!("安装新二进制失败：{error:#}"),
-            )?;
-            archive_request(config, request_path, id, false)?;
-            clear_recovery_phase(config, id);
-            return Ok(());
-        }
+    if let Err(error) = install_binary(&staged, &config.binary, deadline) {
+        let state = rollback_and_record(
+            config,
+            &request,
+            &backup,
+            &frontends,
+            &mut frontend_states,
+            health_url,
+            &format!("安装新二进制失败：{error:#}"),
+        )?;
+        finish_recovery_request(config, request_path, id, state)?;
+        return Ok(());
+    }
+    if let Err(error) = publish_frontends(
+        config,
+        id,
+        &frontends,
+        &staged_frontends,
+        &mut frontend_states,
+        deadline,
+    ) {
+        let state = rollback_and_record(
+            config,
+            &request,
+            &backup,
+            &frontends,
+            &mut frontend_states,
+            health_url,
+            &format!("发布前端失败：{error:#}"),
+        )?;
+        finish_recovery_request(config, request_path, id, state)?;
+        return Ok(());
     }
 
-    finish_installed_deployment(config, &request, &backup, health_url, deadline)?;
-    archive_request(config, request_path, id, false)
+    let state = finish_installed_deployment(
+        config,
+        &request,
+        &backup,
+        &frontends,
+        &mut frontend_states,
+        health_url,
+        deadline,
+    )?;
+    finish_recovery_request(config, request_path, id, state)
+}
+
+fn finish_recovery_request(
+    config: &DeployConfig,
+    request_path: &Path,
+    id: &str,
+    state: DeploymentState,
+) -> Result<()> {
+    match state {
+        DeploymentState::Succeeded | DeploymentState::RolledBack => {
+            archive_request(config, request_path, id, false)
+        }
+        DeploymentState::Failed => quarantine_request(config, request_path, id),
+        DeploymentState::Queued => unreachable!(),
+    }
+}
+
+fn stage_request(
+    config: &DeployConfig,
+    request: &DeploymentRequest,
+    run_dir: &Path,
+    deadline: Instant,
+) -> Result<(PathBuf, Vec<StagedFrontend>)> {
+    let staged = run_dir.join("kych-net.new");
+    copy_verified_artifact(
+        &config.artifact_dir.join(&request.filename),
+        &staged,
+        request.size,
+        &request.sha256,
+        deadline,
+    )?;
+    let mut frontends = Vec::with_capacity(request.frontends.len());
+    for frontend in &request.frontends {
+        let archive = run_dir.join(format!("{}.tar.gz", frontend.name));
+        copy_verified_frontend(
+            &config.artifact_dir.join(&frontend.filename),
+            &archive,
+            frontend.size,
+            &frontend.sha256,
+            deadline,
+        )?;
+        let unpacked = run_dir.join(format!("{}-unpacked-{}", frontend.name, Uuid::new_v4()));
+        unpack_frontend(&archive, &unpacked, deadline)?;
+        let release = run_dir.join(format!("{}-release-{}", frontend.name, Uuid::new_v4()));
+        std::fs::rename(unpacked, &release)?;
+        frontends.push(StagedFrontend {
+            spec: frontend.clone(),
+            release,
+        });
+    }
+    Ok((staged, frontends))
+}
+
+fn ensure_frontend_states(request: &DeploymentRequest, states: &mut Vec<FrontendRecovery>) {
+    for frontend in &request.frontends {
+        if !states.iter().any(|state| state.name == frontend.name) {
+            states.push(FrontendRecovery {
+                name: frontend.name.clone(),
+                state: FrontendRecoveryState::Pending,
+            });
+        }
+    }
+}
+
+fn set_frontend_state(
+    states: &mut [FrontendRecovery],
+    name: &str,
+    state: FrontendRecoveryState,
+) -> Result<()> {
+    let recovery = states
+        .iter_mut()
+        .find(|recovery| recovery.name == name)
+        .context("缺少前端恢复状态")?;
+    recovery.state = state;
+    Ok(())
+}
+
+fn publish_frontends(
+    config: &DeployConfig,
+    id: &str,
+    frontends: &[FrontendDeployment],
+    staged: &[StagedFrontend],
+    states: &mut [FrontendRecovery],
+    deadline: Instant,
+) -> Result<()> {
+    for frontend in frontends {
+        remaining(deadline)?;
+        let staged = staged
+            .iter()
+            .find(|staged| staged.spec.name == frontend.name)
+            .context("缺少前端暂存目录")?;
+        let old_metadata = validate_frontend_target(&frontend.target)?;
+        if path_exists(&frontend.backup) {
+            bail!("前端备份路径已存在");
+        }
+        if let Some(ref metadata) = old_metadata {
+            chown_tree_like(&staged.release, &metadata)?;
+        }
+        if old_metadata.is_some() {
+            std::fs::rename(&frontend.target, &frontend.backup)?;
+            set_frontend_state(states, &frontend.name, FrontendRecoveryState::BackedUp)?;
+            write_recovery_marker(config, id, RecoveryPhase::Installing, states)?;
+        }
+        set_frontend_state(states, &frontend.name, FrontendRecoveryState::Published)?;
+        write_recovery_marker(config, id, RecoveryPhase::Installing, states)?;
+        std::fs::rename(&staged.release, &frontend.target)?;
+    }
+    Ok(())
 }
 
 fn finish_installed_deployment(
     config: &DeployConfig,
     request: &DeploymentRequest,
     backup: &Path,
+    frontends: &[FrontendDeployment],
+    states: &mut [FrontendRecovery],
     health_url: &str,
     deadline: Instant,
-) -> Result<()> {
+) -> Result<DeploymentState> {
     let result_path = config.result_dir.join(result_filename(&request.id));
     match deploy_and_check_health(config, health_url, deadline) {
         Ok(()) => {
-            write_recovery_phase(config, &request.id, RecoveryPhase::Verified)?;
+            write_recovery_marker(config, &request.id, RecoveryPhase::Verified, states)?;
             write_result(
                 &result_path,
                 &DeploymentResult {
                     id: request.id.clone(),
                     artifact_sha256: request.sha256.clone(),
                     state: DeploymentState::Succeeded,
-                    message: "新二进制已安装，服务已通过健康检查".to_string(),
+                    message: if request.frontends.is_empty() {
+                        "新二进制已安装，服务已通过健康检查".to_string()
+                    } else {
+                        "后端、admin 和 editor 已发布，服务已通过健康检查".to_string()
+                    },
                     finished_at: Some(chrono::Utc::now().timestamp()),
                 },
             )?;
+            clear_recovery_phase(config, &request.id)?;
             if let Err(error) = std::fs::remove_file(backup) {
                 tracing::warn!(%error, "清理部署备份失败");
             }
-            clear_recovery_phase(config, &request.id);
+            for frontend in frontends {
+                if path_exists(&frontend.backup) {
+                    if let Err(error) = std::fs::remove_dir_all(&frontend.backup) {
+                        tracing::warn!(%error, "清理前端部署备份失败");
+                    }
+                }
+            }
             println!("自动部署成功：{}", request.id);
+            Ok(DeploymentState::Succeeded)
         }
-        Err(error) => {
-            rollback_and_record(config, request, backup, health_url, &format!("{error:#}"))?
-        }
+        Err(error) => rollback_and_record(
+            config,
+            request,
+            backup,
+            frontends,
+            states,
+            health_url,
+            &format!("{error:#}"),
+        ),
     }
-    Ok(())
 }
 
 fn rollback_and_record(
     config: &DeployConfig,
     request: &DeploymentRequest,
     backup: &Path,
+    frontends: &[FrontendDeployment],
+    states: &mut [FrontendRecovery],
     health_url: &str,
     reason: &str,
-) -> Result<()> {
-    if let Err(error) = write_recovery_phase(config, &request.id, RecoveryPhase::RollingBack) {
+) -> Result<DeploymentState> {
+    if let Err(error) =
+        write_recovery_marker(config, &request.id, RecoveryPhase::RollingBack, states)
+    {
         tracing::warn!(%error, "写入回滚恢复标记失败");
     }
     let install_deadline = Instant::now() + Duration::from_secs(45);
     let (state, message) = match rollback(
+        config,
+        &request.id,
         backup,
         &config.binary,
+        frontends,
+        states,
         &config.service,
         health_url,
         install_deadline,
     ) {
         Ok(()) => (
             DeploymentState::RolledBack,
-            format!("部署失败，已恢复旧二进制并通过健康检查：{reason}"),
+            format!("部署失败，已恢复旧产物并通过健康检查：{reason}"),
         ),
         Err(error) => (
             DeploymentState::Failed,
@@ -414,13 +793,20 @@ fn rollback_and_record(
         },
     )?;
     if state == DeploymentState::RolledBack {
+        clear_recovery_phase(config, &request.id)?;
         if let Err(error) = std::fs::remove_file(backup) {
             tracing::warn!(%error, "清理回滚备份失败");
         }
-        clear_recovery_phase(config, &request.id);
+        for frontend in frontends {
+            if path_exists(&frontend.backup) {
+                if let Err(error) = std::fs::remove_dir_all(&frontend.backup) {
+                    tracing::warn!(%error, "清理前端回滚备份失败");
+                }
+            }
+        }
     }
     println!("自动部署失败：{}，{state:?}", request.id);
-    Ok(())
+    Ok(state)
 }
 
 fn deploy_and_check_health(
@@ -438,16 +824,100 @@ fn deploy_and_check_health(
 }
 
 fn rollback(
+    config: &DeployConfig,
+    id: &str,
     backup: &Path,
     binary: &Path,
+    frontends: &[FrontendDeployment],
+    states: &mut [FrontendRecovery],
     service: &str,
     health_url: &str,
     install_deadline: Instant,
 ) -> Result<()> {
-    install_binary(backup, binary, install_deadline)?;
-    systemctl(service, "restart", Duration::from_secs(45))?;
-    systemctl(service, "is-active", Duration::from_secs(10))?;
-    wait_healthy(health_url, Instant::now() + Duration::from_secs(60))
+    let mut errors = Vec::new();
+    if let Err(error) = install_binary(backup, binary, install_deadline) {
+        errors.push(error.context("恢复旧二进制失败"));
+    }
+    for frontend in frontends {
+        let state = states
+            .iter()
+            .find(|state| state.name == frontend.name)
+            .map(|state| state.state)
+            .unwrap_or(FrontendRecoveryState::Pending);
+        if let Err(error) = restore_frontend_deployment(config, id, frontend, state, states) {
+            errors.push(error.context(format!("恢复 {} 前端失败", frontend.name)));
+        }
+    }
+    if let Err(error) = systemctl(service, "restart", Duration::from_secs(45)) {
+        errors.push(error);
+    }
+    if let Err(error) = systemctl(service, "is-active", Duration::from_secs(10)) {
+        errors.push(error);
+    }
+    if let Err(error) = wait_healthy(health_url, Instant::now() + Duration::from_secs(60)) {
+        errors.push(error);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "{}",
+            errors
+                .iter()
+                .map(|error| format!("{error:#}"))
+                .collect::<Vec<_>>()
+                .join("；")
+        )
+    }
+}
+
+fn restore_frontend_deployment(
+    config: &DeployConfig,
+    id: &str,
+    frontend: &FrontendDeployment,
+    state: FrontendRecoveryState,
+    states: &mut [FrontendRecovery],
+) -> Result<()> {
+    if path_exists(&frontend.backup) {
+        set_frontend_state(states, &frontend.name, FrontendRecoveryState::Restored)?;
+        write_recovery_marker(config, id, RecoveryPhase::RollingBack, states)
+            .context("写入前端回滚状态失败")?;
+        restore_frontend(frontend, state)
+    } else {
+        restore_frontend(frontend, state)?;
+        set_frontend_state(states, &frontend.name, FrontendRecoveryState::Restored)?;
+        write_recovery_marker(config, id, RecoveryPhase::RollingBack, states)
+            .context("写入前端回滚状态失败")
+    }
+}
+
+fn restore_frontend(frontend: &FrontendDeployment, state: FrontendRecoveryState) -> Result<()> {
+    if path_exists(&frontend.backup) {
+        ensure_directory(&frontend.backup)?;
+        if path_exists(&frontend.target) {
+            ensure_directory(&frontend.target)?;
+            std::fs::remove_dir_all(&frontend.target)?;
+        }
+        std::fs::rename(&frontend.backup, &frontend.target)?;
+    } else {
+        match state {
+            FrontendRecoveryState::Published => {
+                if path_exists(&frontend.target) {
+                    ensure_directory(&frontend.target)?;
+                    std::fs::remove_dir_all(&frontend.target)?;
+                }
+            }
+            FrontendRecoveryState::BackedUp => {
+                if path_exists(&frontend.target) {
+                    ensure_directory(&frontend.target)?;
+                } else {
+                    bail!("前端备份缺失且发布目录不存在");
+                }
+            }
+            FrontendRecoveryState::Pending | FrontendRecoveryState::Restored => {}
+        }
+    }
+    Ok(())
 }
 
 fn wait_healthy(health_url: &str, deadline: Instant) -> Result<()> {
@@ -533,6 +1003,54 @@ fn copy_verified_artifact(
     sha256: &str,
     deadline: Instant,
 ) -> Result<()> {
+    copy_verified_file(
+        source,
+        destination,
+        size,
+        sha256,
+        MAX_ARTIFACT_BYTES,
+        true,
+        deadline,
+    )
+}
+
+fn copy_verified_frontend(
+    source: &Path,
+    destination: &Path,
+    size: u64,
+    sha256: &str,
+    deadline: Instant,
+) -> Result<()> {
+    copy_verified_frontend_limited(
+        source,
+        destination,
+        size,
+        sha256,
+        MAX_FRONTEND_BYTES,
+        deadline,
+    )
+}
+
+fn copy_verified_frontend_limited(
+    source: &Path,
+    destination: &Path,
+    size: u64,
+    sha256: &str,
+    limit: u64,
+    deadline: Instant,
+) -> Result<()> {
+    copy_verified_file(source, destination, size, sha256, limit, false, deadline)
+}
+
+fn copy_verified_file(
+    source: &Path,
+    destination: &Path,
+    size: u64,
+    sha256: &str,
+    limit: u64,
+    elf: bool,
+    deadline: Instant,
+) -> Result<()> {
     remaining(deadline)?;
     ensure_regular_file(source)?;
     let mut input = open_regular(source)?;
@@ -540,23 +1058,29 @@ fn copy_verified_artifact(
     if metadata.len() != size {
         bail!("文件大小与部署请求不一致");
     }
+    if size == 0 || size > limit {
+        bail!("部署产物超过大小上限");
+    }
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)
         .context("创建部署暂存文件失败")?;
     let mut hash = Sha256::new();
-    let mut header = [0_u8; 4];
-    input
-        .read_exact(&mut header)
-        .context("读取产物文件头失败")?;
-    if cfg!(target_os = "linux") && header != *b"\x7fELF" {
-        bail!("产物不是 Linux ELF 可执行文件");
+    let mut copied = 0_u64;
+    if elf {
+        let mut header = [0_u8; 4];
+        input
+            .read_exact(&mut header)
+            .context("读取产物文件头失败")?;
+        if cfg!(target_os = "linux") && header != *b"\x7fELF" {
+            bail!("产物不是 Linux ELF 可执行文件");
+        }
+        hash.update(header);
+        output.write_all(&header)?;
+        copied = header.len() as u64;
     }
-    hash.update(header);
-    output.write_all(&header)?;
     let mut buffer = vec![0_u8; 1024 * 1024];
-    let mut copied = header.len() as u64;
     loop {
         remaining(deadline)?;
         let count = input.read(&mut buffer)?;
@@ -564,7 +1088,7 @@ fn copy_verified_artifact(
             break;
         }
         copied += count as u64;
-        if copied > MAX_ARTIFACT_BYTES {
+        if copied > limit {
             bail!("部署产物超过大小上限");
         }
         hash.update(&buffer[..count]);
@@ -574,7 +1098,129 @@ fn copy_verified_artifact(
         bail!("文件摘要与部署请求不一致");
     }
     output.sync_all()?;
-    set_permissions(destination, 0o755)
+    set_permissions(destination, if elf { 0o755 } else { 0o600 })
+}
+
+fn unpack_frontend(source: &Path, destination: &Path, deadline: Instant) -> Result<()> {
+    unpack_frontend_limited(source, destination, MAX_FRONTEND_BYTES, deadline)
+}
+
+fn unpack_frontend_limited(
+    source: &Path,
+    destination: &Path,
+    limit: u64,
+    deadline: Instant,
+) -> Result<()> {
+    ensure_regular_file(source)?;
+    create_private_directory(destination)?;
+    let input = open_regular(source)?;
+    let mut archive = tar::Archive::new(GzDecoder::new(input));
+    let mut paths = HashSet::new();
+    let mut total = 0_u64;
+    let mut entries = 0_usize;
+    let mut has_index = false;
+    let mut has_asset = false;
+    for entry in archive.entries()? {
+        remaining(deadline)?;
+        entries += 1;
+        if entries > MAX_ARCHIVE_ENTRIES {
+            bail!("前端归档条目过多");
+        }
+        let mut entry = entry?;
+        let header = entry.header();
+        let entry_type = header.entry_type();
+        if !entry_type.is_file() && !entry_type.is_dir() {
+            bail!("前端归档包含符号链接、硬链接或特殊条目");
+        }
+        let size = header.size()?;
+        let (path, relative) = safe_archive_path(&entry.path_bytes(), entry_type.is_dir())?;
+        if !paths.insert(relative.clone()) {
+            bail!("前端归档包含重复路径");
+        }
+        let output = destination.join(relative);
+        if entry_type.is_dir() {
+            if size != 0 {
+                bail!("前端归档目录大小不为零");
+            }
+            std::fs::create_dir_all(&output)?;
+            set_permissions(&output, 0o755)?;
+        } else {
+            total = total.checked_add(size).context("前端解压总量溢出")?;
+            if total > limit {
+                bail!("前端解压总量超过大小上限");
+            }
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)?;
+            let copied = copy_stream_limited(&mut entry, &mut file, size, deadline)?;
+            if copied != size {
+                bail!("前端归档文件内容不完整");
+            }
+            file.sync_all()?;
+            set_permissions(&output, 0o644)?;
+            has_index |= path == "index.html";
+            has_asset |= path
+                .strip_prefix("assets/")
+                .is_some_and(|rest| !rest.is_empty());
+        }
+    }
+    if !has_index || !has_asset {
+        bail!("前端归档必须包含 index.html 和 assets/ 下的文件");
+    }
+    set_permissions(destination, 0o755)?;
+    Ok(())
+}
+
+fn safe_archive_path(bytes: &[u8], directory: bool) -> Result<(String, PathBuf)> {
+    if bytes.is_empty() || bytes.len() > 4096 {
+        bail!("前端归档路径不合法");
+    }
+    let mut path = std::str::from_utf8(bytes).context("前端归档路径不是 UTF-8")?;
+    if directory {
+        path = path.strip_suffix('/').unwrap_or(path);
+    }
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+        || Path::new(path).is_absolute()
+    {
+        bail!("前端归档路径不合法");
+    }
+    let mut relative = PathBuf::new();
+    for segment in path.split('/') {
+        if segment.is_empty() || matches!(segment, "." | ".." | ".git") {
+            bail!("前端归档包含不安全路径段");
+        }
+        relative.push(segment);
+    }
+    Ok((path.to_string(), relative))
+}
+
+fn copy_stream_limited(
+    input: &mut impl Read,
+    output: &mut File,
+    limit: u64,
+    deadline: Instant,
+) -> Result<u64> {
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    let mut copied = 0_u64;
+    loop {
+        remaining(deadline)?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(copied);
+        }
+        copied += count as u64;
+        if copied > limit {
+            bail!("前端解压总量超过大小上限");
+        }
+        output.write_all(&buffer[..count])?;
+    }
 }
 
 fn install_binary(source: &Path, binary: &Path, deadline: Instant) -> Result<()> {
@@ -643,16 +1289,39 @@ fn file_sha256(path: &Path, deadline: Instant) -> Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 
-fn recovery_phase_path(config: &DeployConfig, id: &str) -> Result<PathBuf> {
+fn deploy_staging_dir(config: &DeployConfig) -> Result<PathBuf> {
     Ok(config
         .binary
         .parent()
         .context("二进制路径没有父目录")?
-        .join(".kych-net-deploy")
-        .join(format!("phase-{id}.json")))
+        .join(".kych-net-deploy"))
 }
 
-fn read_recovery_phase(config: &DeployConfig, id: &str) -> Result<Option<RecoveryPhase>> {
+fn deploy_backup_dir(config: &DeployConfig) -> Result<PathBuf> {
+    Ok(config
+        .binary
+        .parent()
+        .context("二进制路径没有父目录")?
+        .join("deploy-backups"))
+}
+
+fn frontend_target(config: &DeployConfig, name: &str) -> Result<PathBuf> {
+    match name {
+        "admin" => Ok(config.admin_dir.clone()),
+        "editor" => Ok(config.editor_dir.clone()),
+        _ => bail!("前端名称不合法"),
+    }
+}
+
+fn frontend_backup_path(backup_dir: &Path, id: &str, name: &str) -> PathBuf {
+    backup_dir.join(format!("kych-{name}.pre-{id}"))
+}
+
+fn recovery_phase_path(config: &DeployConfig, id: &str) -> Result<PathBuf> {
+    Ok(deploy_staging_dir(config)?.join(format!("phase-{id}.json")))
+}
+
+fn read_recovery_marker(config: &DeployConfig, id: &str) -> Result<Option<RecoveryMarker>> {
     let path = recovery_phase_path(config, id)?;
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -665,10 +1334,30 @@ fn read_recovery_phase(config: &DeployConfig, id: &str) -> Result<Option<Recover
     let file = open_regular(&path)?;
     let mut data = Vec::new();
     file.take(1024).read_to_end(&mut data)?;
-    Ok(Some(serde_json::from_slice(&data)?))
+    if let Ok(phase) = serde_json::from_slice::<RecoveryPhase>(&data) {
+        return Ok(Some(RecoveryMarker {
+            phase,
+            frontends: Vec::new(),
+        }));
+    }
+    let marker: RecoveryMarker = serde_json::from_slice(&data)?;
+    let mut names = HashSet::new();
+    for frontend in &marker.frontends {
+        if !matches!(frontend.name.as_str(), "admin" | "editor")
+            || !names.insert(frontend.name.as_str())
+        {
+            bail!("部署恢复标记中的前端状态不合法");
+        }
+    }
+    Ok(Some(marker))
 }
 
-fn write_recovery_phase(config: &DeployConfig, id: &str, phase: RecoveryPhase) -> Result<()> {
+fn write_recovery_marker(
+    config: &DeployConfig,
+    id: &str,
+    phase: RecoveryPhase,
+    frontends: &[FrontendRecovery],
+) -> Result<()> {
     let path = recovery_phase_path(config, id)?;
     ensure_private_directory(path.parent().context("恢复标记没有父目录")?)?;
     let temporary = path.with_file_name(format!(".phase-{id}-{}.part", Uuid::new_v4()));
@@ -677,7 +1366,10 @@ fn write_recovery_phase(config: &DeployConfig, id: &str, phase: RecoveryPhase) -
         .write(true)
         .create_new(true)
         .open(&temporary)?;
-    file.write_all(&serde_json::to_vec(&phase)?)?;
+    file.write_all(&serde_json::to_vec(&RecoveryMarker {
+        phase,
+        frontends: frontends.to_vec(),
+    })?)?;
     file.sync_all()?;
     set_permissions(&temporary, 0o600)?;
     std::fs::rename(&temporary, &path)?;
@@ -685,14 +1377,12 @@ fn write_recovery_phase(config: &DeployConfig, id: &str, phase: RecoveryPhase) -
     Ok(())
 }
 
-fn clear_recovery_phase(config: &DeployConfig, id: &str) {
-    let Ok(path) = recovery_phase_path(config, id) else {
-        return;
-    };
-    if let Err(error) = std::fs::remove_file(path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(%error, "清理部署恢复标记失败");
-        }
+fn clear_recovery_phase(config: &DeployConfig, id: &str) -> Result<()> {
+    let path = recovery_phase_path(config, id)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("清理部署恢复标记失败"),
     }
 }
 
@@ -744,6 +1434,13 @@ fn write_result(path: &Path, result: &DeploymentResult) -> Result<()> {
     Ok(())
 }
 
+fn quarantine_request(config: &DeployConfig, path: &Path, id: &str) -> Result<()> {
+    let failed = config.request_dir.join("failed");
+    ensure_private_directory(&failed)?;
+    std::fs::rename(path, failed.join(format!("{id}.json")))?;
+    Ok(())
+}
+
 fn archive_request(config: &DeployConfig, path: &Path, id: &str, replay: bool) -> Result<()> {
     let processed = config.request_dir.join("processed");
     ensure_private_directory(&processed)?;
@@ -756,6 +1453,19 @@ fn archive_request(config: &DeployConfig, path: &Path, id: &str, replay: bool) -
     Ok(())
 }
 
+fn validate_frontend_target(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.is_symlink() => Ok(Some(metadata)),
+        Ok(_) => bail!("前端发布路径不是普通目录：{}", path.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path.parent().context("前端发布路径没有父目录")?;
+            ensure_directory(parent)?;
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn ensure_directory(path: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(path)
         .with_context(|| format!("目录不存在：{}", path.display()))?;
@@ -765,7 +1475,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn ensure_private_directory(path: &Path) -> Result<()> {
+fn create_private_directory(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.is_symlink() => {}
         Ok(_) => bail!("路径不是普通目录：{}", path.display()),
@@ -776,6 +1486,11 @@ fn ensure_private_directory(path: &Path) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+fn ensure_private_directory(path: &Path) -> Result<()> {
+    create_private_directory(path)?;
+    set_permissions(path, 0o700)
 }
 
 fn ensure_regular_file(path: &Path) -> Result<()> {
@@ -798,11 +1513,29 @@ fn open_regular(path: &Path) -> Result<File> {
     Ok(options.open(path)?)
 }
 
+fn path_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 fn set_permissions(path: &Path, mode: u32) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+fn chown_tree_like(path: &Path, target: &std::fs::Metadata) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
+        bail!("前端暂存目录包含特殊文件");
+    }
+    chown_like(path, target)?;
+    if metadata.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            chown_tree_like(&entry?.path(), target)?;
+        }
     }
     Ok(())
 }
@@ -848,9 +1581,18 @@ impl Drop for TemporaryPath {
     }
 }
 
+struct TemporaryTree(PathBuf);
+
+impl Drop for TemporaryTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tar::{Builder, EntryType, Header};
 
     fn request() -> DeploymentRequest {
         DeploymentRequest {
@@ -859,11 +1601,141 @@ mod tests {
             size: 4,
             sha256: "0".repeat(64),
             requested_at: 1,
+            frontends: Vec::new(),
+        }
+    }
+
+    fn frontend(name: &str) -> DeployFrontend {
+        DeployFrontend {
+            name: name.to_string(),
+            filename: format!("kych-{name}-{}.tar.gz", Uuid::new_v4()),
+            size: 1,
+            sha256: "0".repeat(64),
         }
     }
 
     fn artifact_filename() -> String {
         "kych-net-0.4.0-x86_64-unknown-linux-gnu-12345678-1234-1234-1234-123456789abc".to_string()
+    }
+
+    fn config(root: &Path) -> DeployConfig {
+        DeployConfig {
+            artifact_dir: root.join("artifacts"),
+            request_dir: root.join("requests"),
+            result_dir: root.join("deploy-results"),
+            binary: root.join("kych-net"),
+            admin_dir: root.join("admin"),
+            editor_dir: root.join("editor"),
+            service: "kych-net".to_string(),
+            health_url: "http://127.0.0.1:8080/api/health".to_string(),
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    fn temp_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("kychnet-deploy-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn archive(entries: &[(&str, EntryType, &[u8])]) -> Vec<u8> {
+        let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for (path, kind, contents) in entries {
+            let mut header = Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, path, *contents).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn archive_with_unsafe_path(path: &str) -> Vec<u8> {
+        let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::file());
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+        header.set_cksum();
+        builder.append(&header, &b"bad"[..]).unwrap();
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn valid_archive() -> Vec<u8> {
+        archive(&[
+            ("index.html", EntryType::file(), b"<html></html>"),
+            ("assets/", EntryType::dir(), b"" as &[u8]),
+            ("assets/app.js", EntryType::file(), b"console.log('ok')"),
+        ])
+    }
+
+    fn unpack(root: &Path, bytes: &[u8], limit: u64) -> Result<PathBuf> {
+        let source = root.join("frontend.tar.gz");
+        let destination = root.join("dist");
+        std::fs::write(&source, bytes).unwrap();
+        unpack_frontend_limited(
+            &source,
+            &destination,
+            limit,
+            Instant::now() + Duration::from_secs(10),
+        )?;
+        Ok(destination)
+    }
+
+    #[test]
+    fn request_frontends_are_optional_and_strictly_validated() {
+        let mut value = request();
+        value.validate().unwrap();
+        let mut json = serde_json::to_value(&value).unwrap();
+        json.as_object_mut().unwrap().remove("frontends");
+        let old: DeploymentRequest = serde_json::from_value(json).unwrap();
+        assert!(old.frontends.is_empty());
+        old.validate().unwrap();
+
+        value.frontends = vec![frontend("admin"), frontend("editor")];
+        value.validate().unwrap();
+        value.frontends.pop();
+        assert!(value.validate().is_err());
+        value.frontends = vec![frontend("admin"), frontend("admin")];
+        assert!(value.validate().is_err());
+        value.frontends = vec![frontend("admin"), frontend("other")];
+        assert!(value.validate().is_err());
+        value.frontends = vec![frontend("admin"), frontend("editor")];
+        value.frontends[0].filename = "kych-editor-../x.tar.gz".to_string();
+        assert!(value.validate().is_err());
+        value.frontends[0] = frontend("admin");
+        value.frontends[0].size = MAX_FRONTEND_BYTES + 1;
+        assert!(value.validate().is_err());
+        value.frontends[0] = frontend("admin");
+        value.frontends[0].sha256 = "bad".to_string();
+        assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn frontend_filenames_require_the_matching_canonical_uuid() {
+        let id = Uuid::new_v4();
+        assert!(valid_frontend_filename(
+            "admin",
+            &format!("kych-admin-{id}.tar.gz")
+        ));
+        assert!(!valid_frontend_filename(
+            "admin",
+            &format!("kych-editor-{id}.tar.gz")
+        ));
+        assert!(!valid_frontend_filename(
+            "admin",
+            &format!("kych-admin-{id}.tar.gz/extra")
+        ));
+        assert!(!valid_frontend_filename(
+            "admin",
+            &format!("kych-admin-{}.tar.gz", id.simple())
+        ));
+        assert!(!valid_frontend_filename(
+            "admin",
+            &format!("kych-admin-{}.tar.gz", "a".repeat(180))
+        ));
     }
 
     #[test]
@@ -885,9 +1757,307 @@ mod tests {
     }
 
     #[test]
+    fn frontend_archive_is_safely_unpacked() {
+        let root = temp_root();
+        let dist = unpack(&root, &valid_archive(), MAX_FRONTEND_BYTES).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dist.join("index.html")).unwrap(),
+            "<html></html>"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dist.join("assets/app.js")).unwrap(),
+            "console.log('ok')"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&dist).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_archive_rejects_unsafe_paths() {
+        for path in [
+            "../escape",
+            "/absolute",
+            "assets//app.js",
+            "assets/./app.js",
+            ".git/config",
+            "assets/.git/config",
+            "assets\\app.js",
+            "assets/\u{1}app.js",
+        ] {
+            let root = temp_root();
+            let bytes = archive_with_unsafe_path(path);
+            assert!(unpack(&root, &bytes, MAX_FRONTEND_BYTES).is_err(), "{path}");
+            assert!(!root.join("escape").exists());
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn frontend_archive_rejects_links_and_special_entries() {
+        for kind in [
+            EntryType::symlink(),
+            EntryType::hard_link(),
+            EntryType::fifo(),
+            EntryType::character_special(),
+            EntryType::block_special(),
+        ] {
+            let root = temp_root();
+            let bytes = archive(&[
+                ("index.html", EntryType::file(), b"index"),
+                ("assets/", EntryType::dir(), b"" as &[u8]),
+                ("assets/bad", kind, b""),
+            ]);
+            assert!(
+                unpack(&root, &bytes, MAX_FRONTEND_BYTES).is_err(),
+                "{kind:?}"
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn frontend_archive_enforces_compressed_and_uncompressed_limits() {
+        let root = temp_root();
+        let bytes = valid_archive();
+        let source = root.join("source");
+        let destination = root.join("copy");
+        std::fs::write(&source, &bytes).unwrap();
+        let digest = hex::encode(Sha256::digest(&bytes));
+        assert!(copy_verified_frontend_limited(
+            &source,
+            &destination,
+            bytes.len() as u64,
+            &digest,
+            bytes.len() as u64 - 1,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .is_err());
+        assert!(unpack(&root, &bytes, 5).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_archive_requires_index_and_asset_files() {
+        let cases: Vec<Vec<(&str, EntryType, &[u8])>> = vec![
+            vec![("index.html", EntryType::file(), b"index" as &[u8])],
+            vec![
+                ("assets/", EntryType::dir(), b"" as &[u8]),
+                ("assets/app.js", EntryType::file(), b"asset" as &[u8]),
+            ],
+        ];
+        for entries in cases {
+            let root = temp_root();
+            let refs: Vec<_> = entries
+                .iter()
+                .map(|(path, kind, data)| (*path, *kind, *data))
+                .collect();
+            assert!(unpack(&root, &archive(&refs), MAX_FRONTEND_BYTES).is_err());
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn frontend_archive_rejects_duplicate_paths() {
+        let root = temp_root();
+        let bytes = archive(&[
+            ("index.html", EntryType::file(), b"index"),
+            ("assets/app.js", EntryType::file(), b"one"),
+            ("assets/app.js", EntryType::file(), b"two"),
+        ]);
+        assert!(unpack(&root, &bytes, MAX_FRONTEND_BYTES).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_publication_replaces_the_whole_directory_and_can_restore() {
+        let root = temp_root();
+        std::fs::create_dir_all(root.join("deploy-results")).unwrap();
+        let config = config(&root);
+        std::fs::create_dir_all(config.admin_dir.join("assets")).unwrap();
+        std::fs::write(config.admin_dir.join("index.html"), b"old").unwrap();
+        std::fs::write(config.admin_dir.join("assets/old.js"), b"old").unwrap();
+        let release = root.join("release");
+        std::fs::create_dir_all(release.join("assets")).unwrap();
+        std::fs::write(release.join("index.html"), b"new").unwrap();
+        std::fs::write(release.join("assets/new.js"), b"new").unwrap();
+        let deployment = FrontendDeployment {
+            name: "admin".to_string(),
+            target: config.admin_dir.clone(),
+            backup: root.join("admin-backup"),
+        };
+        let staged = vec![StagedFrontend {
+            spec: frontend("admin"),
+            release,
+        }];
+        let mut states = vec![FrontendRecovery {
+            name: "admin".to_string(),
+            state: FrontendRecoveryState::Pending,
+        }];
+        publish_frontends(
+            &config,
+            &Uuid::new_v4().to_string(),
+            &[deployment.clone()],
+            &staged,
+            &mut states,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(config.admin_dir.join("index.html")).unwrap(),
+            b"new"
+        );
+        assert!(!config.admin_dir.join("assets/old.js").exists());
+        assert_eq!(
+            std::fs::read(deployment.backup.join("assets/old.js")).unwrap(),
+            b"old"
+        );
+        assert_eq!(states[0].state, FrontendRecoveryState::Published);
+        restore_frontend(&deployment, states[0].state).unwrap();
+        assert_eq!(
+            std::fs::read(config.admin_dir.join("index.html")).unwrap(),
+            b"old"
+        );
+        assert!(config.admin_dir.join("assets/old.js").exists());
+        assert!(!deployment.backup.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_rollback_removes_a_new_directory_when_none_existed() {
+        let root = temp_root();
+        let deployment = FrontendDeployment {
+            name: "admin".to_string(),
+            target: root.join("admin"),
+            backup: root.join("backup"),
+        };
+        std::fs::create_dir_all(&deployment.target).unwrap();
+        std::fs::write(deployment.target.join("index.html"), b"new").unwrap();
+        restore_frontend(&deployment, FrontendRecoveryState::Published).unwrap();
+        assert!(!deployment.target.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_rollback_without_backup_survives_restored_marker_write_failure() {
+        let root = temp_root();
+        let config = config(&root);
+        let id = Uuid::new_v4().to_string();
+        let deployment = FrontendDeployment {
+            name: "admin".to_string(),
+            target: config.admin_dir.clone(),
+            backup: root.join("admin-backup"),
+        };
+        std::fs::create_dir_all(&deployment.target).unwrap();
+        std::fs::write(deployment.target.join("index.html"), b"new").unwrap();
+        let mut states = vec![FrontendRecovery {
+            name: "admin".to_string(),
+            state: FrontendRecoveryState::Published,
+        }];
+        write_recovery_marker(
+            &config,
+            &id,
+            RecoveryPhase::Installing,
+            &states,
+        )
+        .unwrap();
+        let staging = deploy_staging_dir(&config).unwrap();
+        let saved_staging = root.join("saved-staging");
+        std::fs::rename(&staging, &saved_staging).unwrap();
+        std::fs::write(&staging, b"not a directory").unwrap();
+
+        assert!(restore_frontend_deployment(
+            &config,
+            &id,
+            &deployment,
+            states[0].state,
+            &mut states,
+        )
+        .is_err());
+        assert!(!deployment.target.exists());
+        assert_eq!(states[0].state, FrontendRecoveryState::Restored);
+
+        std::fs::remove_file(&staging).unwrap();
+        std::fs::rename(&saved_staging, &staging).unwrap();
+        let marker = read_recovery_marker(&config, &id).unwrap().unwrap();
+        assert_eq!(marker.phase, RecoveryPhase::Installing);
+        assert_eq!(marker.frontends[0].state, FrontendRecoveryState::Published);
+        states[0].state = marker.frontends[0].state;
+        restore_frontend_deployment(&config, &id, &deployment, states[0].state, &mut states)
+            .unwrap();
+        assert!(!deployment.target.exists());
+        let marker = read_recovery_marker(&config, &id).unwrap().unwrap();
+        assert_eq!(marker.phase, RecoveryPhase::RollingBack);
+        assert_eq!(marker.frontends[0].state, FrontendRecoveryState::Restored);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_recovery_is_conservative_after_partial_publication() {
+        let published = vec![
+            FrontendRecovery {
+                name: "admin".to_string(),
+                state: FrontendRecoveryState::Published,
+            },
+            FrontendRecovery {
+                name: "editor".to_string(),
+                state: FrontendRecoveryState::Pending,
+            },
+        ];
+        assert!(frontend_recovery_action(
+            Some(RecoveryPhase::Installing),
+            &published,
+            false,
+            None
+        ));
+        assert!(frontend_recovery_action(None, &published, false, None));
+        assert!(!frontend_recovery_action(None, &[], false, None));
+        let pending = vec![
+            FrontendRecovery {
+                name: "admin".to_string(),
+                state: FrontendRecoveryState::Pending,
+            },
+            FrontendRecovery {
+                name: "editor".to_string(),
+                state: FrontendRecoveryState::Pending,
+            },
+        ];
+        assert!(!frontend_recovery_action(None, &pending, false, None));
+        assert!(frontend_recovery_action(
+            Some(RecoveryPhase::Installing),
+            &pending,
+            false,
+            None
+        ));
+        assert!(frontend_recovery_action(
+            None,
+            &pending,
+            false,
+            Some(RecoveryAction::Complete)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frontend_target_rejects_symlinks() {
+        let root = temp_root();
+        let real = root.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(validate_frontend_target(&link).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn artifact_copy_checks_size_and_digest() {
-        let root = std::env::temp_dir().join(format!("kychnet-deploy-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = temp_root();
         let source = root.join("artifact");
         let mut bytes = vec![0_u8; 4];
         bytes[..4].copy_from_slice(if cfg!(target_os = "linux") {
@@ -922,6 +2092,33 @@ mod tests {
             copy_verified_artifact(&source, &root.join("expired"), 4, &digest, Instant::now())
                 .is_err()
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_rollback_request_is_quarantined_without_losing_recovery_data() {
+        let root = temp_root();
+        let config = config(&root);
+        std::fs::create_dir_all(&config.request_dir).unwrap();
+        std::fs::create_dir_all(config.binary.parent().unwrap().join("deploy-backups")).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let path = config.request_dir.join(format!("{id}.json"));
+        std::fs::write(&path, b"request").unwrap();
+        let marker = config.binary.parent().unwrap().join(".kych-net-deploy");
+        std::fs::create_dir_all(&marker).unwrap();
+        std::fs::write(marker.join(format!("phase-{id}.json")), b"rolling_back").unwrap();
+        let backup = config.binary.parent().unwrap().join("deploy-backups/old");
+        std::fs::write(&backup, b"old").unwrap();
+
+        finish_recovery_request(&config, &path, &id, DeploymentState::Failed).unwrap();
+
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read(config.request_dir.join(format!("failed/{id}.json"))).unwrap(),
+            b"request"
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old");
+        assert!(marker.join(format!("phase-{id}.json")).exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -971,17 +2168,9 @@ mod tests {
 
     #[test]
     fn invalid_request_digest_produces_a_valid_failure_result() {
-        let root = std::env::temp_dir().join(format!("kychnet-deploy-test-{}", Uuid::new_v4()));
+        let root = temp_root();
         std::fs::create_dir_all(root.join("deploy-results")).unwrap();
-        let config = DeployConfig {
-            artifact_dir: root.join("artifacts"),
-            request_dir: root.join("requests"),
-            result_dir: root.join("deploy-results"),
-            binary: root.join("kych-net"),
-            service: "kych-net".to_string(),
-            health_url: "http://127.0.0.1:8080/api/health".to_string(),
-            timeout: Duration::from_secs(1),
-        };
+        let config = config(&root);
         let id = Uuid::new_v4().to_string();
         write_failure(&config, &id, Some("invalid"), "请求摘要无效").unwrap();
         let result: DeploymentResult = serde_json::from_slice(
@@ -996,8 +2185,7 @@ mod tests {
 
     #[test]
     fn backup_publication_never_overwrites_an_existing_backup() {
-        let root = std::env::temp_dir().join(format!("kychnet-deploy-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = temp_root();
         let source = root.join("source");
         let backup = root.join("backup");
         std::fs::write(&source, b"old").unwrap();
@@ -1020,8 +2208,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn artifact_copy_rejects_symlinks() {
-        let root = std::env::temp_dir().join(format!("kychnet-deploy-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = temp_root();
         let source = root.join("source");
         std::fs::write(&source, b"test").unwrap();
         let link = root.join("link");

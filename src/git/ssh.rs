@@ -695,10 +695,7 @@ fn packfile_only(out: &[u8]) -> &[u8] {
 /// 输出，两边的浅边界段、flush、ACK … ready + NAK 顺序就完全一致。
 /// `send_shallow` 为 false 时清掉 deepen：客户端只在第一轮期待
 /// shallow 段 + flush，后续协商轮不能重复回这一段。
-fn negotiation_request(
-    acc: &proto::UploadRequest,
-    send_shallow: bool,
-) -> proto::UploadRequest {
+fn negotiation_request(acc: &proto::UploadRequest, send_shallow: bool) -> proto::UploadRequest {
     proto::UploadRequest {
         wants: acc.wants.clone(),
         haves: acc.haves.clone(),
@@ -729,11 +726,7 @@ fn done_response<'a>(out: &'a [u8], preserve_shallow: bool) -> &'a [u8] {
 }
 
 /// v0 fetch 会话：广告 → 多轮 want/have 协商 → done 后发 pack。
-async fn session_upload_pack_v0<S>(
-    pool: &PgPool,
-    project: &Project,
-    stream: &mut S,
-) -> Result<()>
+async fn session_upload_pack_v0<S>(pool: &PgPool, project: &Project, stream: &mut S) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -811,11 +804,7 @@ where
 }
 
 /// v2 fetch 会话：能力广告 → 逐条处理 stateless 请求（ls-refs / fetch）。
-async fn session_upload_pack_v2<S>(
-    pool: &PgPool,
-    project: &Project,
-    stream: &mut S,
-) -> Result<()>
+async fn session_upload_pack_v2<S>(pool: &PgPool, project: &Project, stream: &mut S) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {

@@ -1,16 +1,21 @@
 use anyhow::{bail, Context, Result};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use futures_util::TryFutureExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -18,14 +23,36 @@ use uuid::Uuid;
 use super::*;
 use crate::config::ServerBuildConfig;
 use crate::deploy::{
-    request_filename, result_filename, valid_artifact_filename, DeploymentRequest,
-    DeploymentResult, DeploymentState,
+    request_filename, result_filename, valid_artifact_filename, valid_frontend_filename,
+    DeployFrontend, DeploymentRequest, DeploymentResult, DeploymentState,
 };
+use crate::git::worktree;
 
 const LOG_TAIL_BYTES: usize = 8192;
 const COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
 const MIN_FREE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const ARTIFACT_METADATA_FILE: &str = ".server-build-artifact.json";
+const MAX_FRONTEND_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct FrontendArtifact {
+    name: String,
+    filename: String,
+    size: u64,
+    sha256: String,
+    build_duration_secs: Option<u64>,
+}
+
+impl FrontendArtifact {
+    fn deployment(&self) -> DeployFrontend {
+        DeployFrontend {
+            name: self.name.clone(),
+            filename: self.filename.clone(),
+            size: self.size,
+            sha256: self.sha256.clone(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct ServerArtifact {
@@ -44,6 +71,10 @@ pub(crate) struct ServerArtifact {
     #[serde(default)]
     build_duration_secs: Option<u64>,
     #[serde(default)]
+    total_duration_secs: Option<u64>,
+    #[serde(default)]
+    frontends: Vec<FrontendArtifact>,
+    #[serde(default)]
     deployment_request_id: Option<String>,
 }
 
@@ -56,11 +87,10 @@ struct ServerBuildRecord {
     tail: String,
 }
 
-#[derive(Clone, Default)]
-struct SourceRevision {
-    branch: Option<String>,
-    commit: Option<String>,
-    dirty: Option<bool>,
+struct PinnedSnapshot {
+    path: PathBuf,
+    commit: String,
+    _guard: TemporaryDirectory,
 }
 
 #[derive(Serialize)]
@@ -81,11 +111,17 @@ pub(crate) struct ServerBuildStatus {
 }
 
 pub(crate) struct ServerBuildCtl {
-    source_dir: PathBuf,
+    project_slug: String,
+    work_dir: PathBuf,
+    pool: PgPool,
+    lfs_root: PathBuf,
     out_dir: PathBuf,
     timeout: Duration,
     cargo: Option<PathBuf>,
     rustc: Option<PathBuf>,
+    node: Option<PathBuf>,
+    pnpm: Option<PathBuf>,
+    pnpm_store_dir: PathBuf,
     auto_deploy: bool,
     deploy_timeout: Duration,
     deploy_request_dir: PathBuf,
@@ -100,15 +136,29 @@ pub(crate) struct ServerBuildCtl {
 
 impl ServerBuildCtl {
     pub(crate) fn new(config: ServerBuildConfig) -> Self {
-        let source_dir = std::fs::canonicalize(&config.source_dir).unwrap_or(config.source_dir);
-        let out_dir = std::fs::canonicalize(&config.out_dir).unwrap_or(config.out_dir);
+        let pool = PgPool::connect_lazy("postgres://postgres:unused@127.0.0.1:5432/unused")
+            .expect("测试用延迟数据库连接地址应合法");
+        Self::with_repository(config, pool, PathBuf::from("lfs"))
+    }
+
+    pub(crate) fn with_repository(
+        config: ServerBuildConfig,
+        pool: PgPool,
+        lfs_root: PathBuf,
+    ) -> Self {
+        let out_dir = std::fs::canonicalize(&config.out_dir).unwrap_or(config.out_dir.clone());
+        let work_dir = std::fs::canonicalize(&config.work_dir).unwrap_or(config.work_dir);
+        let pnpm_store_dir =
+            std::fs::canonicalize(&config.pnpm_store_dir).unwrap_or(config.pnpm_store_dir);
         let mut unavailable_reason = None;
-        if source_dir.as_os_str().is_empty() {
-            unavailable_reason = Some("SERVER_BUILD_SOURCE_DIR 不能为空".to_string());
-        } else if !source_dir.join("Cargo.toml").is_file() {
-            unavailable_reason = Some("配置的源码目录中没有 Cargo.toml".to_string());
+        if config.project_slug.trim().is_empty() {
+            unavailable_reason = Some("SERVER_BUILD_PROJECT 不能为空".to_string());
+        } else if work_dir.as_os_str().is_empty() {
+            unavailable_reason = Some("SERVER_BUILD_WORK_DIR 不能为空".to_string());
         } else if out_dir.as_os_str().is_empty() {
             unavailable_reason = Some("SERVER_BUILD_OUT_DIR 不能为空".to_string());
+        } else if pnpm_store_dir.as_os_str().is_empty() {
+            unavailable_reason = Some("SERVER_BUILD_PNPM_STORE_DIR 不能为空".to_string());
         }
         let cargo = find_program(config.cargo.as_deref(), "cargo");
         if cargo.is_none() && unavailable_reason.is_none() {
@@ -119,6 +169,14 @@ impl ServerBuildCtl {
         if rustc.is_none() && unavailable_reason.is_none() {
             unavailable_reason =
                 Some("找不到 rustc，请配置 SERVER_BUILD_RUSTC 或 PATH".to_string());
+        }
+        let node = find_program(config.node.as_deref(), "node");
+        if node.is_none() && unavailable_reason.is_none() {
+            unavailable_reason = Some("找不到 node，请配置 SERVER_BUILD_NODE 或 PATH".to_string());
+        }
+        let pnpm = find_program(config.pnpm.as_deref(), "pnpm");
+        if pnpm.is_none() && unavailable_reason.is_none() {
+            unavailable_reason = Some("找不到 pnpm，请配置 SERVER_BUILD_PNPM 或 PATH".to_string());
         }
         let artifact = restore_artifact(&out_dir);
         let deploy_request_dir = out_dir.join("deploy-requests");
@@ -133,11 +191,17 @@ impl ServerBuildCtl {
         )
         .or_else(|| pending.as_ref().map(DeploymentResult::queued));
         Self {
-            source_dir,
+            project_slug: config.project_slug,
+            work_dir,
+            pool,
+            lfs_root,
             out_dir,
             timeout: Duration::from_secs(config.timeout_secs),
             cargo,
             rustc,
+            node,
+            pnpm,
+            pnpm_store_dir,
             auto_deploy: config.auto_deploy,
             deploy_timeout: Duration::from_secs(config.deploy_timeout_secs),
             deploy_request_dir,
@@ -193,7 +257,7 @@ impl ServerBuildCtl {
         ServerBuildStatus {
             available: self.unavailable_reason.is_none(),
             unavailable_reason: self.unavailable_reason.clone(),
-            source_dir: self.source_dir.display().to_string(),
+            source_dir: self.work_dir.display().to_string(),
             out_dir: self.out_dir.display().to_string(),
             timeout_secs: self.timeout.as_secs(),
             auto_deploy: self.auto_deploy,
@@ -255,7 +319,7 @@ impl ServerBuildCtl {
             *self.deployment.lock().await = Some(DeploymentResult::queued(&request));
             if let Err(error) = self.submit_deployment(&request).await {
                 let message = format!("自动部署请求恢复失败：{error:#}");
-                tracing::warn!(%message, "服务端二进制自动部署失败");
+                tracing::warn!(%message, "前后端自动部署失败");
                 let result = failed_deployment(&request.id, &request.sha256, message);
                 self.record_deployment_result(result).await;
                 return;
@@ -327,7 +391,7 @@ impl ServerBuildCtl {
         if self.running.swap(true, Ordering::SeqCst) {
             api_reject!(
                 StatusCode::CONFLICT,
-                "已有一次二进制构建在进行，请等待其结束"
+                "已有一次前后端构建在进行，请等待其结束"
             );
         }
         *self.last.lock().await = Some(ServerBuildRecord {
@@ -343,7 +407,7 @@ impl ServerBuildCtl {
         tokio::spawn(async move {
             let user_label = user_id.to_string();
             if let Err(error) = ctl.execute().await {
-                tracing::warn!(%user_label, error = %format_args!("{error:#}"), "服务端二进制构建失败");
+                tracing::warn!(%user_label, error = %format_args!("{error:#}"), "前后端构建失败");
                 ctl.finish(None, format!("\n{error:#}")).await;
             }
         });
@@ -352,25 +416,143 @@ impl ServerBuildCtl {
 
     async fn execute(&self) -> Result<()> {
         let deadline = Instant::now() + self.timeout;
-        let cargo = self.cargo.as_ref().context("cargo 不可用")?;
-        let rustc = self.rustc.as_ref().context("rustc 不可用")?;
-        let revision = source_revision(&self.source_dir, deadline).await;
-        self.append_log(&format!(
-            "源码分支：{} · 提交：{} · 工作区：{}\n",
-            revision
-                .branch
-                .as_deref()
-                .unwrap_or("（非 Git 仓库或游离 HEAD）"),
-            revision.commit.as_deref().unwrap_or("未知"),
-            match revision.dirty {
-                Some(false) => "干净",
-                Some(true) => "有未提交改动",
-                None => "未知",
+        let total_started = Instant::now();
+        let snapshot = self.prepare_main_snapshot(deadline).await?;
+        let mut created = Vec::new();
+        let built = self
+            .build_snapshot(&snapshot, deadline, total_started, &mut created)
+            .await;
+        drop(snapshot);
+        let (artifact, request) = match built {
+            Ok(value) => value,
+            Err(error) => {
+                for filename in created {
+                    let _ = tokio::fs::remove_file(self.out_dir.join(filename)).await;
+                }
+                return Err(error);
             }
+        };
+        if let Err(error) = persist_artifact(&self.out_dir, &artifact).await {
+            for filename in std::iter::once(artifact.filename.clone())
+                .chain(artifact.frontends.iter().map(|item| item.filename.clone()))
+            {
+                let _ = tokio::fs::remove_file(self.out_dir.join(filename)).await;
+            }
+            return Err(error);
+        }
+        let mut current = self.artifact.lock().await;
+        let previous = current.replace(artifact);
+        drop(current);
+        let deployment_log = if let Some(request) = request {
+            self.deploy_artifact(&request, previous).await
+        } else {
+            self.remove_previous_artifact(previous).await;
+            String::new()
+        };
+        self.finish(Some(0), deployment_log).await;
+        Ok(())
+    }
+
+    async fn prepare_main_snapshot(&self, deadline: Instant) -> Result<PinnedSnapshot> {
+        let project = tokio::time::timeout(
+            remaining(deadline)?,
+            crate::project::find_project_by_slug(&self.pool, &self.project_slug),
+        )
+        .await
+        .context("查询构建仓库超时")??
+        .with_context(|| format!("构建仓库不存在：{}", self.project_slug))?;
+        if project.archived_at.is_some() {
+            bail!("构建仓库已归档：{}", self.project_slug);
+        }
+        let commit = tokio::time::timeout(
+            remaining(deadline)?,
+            worktree::resolve_ref(&self.pool, project.id, "refs/heads/main"),
+        )
+        .await
+        .context("解析 main 分支超时")??
+        .with_context(|| format!("构建仓库没有 main 分支：{}", self.project_slug))?;
+        let commit_hex = commit.to_hex();
+        self.append_log(&format!(
+            "构建源：仓库 {} · 分支 main · 提交 {commit_hex}\n",
+            self.project_slug
         ))
         .await;
+        worktree::ensure_within_limit(&self.pool, project.id, commit, worktree::MAX_WORKTREE_BYTES)
+            .await
+            .context("main 工作树预检失败")?;
+        let files = worktree::collect(&self.pool, project.id, commit, &self.lfs_root)
+            .await
+            .context("读取 main 工作树失败")?;
+        let total = worktree::total_bytes(&files);
+        if total > worktree::MAX_WORKTREE_BYTES {
+            bail!(
+                "main 工作树 {total} 字节超过上限 {}",
+                worktree::MAX_WORKTREE_BYTES
+            );
+        }
+        if !files.contains_key("Cargo.toml")
+            || !files.contains_key("Cargo.lock")
+            || !files.contains_key("admin/package.json")
+            || !files.contains_key("editor/package.json")
+        {
+            bail!("main 工作树缺少 Cargo 或前端构建清单");
+        }
+        self.check_disk_space(Path::new("."))?;
+        create_private_directory(&self.work_dir).await?;
+        let path = self.work_dir.join(Uuid::new_v4().to_string());
+        create_private_directory(&path).await?;
+        let guard = TemporaryDirectory(path.clone());
+        let file_count = files.len();
+        for (relative, data) in files {
+            remaining(deadline)?;
+            validate_snapshot_path(&relative)?;
+            let destination = path.join(&relative);
+            if let Some(parent) = destination.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = tokio::fs::OpenOptions::from(options)
+                .open(&destination)
+                .await?;
+            file.write_all(&data).await?;
+            file.sync_all().await?;
+            drop(file);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                tokio::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o644))
+                    .await?;
+            }
+        }
+        self.append_log(&format!(
+            "main 快照已展开：{file_count} 个文件，{total} 字节\n"
+        ))
+        .await;
+        Ok(PinnedSnapshot {
+            path,
+            commit: commit_hex,
+            _guard: guard,
+        })
+    }
+
+    async fn build_snapshot(
+        &self,
+        snapshot: &PinnedSnapshot,
+        deadline: Instant,
+        total_started: Instant,
+        created: &mut Vec<String>,
+    ) -> Result<(ServerArtifact, Option<DeploymentRequest>)> {
+        let source_dir = &snapshot.path;
+        let cargo = self.cargo.as_ref().context("cargo 不可用")?;
+        let rustc = self.rustc.as_ref().context("rustc 不可用")?;
         let host = host_target(rustc, deadline).await?;
-        let metadata = cargo_metadata(cargo, &self.source_dir, deadline).await?;
+        let metadata = cargo_metadata(cargo, source_dir, deadline).await?;
         let version = metadata
             .packages
             .iter()
@@ -389,13 +571,11 @@ impl ServerBuildCtl {
 
         tokio::fs::create_dir_all(&self.out_dir).await?;
         self.check_disk_space(&metadata.target_directory)?;
+        self.append_log("\n[1/4] 编译 Rust 后端\n").await;
         let build_started = Instant::now();
-        let (status, _) = run_build_command(
-            build_command(cargo, &self.source_dir, &host),
-            remaining(deadline)?,
-            &self.log,
-        )
-        .await?;
+        let mut command = build_command(cargo, source_dir, &host);
+        command.env("RUSTC", rustc);
+        let (status, _) = run_build_command(command, remaining(deadline)?, &self.log).await?;
         let build_duration_secs = build_started.elapsed().as_secs();
         if !status.success() {
             bail!("cargo build 失败（退出码 {}）", status.code().unwrap_or(-1));
@@ -423,7 +603,20 @@ impl ServerBuildCtl {
         };
         remaining(deadline)?;
         tokio::fs::rename(&temporary, &destination).await?;
+        drop(temporary_guard);
+        created.push(filename.clone());
 
+        self.append_log("\n[2/4] 安装依赖并编译管理端\n").await;
+        let admin = self
+            .build_frontend(source_dir, "admin", deadline, created)
+            .await?;
+        self.append_log("\n[3/4] 安装依赖并编译编辑器\n").await;
+        let editor = self
+            .build_frontend(source_dir, "editor", deadline, created)
+            .await?;
+        let frontends = vec![admin, editor];
+        self.append_log("\n[4/4] 校验并打包前后端产物\n").await;
+        let total_duration_secs = total_started.elapsed().as_secs();
         let built_at = Utc::now().timestamp();
         let request = self.auto_deploy.then(|| DeploymentRequest {
             id: Uuid::new_v4().to_string(),
@@ -431,6 +624,7 @@ impl ServerBuildCtl {
             size,
             sha256: sha256.clone(),
             requested_at: built_at,
+            frontends: frontends.iter().map(FrontendArtifact::deployment).collect(),
         });
         let artifact = ServerArtifact {
             filename,
@@ -439,34 +633,143 @@ impl ServerBuildCtl {
             size,
             sha256,
             built_at,
-            branch: revision.branch,
-            commit: revision.commit,
-            dirty: revision.dirty,
+            branch: Some("main".to_string()),
+            commit: Some(snapshot.commit.clone()),
+            dirty: Some(false),
             build_duration_secs: Some(build_duration_secs),
+            total_duration_secs: Some(total_duration_secs),
+            frontends,
             deployment_request_id: request.as_ref().map(|item| item.id.clone()),
         };
-        if let Err(error) = persist_artifact(&self.out_dir, &artifact).await {
-            let _ = tokio::fs::remove_file(&destination).await;
-            return Err(error);
+        self.append_log(&format!(
+            "产物已就绪：后端 {} 字节 · 管理端 {} 字节 · 编辑器 {} 字节\n",
+            artifact.size, artifact.frontends[0].size, artifact.frontends[1].size
+        ))
+        .await;
+        Ok((artifact, request))
+    }
+
+    async fn build_frontend(
+        &self,
+        source_dir: &Path,
+        name: &str,
+        deadline: Instant,
+        created: &mut Vec<String>,
+    ) -> Result<FrontendArtifact> {
+        let pnpm = self.pnpm.as_ref().context("pnpm 不可用")?;
+        let directory = source_dir.join(name);
+        let started = Instant::now();
+        let (status, _) = run_build_command(
+            self.frontend_command(pnpm, &["install", "--frozen-lockfile"], &directory, None)?,
+            remaining(deadline)?,
+            &self.log,
+        )
+        .await?;
+        if !status.success() {
+            bail!(
+                "{name} pnpm install 失败（退出码 {}）",
+                status.code().unwrap_or(-1)
+            );
         }
-        let mut current = self.artifact.lock().await;
-        let previous = current.replace(artifact);
-        drop(current);
-        drop(temporary_guard);
-        let deployment_log = if let Some(request) = request {
-            self.deploy_artifact(&request, previous).await
-        } else {
-            self.remove_previous_artifact(previous).await;
-            String::new()
-        };
-        self.finish(Some(0), deployment_log).await;
-        Ok(())
+        let (status, _) = run_build_command(
+            self.frontend_command(pnpm, &["build"], &directory, Some("https://kych.net"))?,
+            remaining(deadline)?,
+            &self.log,
+        )
+        .await?;
+        if !status.success() {
+            bail!(
+                "{name} pnpm build 失败（退出码 {}）",
+                status.code().unwrap_or(-1)
+            );
+        }
+        let dist = directory.join("dist");
+        let files = Arc::new(collect_frontend_files(&dist, deadline).await?);
+        let file_count = files.len();
+        let archive_files = Arc::clone(&files);
+        let filename = format!("kych-{name}-{}.tar.gz", Uuid::new_v4());
+        let destination = self.out_dir.join(&filename);
+        let compressed = tokio::time::timeout(
+            remaining(deadline)?,
+            tokio::task::spawn_blocking(move || write_frontend_archive(&archive_files)),
+        )
+        .await
+        .context("前端打包超时")?
+        .context("前端打包任务失败")?
+        .context("打包前端产物失败")?;
+        remaining(deadline)?;
+        if compressed.len() as u64 > MAX_FRONTEND_ARCHIVE_BYTES {
+            bail!("{name} 前端归档超过大小上限");
+        }
+        tokio::fs::write(&destination, &compressed).await?;
+        created.push(filename.clone());
+        let sha256 = hex::encode(Sha256::digest(&compressed));
+        self.append_log(&format!(
+            "{name} 构建完成：{file_count} 个文件，归档 {} 字节\n",
+            compressed.len()
+        ))
+        .await;
+        Ok(FrontendArtifact {
+            name: name.to_string(),
+            filename,
+            size: compressed.len() as u64,
+            sha256,
+            build_duration_secs: Some(started.elapsed().as_secs()),
+        })
+    }
+
+    fn frontend_command(
+        &self,
+        program: &Path,
+        args: &[&str],
+        directory: &Path,
+        api_base: Option<&str>,
+    ) -> Result<Command> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        isolate_environment(&mut command);
+        command.process_group(0);
+        command.env("CI", "1");
+        command.env("npm_config_store_dir", &self.pnpm_store_dir);
+        command.env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0");
+        if let Some(value) = api_base {
+            command.env("VITE_API_BASE_URL", value);
+        }
+        if let Some(node) = &self.node {
+            if let Some(parent) = node.parent() {
+                let current = std::env::var_os("PATH").unwrap_or_default();
+                let mut paths = vec![parent.to_path_buf()];
+                paths.extend(std::env::split_paths(&current));
+                command.env("PATH", std::env::join_paths(paths)?);
+            }
+        }
+        if let Some(parent) = program.parent() {
+            let current = command.as_std().get_envs().find_map(|(key, value)| {
+                (key == "PATH").then(|| value.map(PathBuf::from)).flatten()
+            });
+            if let Some(current) = current {
+                let mut paths = vec![parent.to_path_buf()];
+                paths.extend(std::env::split_paths(&current));
+                command.env("PATH", std::env::join_paths(paths)?);
+            }
+        }
+        Ok(command)
     }
 
     async fn remove_previous_artifact(&self, previous: Option<ServerArtifact>) {
         if let Some(previous) = previous {
-            if let Err(error) = tokio::fs::remove_file(self.out_dir.join(previous.filename)).await {
-                tracing::warn!(%error, "清理旧的服务端二进制失败");
+            for filename in std::iter::once(previous.filename)
+                .chain(previous.frontends.iter().map(|item| item.filename.clone()))
+            {
+                if let Err(error) = tokio::fs::remove_file(self.out_dir.join(filename)).await {
+                    tracing::warn!(%error, "清理旧的服务端构建产物失败");
+                }
             }
         }
     }
@@ -479,7 +782,7 @@ impl ServerBuildCtl {
         *self.deployment.lock().await = Some(DeploymentResult::queued(request));
         if let Err(error) = self.submit_deployment(request).await {
             let message = format!("自动部署请求提交失败：{error:#}");
-            tracing::warn!(%message, "服务端二进制自动部署失败");
+            tracing::warn!(%message, "前后端自动部署失败");
             let result = failed_deployment(&request.id, &request.sha256, message.clone());
             self.record_deployment_result(result).await;
             self.remove_previous_artifact(previous).await;
@@ -506,7 +809,7 @@ impl ServerBuildCtl {
                         result.message
                     );
                     if !matches!(result.state, DeploymentState::Succeeded) {
-                        tracing::warn!(%message, "服务端二进制自动部署未成功");
+                        tracing::warn!(%message, "前后端自动部署未成功");
                     }
                     self.record_deployment_result(result).await;
                     return message;
@@ -563,6 +866,8 @@ impl ServerBuildCtl {
         let mut paths = vec![
             target_dir.to_path_buf(),
             self.out_dir.clone(),
+            self.work_dir.clone(),
+            self.pnpm_store_dir.clone(),
             std::env::temp_dir(),
         ];
         if let Some(cargo_home) = std::env::var_os("CARGO_HOME") {
@@ -595,6 +900,130 @@ impl ServerBuildCtl {
         drop(last);
         self.running.store(false, Ordering::SeqCst);
     }
+}
+
+struct TemporaryDirectory(PathBuf);
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn validate_snapshot_path(relative: &str) -> Result<()> {
+    if relative.is_empty()
+        || relative.contains('\\')
+        || relative.chars().any(char::is_control)
+        || relative
+            .split('/')
+            .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
+    {
+        bail!("快照路径不合法：{relative:?}");
+    }
+    let path = Path::new(relative);
+    if !path
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+        || path.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(".git")
+        })
+    {
+        bail!("快照路径不合法：{relative:?}");
+    }
+    Ok(())
+}
+
+async fn create_private_directory(path: &Path) -> Result<()> {
+    tokio::fs::create_dir_all(path).await?;
+    let metadata = tokio::fs::symlink_metadata(path).await?;
+    if !metadata.is_dir() || metadata.is_symlink() {
+        bail!("路径不是普通目录：{}", path.display());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    Ok(())
+}
+
+async fn collect_frontend_files(
+    dist: &Path,
+    deadline: Instant,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let metadata = tokio::fs::symlink_metadata(dist)
+        .await
+        .with_context(|| format!("前端构建产物不存在：{}", dist.display()))?;
+    if !metadata.is_dir() || metadata.is_symlink() {
+        bail!("前端 dist 不是普通目录");
+    }
+    let mut stack = vec![dist.to_path_buf()];
+    let mut files = BTreeMap::new();
+    let mut total = 0_u64;
+    while let Some(directory) = stack.pop() {
+        remaining(deadline)?;
+        let mut entries = tokio::fs::read_dir(&directory).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            remaining(deadline)?;
+            let metadata = entry.metadata().await?;
+            if metadata.is_symlink() {
+                bail!("前端产物包含符号链接：{}", entry.path().display());
+            }
+            let path = entry.path();
+            if metadata.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !metadata.is_file() {
+                bail!("前端产物包含特殊文件：{}", path.display());
+            }
+            let relative = path
+                .strip_prefix(dist)
+                .context("前端产物路径不在 dist 内")?
+                .components()
+                .map(|component| {
+                    component
+                        .as_os_str()
+                        .to_str()
+                        .context("前端产物路径不是 UTF-8")
+                })
+                .collect::<Result<Vec<_>>>()?
+                .join("/");
+            validate_snapshot_path(&relative)?;
+            total = total.saturating_add(metadata.len());
+            if total > MAX_FRONTEND_ARCHIVE_BYTES || files.len() >= 20_000 {
+                bail!("前端产物超过大小或文件数量上限");
+            }
+            files.insert(relative, tokio::fs::read(path).await?);
+        }
+    }
+    if !files.contains_key("index.html") || !files.keys().any(|path| path.starts_with("assets/")) {
+        bail!("前端产物缺少 index.html 或 assets 文件");
+    }
+    Ok(files)
+}
+
+fn write_frontend_archive(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+    let encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let mut archive = tar::Builder::new(encoder);
+    for (path, data) in files {
+        validate_snapshot_path(path)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(0);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, path, &data[..])
+            .with_context(|| format!("写入前端归档失败：{path}"))?;
+    }
+    let encoder = archive.into_inner()?;
+    Ok(encoder.finish()?)
 }
 
 struct TemporaryFile(PathBuf);
@@ -841,7 +1270,7 @@ async fn read_tail(mut reader: impl AsyncReadExt + Unpin, limit: usize) -> Resul
 fn remaining(deadline: Instant) -> Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
-        .context("二进制构建超时")
+        .context("前后端构建超时")
 }
 
 async fn host_target(rustc: &Path, deadline: Instant) -> Result<String> {
@@ -910,39 +1339,6 @@ async fn cargo_metadata(
     serde_json::from_slice(&output.stdout).context("解析 Cargo 元数据失败")
 }
 
-async fn source_revision(source_dir: &Path, deadline: Instant) -> SourceRevision {
-    async fn git_output(source_dir: &Path, args: &[&str], deadline: Instant) -> Option<String> {
-        let mut command = Command::new("git");
-        command
-            .arg("-C")
-            .arg(source_dir)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        isolate_environment(&mut command);
-        let output = run_command(command, remaining(deadline).ok()?).await.ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-    }
-
-    let branch = git_output(source_dir, &["rev-parse", "--abbrev-ref", "HEAD"], deadline)
-        .await
-        .filter(|value| value != "HEAD");
-    let commit = git_output(source_dir, &["rev-parse", "HEAD"], deadline).await;
-    let dirty = git_output(source_dir, &["status", "--porcelain"], deadline)
-        .await
-        .map(|value| !value.is_empty());
-    SourceRevision {
-        branch,
-        commit,
-        dirty,
-    }
-}
-
 fn truncate_tail(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
@@ -992,25 +1388,53 @@ fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
                 .is_none_or(|id| Uuid::parse_str(id).is_ok())
         })
         .and_then(|item| {
-            let path = out_dir.join(&item.filename);
-            let info = std::fs::symlink_metadata(path).ok()?;
-            if info.is_file() && !info.is_symlink() && info.len() == item.size {
-                Some(item)
-            } else {
-                None
+            let request = DeploymentRequest {
+                id: "00000000-0000-0000-0000-000000000000".to_string(),
+                filename: item.filename.clone(),
+                size: item.size,
+                sha256: item.sha256.clone(),
+                requested_at: item.built_at,
+                frontends: item
+                    .frontends
+                    .iter()
+                    .map(FrontendArtifact::deployment)
+                    .collect(),
+            };
+            request.validate().ok()?;
+            let mut files = vec![(&item.filename, item.size)];
+            files.extend(
+                item.frontends
+                    .iter()
+                    .map(|frontend| (&frontend.filename, frontend.size)),
+            );
+            for (filename, size) in files {
+                let path = out_dir.join(filename);
+                let info = std::fs::symlink_metadata(path).ok()?;
+                if !info.is_file() || info.is_symlink() || info.len() != size {
+                    return None;
+                }
             }
+            Some(item)
         });
     if let Ok(entries) = std::fs::read_dir(out_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if !valid_artifact_filename(name)
-                || artifact.as_ref().is_some_and(|item| item.filename == name)
-            {
+            let current = artifact.as_ref().is_some_and(|item| {
+                item.filename == name
+                    || item
+                        .frontends
+                        .iter()
+                        .any(|frontend| frontend.filename == name)
+            });
+            let is_build_artifact = valid_artifact_filename(name)
+                || valid_frontend_filename("admin", name)
+                || valid_frontend_filename("editor", name);
+            if !is_build_artifact || current {
                 continue;
             }
             if let Err(error) = std::fs::remove_file(entry.path()) {
-                tracing::warn!(%error, "清理遗留的服务端二进制失败");
+                tracing::warn!(%error, "清理遗留的服务端构建产物失败");
             }
         }
     }
@@ -1041,6 +1465,11 @@ fn pending_request_for_artifact(
             size: artifact.size,
             sha256: artifact.sha256.clone(),
             requested_at: artifact.built_at,
+            frontends: artifact
+                .frontends
+                .iter()
+                .map(FrontendArtifact::deployment)
+                .collect(),
         });
     }
     restore_pending_request(artifact, request_dir)
@@ -1073,6 +1502,12 @@ fn restore_pending_request(
                 || request.filename != artifact.filename
                 || request.size != artifact.size
                 || request.sha256 != artifact.sha256
+                || request.frontends
+                    != artifact
+                        .frontends
+                        .iter()
+                        .map(FrontendArtifact::deployment)
+                        .collect::<Vec<_>>()
             {
                 return None;
             }
@@ -1284,11 +1719,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_source_is_reported_without_blocking_startup() {
+    async fn missing_toolchain_is_reported_without_blocking_startup() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
         let ctl = ServerBuildCtl::new(ServerBuildConfig {
-            source_dir: root.clone(),
+            work_dir: root.clone(),
             out_dir: root.join("out"),
+            cargo: Some(root.join("missing-cargo")),
             ..ServerBuildConfig::default()
         });
         assert!(!ctl.status().await.available);
@@ -1347,18 +1783,46 @@ mod tests {
         assert!(text.contains("second"));
     }
 
-    #[tokio::test]
-    async fn source_revision_reads_the_current_git_commit() {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let revision = source_revision(&source, Instant::now() + Duration::from_secs(5)).await;
-        let commit = revision.commit.expect("当前工作区应能读取 Git 提交");
-        assert!(commit.len() == 40 || commit.len() == 64);
-        assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        if let Some(branch) = revision.branch {
-            assert!(!branch.is_empty());
-            assert_ne!(branch, "HEAD");
+    #[test]
+    fn snapshot_paths_reject_unsafe_components() {
+        for path in ["../x", "/x", "a//b", "a/./b", ".git/config", "a\\b", "a\0b"] {
+            assert!(validate_snapshot_path(path).is_err(), "{path:?}");
         }
-        assert!(revision.dirty.is_some());
+        for path in ["Cargo.toml", "admin/src/api.ts", "编辑器/index.html"] {
+            assert!(validate_snapshot_path(path).is_ok(), "{path:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn frontend_archive_contains_only_regular_relative_files() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let dist = root.join("dist");
+        std::fs::create_dir_all(dist.join("assets")).unwrap();
+        std::fs::write(dist.join("index.html"), b"index").unwrap();
+        std::fs::write(dist.join("assets/app.js"), b"app").unwrap();
+        let files = collect_frontend_files(&dist, Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        let compressed = write_frontend_archive(&files).unwrap();
+        let decoder = flate2::read::GzDecoder::new(&compressed[..]);
+        let mut archive = tar::Archive::new(decoder);
+        let names = archive
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                assert!(entry.header().entry_type().is_file());
+                entry.path().unwrap().to_string_lossy().into_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["assets/app.js", "index.html"]);
+        std::fs::remove_file(dist.join("index.html")).unwrap();
+        assert!(
+            collect_frontend_files(&dist, Instant::now() + Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -1376,6 +1840,8 @@ mod tests {
             commit: Some("a".repeat(40)),
             dirty: Some(false),
             build_duration_secs: Some(12),
+            total_duration_secs: Some(20),
+            frontends: Vec::new(),
             deployment_request_id: None,
         };
         std::fs::write(root.join(&artifact.filename), b"test").unwrap();
@@ -1389,6 +1855,8 @@ mod tests {
             "commit",
             "dirty",
             "build_duration_secs",
+            "total_duration_secs",
+            "frontends",
             "deployment_request_id",
         ] {
             legacy.as_object_mut().unwrap().remove(field);
@@ -1403,6 +1871,8 @@ mod tests {
         legacy_artifact.commit = None;
         legacy_artifact.dirty = None;
         legacy_artifact.build_duration_secs = None;
+        legacy_artifact.total_duration_secs = None;
+        legacy_artifact.frontends.clear();
         legacy_artifact.deployment_request_id = None;
         assert_eq!(restore_artifact(&root), Some(legacy_artifact));
         let _ = std::fs::remove_dir_all(root);
@@ -1412,7 +1882,7 @@ mod tests {
     async fn deployment_request_is_written_as_a_complete_json_file() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
         let ctl = ServerBuildCtl::new(ServerBuildConfig {
-            source_dir: root.clone(),
+            work_dir: root.clone(),
             out_dir: root.join("out"),
             auto_deploy: true,
             ..ServerBuildConfig::default()
@@ -1423,6 +1893,7 @@ mod tests {
             size: 4,
             sha256: "0".repeat(64),
             requested_at: 1,
+            frontends: Vec::new(),
         };
         ctl.submit_deployment(&request).await.unwrap();
         let path = ctl.deploy_request_dir.join(request_filename(&request.id));
@@ -1488,6 +1959,8 @@ mod tests {
             commit: None,
             dirty: None,
             build_duration_secs: None,
+            total_duration_secs: None,
+            frontends: Vec::new(),
             deployment_request_id: None,
         };
         std::fs::write(out_dir.join(&artifact.filename), b"test").unwrap();
@@ -1498,6 +1971,7 @@ mod tests {
             size: artifact.size,
             sha256: artifact.sha256.clone(),
             requested_at: 2,
+            frontends: Vec::new(),
         };
         let request_dir = out_dir.join("deploy-requests");
         std::fs::create_dir_all(&request_dir).unwrap();
@@ -1507,7 +1981,7 @@ mod tests {
         )
         .unwrap();
         let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
-            source_dir: root.clone(),
+            work_dir: root.clone(),
             out_dir: out_dir.clone(),
             auto_deploy: true,
             ..ServerBuildConfig::default()
@@ -1565,6 +2039,7 @@ mod tests {
             size: 4,
             sha256: "a".repeat(64),
             requested_at: 1,
+            frontends: Vec::new(),
         };
         let artifact = ServerArtifact {
             filename: request.filename.clone(),
@@ -1577,6 +2052,8 @@ mod tests {
             commit: None,
             dirty: None,
             build_duration_secs: None,
+            total_duration_secs: None,
+            frontends: Vec::new(),
             deployment_request_id: Some(request.id.clone()),
         };
         std::fs::write(out_dir.join(&artifact.filename), b"test").unwrap();
@@ -1587,7 +2064,7 @@ mod tests {
         assert!(!request_path.exists());
 
         let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
-            source_dir: root.clone(),
+            work_dir: root.clone(),
             out_dir: out_dir.clone(),
             auto_deploy: true,
             ..ServerBuildConfig::default()
@@ -1650,7 +2127,7 @@ mod tests {
     async fn timed_out_deployment_stays_queued_and_status_reads_the_later_result() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
         let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
-            source_dir: PathBuf::from("."),
+            work_dir: PathBuf::from("."),
             out_dir: root.join("out"),
             auto_deploy: true,
             ..ServerBuildConfig::default()
@@ -1666,6 +2143,8 @@ mod tests {
             commit: None,
             dirty: None,
             build_duration_secs: None,
+            total_duration_secs: None,
+            frontends: Vec::new(),
             deployment_request_id: None,
         };
         *ctl.artifact.lock().await = Some(artifact.clone());
@@ -1675,6 +2154,7 @@ mod tests {
             size: artifact.size,
             sha256: artifact.sha256.clone(),
             requested_at: 1,
+            frontends: Vec::new(),
         };
         ctl.submit_deployment(&request).await.unwrap();
         let message = ctl
@@ -1712,7 +2192,7 @@ mod tests {
     async fn settled_deployment_with_a_stale_intent_does_not_block_the_running_build_guard() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
         let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
-            source_dir: PathBuf::from("."),
+            work_dir: PathBuf::from("."),
             out_dir: root.join("out"),
             auto_deploy: true,
             ..ServerBuildConfig::default()
@@ -1723,6 +2203,7 @@ mod tests {
             size: 4,
             sha256: "a".repeat(64),
             requested_at: 1,
+            frontends: Vec::new(),
         };
         *ctl.artifact.lock().await = Some(ServerArtifact {
             filename: request.filename.clone(),
@@ -1735,6 +2216,8 @@ mod tests {
             commit: None,
             dirty: None,
             build_duration_secs: None,
+            total_duration_secs: None,
+            frontends: Vec::new(),
             deployment_request_id: Some(request.id.clone()),
         });
         *ctl.deployment.lock().await = Some(DeploymentResult {
@@ -1756,7 +2239,7 @@ mod tests {
             .await
             .err()
             .expect("已终态的部署意图不应阻止运行状态检查");
-        assert!(format!("{:#}", error.error).contains("二进制构建在进行"));
+        assert!(format!("{:#}", error.error).contains("前后端构建在进行"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1776,6 +2259,8 @@ mod tests {
             commit: None,
             dirty: None,
             build_duration_secs: None,
+            total_duration_secs: None,
+            frontends: Vec::new(),
             deployment_request_id: None,
         };
         let request = DeploymentRequest {
@@ -1784,6 +2269,7 @@ mod tests {
             size: artifact.size,
             sha256: artifact.sha256.clone(),
             requested_at: 2,
+            frontends: Vec::new(),
         };
         std::fs::write(
             request_dir.join(request_filename(&request.id)),

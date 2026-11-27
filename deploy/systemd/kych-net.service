@@ -1,7 +1,9 @@
 [Unit]
 Description=KychNet backend
+Documentation=https://github.com/kych-net/KychNet
 After=network-online.target postgresql.service
 Wants=network-online.target
+Requires=postgresql.service
 
 [Service]
 Type=simple
@@ -16,7 +18,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/kych-net/git-objects /opt/kych-net/ssh-host-keys /opt/kych-net/typst-packages /opt/kych-net/workflow-logs /opt/kych-net/workflow-cache /opt/kych-net/content /opt/kych-net/dist /opt/kych-net/lfs /opt/kych-net/server-builds /opt/kych-rust/cargo /opt/kych-rust/target
+ReadWritePaths=/opt/kych-net/git-objects /opt/kych-net/ssh-host-keys /opt/kych-net/typst-packages /opt/kych-net/workflow-logs /opt/kych-net/workflow-cache /opt/kych-net/content /opt/kych-net/dist /opt/kych-net/lfs /opt/kych-net/server-builds /opt/kych-net/server-build-worktrees /opt/kych-net/rust/cargo /opt/kych-net/rust/target /opt/kych-node/pnpm-store
 UMask=0077
 LimitNOFILE=65536
 

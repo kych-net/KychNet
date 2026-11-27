@@ -4,8 +4,8 @@
 
 ```
 https://kych.net/        → /opt/kych-net/dist   内容站（后端 build 产出）
-https://kych.net/管理/   → /opt/kych-admin      管理端 SPA（GitHub Actions 发布）
-https://kych.net/编辑器/ → /opt/kych-editor     独立编辑器 SPA（GitHub Actions 发布）
+https://kych.net/管理/   → /opt/kych-admin      管理端 SPA（全栈构建或 GitHub Actions 发布）
+https://kych.net/编辑器/ → /opt/kych-editor     独立编辑器 SPA（全栈构建或 GitHub Actions 发布）
 https://kych.net/api/…   → 127.0.0.1:8080      后端接口（同源，不再是独立子域）
 ```
 
@@ -129,28 +129,33 @@ Origin 白名单的等值比较基准，写成已停用的域名会让管理端�
 | `ADMIN_URL` | `https://kych.net/管理/`（可省略） | 页面里「管理端」按钮的地址，允许带子路径；缺省由 `ADMIN_ORIGIN` 拼出 `/管理/` |
 | `WEBAUTHN_ORIGIN` | `https://kych.net` | WebAuthn 校验的 origin |
 | `WEBAUTHN_RP_ID` | `kych.net` | 通行密钥的绑定域，不要写成子域 |
-| `SERVER_BUILD_SOURCE_DIR` | `/opt/kych-net-src` | 含 `Cargo.toml` 的可信 Rust 源码目录 |
-| `SERVER_BUILD_OUT_DIR` | `/opt/kych-net/server-builds` | 编译产物、部署请求与部署结果目录 |
-| `SERVER_BUILD_CARGO` | `/opt/kych-rust/cargo/bin/cargo` | 服务账号可访问的 cargo 绝对路径 |
-| `SERVER_BUILD_RUSTC` | `/opt/kych-rust/cargo/bin/rustc` | 服务账号可访问的 rustc 绝对路径 |
-| `CARGO_HOME` | `/opt/kych-rust/cargo` | 共享 Cargo 缓存，必须允许服务账号写入 |
-| `RUSTUP_HOME` | `/opt/kych-rust/rustup` | 共享 Rust 工具链，root 所有、服务账号可读 |
-| `CARGO_TARGET_DIR` | `/opt/kych-rust/target` | 共享构建目录，必须允许服务账号写入 |
-| `SERVER_BUILD_TIMEOUT_SECS` | `1800` | 单次二进制构建超时，允许 60–86400 秒 |
-| `SERVER_BUILD_AUTO_DEPLOY` | `0` | 改为 `1` 后在编译成功后自动安装、重启并健康检查 |
+| `SERVER_BUILD_PROJECT` | `KychNet` | 站内源码仓库 slug；构建入口固定读取其 `refs/heads/main` |
+| `SERVER_BUILD_WORK_DIR` | `/opt/kych-net/server-build-worktrees` | main 提交的私有隔离快照目录，构建结束自动删除 |
+| `SERVER_BUILD_OUT_DIR` | `/opt/kych-net/server-builds` | 前后端产物、部署请求与部署结果目录 |
+| `SERVER_BUILD_CARGO` | `/opt/kych-net/rust/cargo/bin/cargo` | 服务账号可访问的 cargo 绝对路径 |
+| `SERVER_BUILD_RUSTC` | `/opt/kych-net/rust/cargo/bin/rustc` | 服务账号可访问的 rustc 绝对路径 |
+| `SERVER_BUILD_NODE` | `/opt/kych-node/bin/node` | Node 22 绝对路径 |
+| `SERVER_BUILD_PNPM` | `/opt/kych-node/bin/pnpm10` | pnpm 10 绝对路径 |
+| `SERVER_BUILD_PNPM_STORE_DIR` | `/opt/kych-node/pnpm-store` | 服务账号可写的 pnpm 共享缓存 |
+| `CARGO_HOME` | `/opt/kych-net/rust/cargo` | 共享 Cargo 缓存，必须允许服务账号写入 |
+| `RUSTUP_HOME` | `/opt/kych-net/rust/rustup` | 共享 Rust 工具链，root 所有、服务账号可读 |
+| `CARGO_TARGET_DIR` | `/opt/kych-net/rust/target` | 共享构建目录，必须允许服务账号写入 |
+| `SERVER_BUILD_TIMEOUT_SECS` | `3600` | 单次前后端构建超时，允许 60–86400 秒 |
+| `SERVER_BUILD_AUTO_DEPLOY` | `0` | 改为 `1` 后统一安装后端、admin、editor，重启并健康检查 |
 | `SERVER_BUILD_DEPLOY_TIMEOUT_SECS` | `180` | 等待结果的提醒超时；超时后仍保持排队并继续轮询，不中断 root 部署 |
 
 `ADMIN_ORIGIN` 与 `ADMIN_URL` 分开是必要的：前者参与等值比较，一旦带上 `/管理/`
 就再也匹配不上浏览器发来的 `Origin: https://kych.net`，会导致所有写请求被拒。
 
-> `.env.example` 已同步为 `kych.net`，但 `src/config.rs` 中 `SITE_URL` /
-> `ADMIN_ORIGIN` / `WEBAUTHN_ORIGIN` 的内置默认值仍是 `https://eo.kych.net`。
-> 部署时必须在 `.env` 显式覆盖，不要依赖默认值。
+> `.env.example` 与 `src/config.rs` 的 `SITE_URL` / `ADMIN_ORIGIN` /
+> `WEBAUTHN_ORIGIN` 默认值均已同步为 `https://kych.net`；生产环境仍应在 `.env`
+> 中显式配置，避免后续默认值变化影响部署。
 
-## 后端二进制发布
+## GitHub Actions 二进制发布（备用）
 
-前端产物走上面的 workflow，后端 `kych-net` 二进制则由
+GitHub Actions 仍可独立发布 admin/editor；后端 `kych-net` 二进制则由
 [build.yml](../.github/workflows/build.yml) 在 push 到 `main` 时编译并上传 artifact。
+本节保留为手工备用流程，日常前后端发布使用下方的管理端全栈构建。
 
 ```bash
 # 1. 找到 main 上最新一次 build
@@ -177,32 +182,42 @@ ssh root@<源站IP> "sudo -u kych-net bash -c 'cd /opt/kych-net && ./kych-net bu
 
 替换二进制不会动 `.env`；若本次改了配置项，需同步修改 `/opt/kych-net/.env` 并重启。
 
-### 从管理端直接编译与自动部署
+### 从管理端编译前后端并自动部署
 
 共享工具链必须放在 `/home` 之外：当前服务是 `User=kych-net` 且启用了
-`ProtectHome=true`，不能直接使用 `/home/ubuntu/.cargo`。下面以复用服务器已有的
-Ubuntu 工具链为例；只复制工具链和依赖缓存，**不要复制 Cargo 凭据文件**。
+`ProtectHome=true`，不能直接使用 `/home/ubuntu/.cargo`。服务器还需安装 Node 22
+与 pnpm 10；下面复用已有 Ubuntu Rust 工具链，只复制工具链和依赖缓存，
+**不要复制 Cargo 凭据文件**。
 
 ```bash
-# 1. 准备共享工具链与缓存（root 执行）
-install -d -m 755 -o root -g root /opt/kych-rust
-cp -a /home/ubuntu/.rustup /opt/kych-rust/rustup
-install -d -m 755 -o root -g root /opt/kych-rust/cargo
-cp -a /home/ubuntu/.cargo/bin /opt/kych-rust/cargo/bin
+# 1. 准备共享 Rust 工具链与缓存（root 执行）
+install -d -m 755 -o root -g root /opt/kych-net/rust
+cp -a /home/ubuntu/.rustup /opt/kych-net/rust/rustup
+install -d -m 755 -o root -g root /opt/kych-net/rust/cargo
+cp -a /home/ubuntu/.cargo/bin /opt/kych-net/rust/cargo/bin
 for dir in registry git; do
   if [ -d "/home/ubuntu/.cargo/$dir" ]; then
-    cp -a "/home/ubuntu/.cargo/$dir" "/opt/kych-rust/cargo/$dir"
+    cp -a "/home/ubuntu/.cargo/$dir" "/opt/kych-net/rust/cargo/$dir"
   fi
 done
-chmod -R a+rX /opt/kych-rust/rustup
-chown -R root:root /opt/kych-rust/rustup
-install -d -m 750 -o kych-net -g kych-net /opt/kych-rust/target
-chown -R kych-net:kych-net /opt/kych-rust/cargo /opt/kych-rust/target
+chmod -R a+rX /opt/kych-net/rust/rustup
+chown -R root:root /opt/kych-net/rust/rustup
+install -d -m 750 -o kych-net -g kych-net /opt/kych-net/rust/target
+chown -R kych-net:kych-net /opt/kych-net/rust/cargo /opt/kych-net/rust/target
 
-# 2. 放置受信任源码与产物目录
-install -d -m 750 -o root -g kych-net /opt/kych-net-src
-# 将仓库克隆到 /opt/kych-net-src；不要放 .env、云凭据或不受信任的构建脚本
+# 2. 安装 Node 22 与固定版本 pnpm 10 到 /opt/kych-node，并准备服务账号可写目录
+# 先把经过校验的 Node 22 Linux x64 官方压缩包放到 /tmp，再解压；不要执行未审计的远程安装脚本。
+install -d -m 755 -o root -g root /opt/kych-node
+tar -xJf /tmp/node-v22-linux-x64.tar.xz -C /opt/kych-node --strip-components=1
+export PATH=/opt/kych-node/bin:$PATH
+corepack enable --install-directory /opt/kych-node/bin
+COREPACK_HOME=/opt/kych-node/corepack corepack install --global pnpm@10.34.9
+ln -s /opt/kych-node/corepack/v1/pnpm/10.34.9/bin/pnpm.cjs /opt/kych-node/bin/pnpm10
+sudo -u kych-net sh -c 'cd /opt/kych-net && PATH=/opt/kych-node/bin:/usr/bin:/bin /opt/kych-node/bin/pnpm10 --version'
 install -d -m 750 -o kych-net -g kych-net /opt/kych-net/server-builds
+install -d -m 750 -o kych-net -g kych-net /opt/kych-net/server-build-worktrees
+install -d -m 750 -o kych-net -g kych-net /opt/kych-node/pnpm-store
+install -d -m 755 -o root -g root /opt/kych-admin /opt/kych-editor
 
 # 3. 安装本仓库的 systemd 示例；先保持 SERVER_BUILD_AUTO_DEPLOY=0
 install -m 644 deploy/systemd/kych-net.service /etc/systemd/system/kych-net.service
@@ -211,15 +226,24 @@ install -m 644 deploy/systemd/kych-net-deploy.service /etc/systemd/system/kych-n
 systemctl daemon-reload
 ```
 
+构建不再读取 `/opt/kych-net-src` 或其他手工源码目录。`SERVER_BUILD_PROJECT`
+必须与站内仓库 slug 完全一致；每次触发时解析该仓库当前 `refs/heads/main`，
+钉住完整 commit OID，再导出私有工作树快照。Rust 后端、`admin`、`editor` 都从
+这一份快照构建，前端依次执行 `pnpm install --frozen-lockfile` 与 `pnpm build`，
+并注入 `VITE_API_BASE_URL=https://kych.net`。快照在构建结束后删除，Cargo target
+与 pnpm store 仍作为共享缓存复用。
+
 `.env` 使用本节前面的共享路径配置。`kych-net.service` 的 `ReadWritePaths` 必须包含
-`SERVER_BUILD_OUT_DIR`、`CARGO_HOME` 和 `CARGO_TARGET_DIR`；`RUSTUP_HOME` 只需可读。
-源码目标目录、Cargo 缓存、产物目录和临时目录所在文件系统均需至少剩余 2 GiB。
+`SERVER_BUILD_OUT_DIR`、`SERVER_BUILD_WORK_DIR`、`SERVER_BUILD_PNPM_STORE_DIR`、
+`CARGO_HOME` 和 `CARGO_TARGET_DIR`；Node、pnpm 与 `RUSTUP_HOME` 只需可读。
+快照、Cargo 缓存、pnpm store、产物目录和临时目录所在文件系统均需至少剩余 2 GiB。
 编译固定使用单任务以降低内存峰值，生产环境仍建议配置 cgroup 内存限额。
 
-> **信任边界**：开启自动部署后，`kych-net` 服务账号和它读取的源码会被 root 部署器
-> 信任为“可以替换线上二进制”。虽然部署器会拒绝符号链接、路径穿越、非 ELF 文件以及
-> 大小/摘要不匹配的产物，服务账号被攻破仍可提交任意 ELF。只应启用本功能于受信任源码
-> 和已加固的服务账号；不要把它当作对服务账号的权限隔离。
+> **信任边界**：开启自动部署后，`kych-net` 服务账号和它读取的站内 main 提交会被
+> root 部署器信任为“可以替换线上后端与前端”。部署器会拒绝符号链接、路径穿越、
+> 特殊归档条目、非 ELF 文件以及大小/摘要不匹配的产物，且不执行归档中的脚本；但服务
+> 账号被攻破仍可提交任意 ELF 与静态页面。只应启用本功能于受信任源码和已加固的服务
+> 账号，不要把它当作对服务账号的权限隔离。
 
 首次启用前，先按上一节用 root 手工安装包含 `deploy` 子命令的新二进制并重启，确认
 `/api/health` 正常。随后把 `.env` 中的 `SERVER_BUILD_AUTO_DEPLOY` 改为 `1`，重启后端并启用
@@ -232,26 +256,34 @@ systemctl start kych-net-deploy.service
 journalctl -u kych-net-deploy.service -n 50 --no-pager
 ```
 
-之后在「站点设置 → 服务端二进制」重新验证管理员身份并点击“编译并自动部署”：
+之后在「站点设置 → 前后端构建与部署」重新验证管理员身份并点击“编译前后端并自动部署”：
 
-1. `kych-net` 使用共享工具链编译，校验大小与 SHA-256 后发布不可变产物，并把本次部署
-   请求 ID 写入产物元数据，再向 `deploy-requests/` 提交请求。
-2. 服务账号只在 `deploy-requests/` 写入请求；root oneshot 通过 `kych-net-deploy.path` 触发。
-   每次 oneshot 只处理一个请求，处理完并由 path 单元触发下一次。
-3. 部署器重新打开并校验同一个产物，复制到 root 私有暂存目录，备份旧二进制后原子替换。
-4. 部署器执行 `systemctl restart kych-net`，轮询 `http://127.0.0.1:8080/api/health`。
-5. 失败时恢复备份并再次重启、健康检查；最终状态写入 `deploy-results/`，管理端展示
-   “成功 / 失败 / 失败并已回滚”。回滚也失败时，备份保留在 `/opt/kych-net/deploy-backups/`。
-6. 服务重启后会从产物元数据恢复部署意图，请求文件缺失时重新提交；部署器中断后按当前
-   二进制摘要和 root 私有的 `installing` / `rolling_back` / `verified` 阶段标记续做、重试或
-   恢复备份。只有健康检查成功后才会写入 `verified`，未确认成功的中断一律保守回滚。
+1. `kych-net` 记录 main 的完整 OID，导出同一快照，编译 Rust 后端、管理端和编辑器；
+   实时日志覆盖快照、Rust、pnpm 安装、两端构建、打包与部署阶段。
+2. 后端二进制与两个前端 `tar.gz` 分别校验大小和 SHA-256；前端归档和解压均限制
+   100 MiB、20,000 个条目，只接受普通文件与目录，必须包含 `index.html` 与
+   `assets/` 下的文件。
+3. 产物元数据记录分支、完整提交、干净工作区、后端/前端/总耗时；部署请求绑定同一批
+   前后端摘要，服务重启后会恢复未完成意图。
+4. 服务账号只在 `deploy-requests/` 写请求；root oneshot 通过 `kych-net-deploy.path`
+   触发，每次处理一个请求。部署器重新校验产物，备份旧后端和两个前端目录，原子替换
+   `/opt/kych-net/kych-net`、`/opt/kych-admin`、`/opt/kych-editor`，避免新旧 chunk 混杂。
+   `kych-net-deploy.service` 的 `ReadWritePaths=/opt` 让这三个目录及部署暂存/备份处于
+   同一 mount namespace；若分别声明目录，systemd 会创建独立 bind mount，使同盘原子
+   `rename` 也返回 `EXDEV`。其余系统仍由 `ProtectSystem=strict` 保护。
+5. 部署器执行 `systemctl restart kych-net`，轮询 `http://127.0.0.1:8080/api/health`。
+   失败时统一恢复后端与前端并再次重启、健康检查；最终状态写入 `deploy-results/`。
+6. 中断恢复优先使用已有备份，不依赖新产物仍然存在。回滚失败时把请求移入
+   `deploy-requests/failed/`，保留备份与 `rolling_back` 标记供人工恢复，避免阻塞后续部署；
+   人工处理后可将请求移回 `deploy-requests/` 重试。只有健康检查成功才写入 `verified`，
+   确认恢复标记清除后才删除备份。
 
 多次编译只保留最近一份成功产物，元数据和最近部署结果会在服务重启后恢复；构建失败时
-可继续下载上一份。部署请求提交成功后才删除旧产物，最终结果落盘并清除元数据中的部署
-意图。自动部署期间关闭页面不会中断操作，排队期间也会阻止新构建删除仍被部署器使用的
-产物。等待结果超过 `SERVER_BUILD_DEPLOY_TIMEOUT_SECS` 只显示检查提示，状态仍为“已排队”
-并继续轮询。健康检查地址不是 127.0.0.1:8080 时，必须同步修改 `kych-net-deploy.service`
-的 `--health-url`；`TimeoutStartSec` 还须大于部署超时加回滚预算（默认 180 + 160 秒，因此
+可继续下载上一份后端产物。部署请求提交成功后才删除旧产物；自动部署期间关闭页面不会
+中断操作，排队期间也会阻止新构建删除仍被部署器使用的产物。等待结果超过
+`SERVER_BUILD_DEPLOY_TIMEOUT_SECS` 只显示检查提示，状态仍为“已排队”并继续轮询。
+健康检查地址不是 127.0.0.1:8080 时，必须同步修改 `kych-net-deploy.service` 的
+`--health-url`；`TimeoutStartSec` 还须大于部署超时加回滚预算（默认 180 + 160 秒，因此
 示例为 400 秒）。
 
 ## GitHub Secrets

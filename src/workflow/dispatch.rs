@@ -18,7 +18,10 @@ use crate::git::tree;
 use crate::workflow::queue::BuildQueue;
 
 /// 事件提交后由后台轮询处理，push 响应不等待任何构建或执行器。
-pub fn spawn_dispatcher(state: WorkflowState, build_queue: BuildQueue) -> tokio::task::JoinHandle<()> {
+pub fn spawn_dispatcher(
+    state: WorkflowState,
+    build_queue: BuildQueue,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match tick(&state, &build_queue).await {

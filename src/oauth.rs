@@ -3,6 +3,7 @@
 //! MCP 客户端先访问 `/mcp` 得到 401 和资源元数据，再通过动态注册拿 client_id，
 //! 走授权码 + PKCE，最后用 access token 调 `/mcp`。不再接受任何静态 token。
 
+use askama::Template;
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -14,10 +15,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::net::SocketAddr;
 use tower_sessions::Session;
 use url::Url;
-use askama::Template;
-use std::net::SocketAddr;
 use uuid::Uuid;
 
 use crate::api::AppState;
@@ -293,12 +293,18 @@ pub async fn authorize(
     }
     let fields = query.fields();
     if let Err(error) = validate_authorize(&state, &fields).await {
-        return (StatusCode::BAD_REQUEST, Html(
-            MessageView { title: "请求无法处理", message: &error }
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(
+                MessageView {
+                    title: "请求无法处理",
+                    message: &error,
+                }
                 .render()
                 .unwrap_or_else(|_| "请求无法处理".to_string()),
-        ))
-        .into_response();
+            ),
+        )
+            .into_response();
     }
     match session_user(&state, &session).await {
         None => login_page(&fields, None, &state.admin_url).into_response(),
@@ -320,10 +326,11 @@ pub async fn login(
     Form(form): Form<LoginForm>,
 ) -> Response {
     let ip = oauth_ip(&state, &headers, peer);
-    if let Some(retry_after) = state
-        .limits
-        .check(&format!("oauth:login:ip:{ip}"), OAUTH_LOGIN_PER_IP.0, std::time::Duration::from_secs(OAUTH_LOGIN_PER_IP.1))
-    {
+    if let Some(retry_after) = state.limits.check(
+        &format!("oauth:login:ip:{ip}"),
+        OAUTH_LOGIN_PER_IP.0,
+        std::time::Duration::from_secs(OAUTH_LOGIN_PER_IP.1),
+    ) {
         return too_many(retry_after);
     }
     let user_key = form.username.trim().to_lowercase();
@@ -336,12 +343,18 @@ pub async fn login(
     }
     let fields = form.fields();
     if let Err(error) = validate_authorize(&state, &fields).await {
-        return (StatusCode::BAD_REQUEST, Html(
-            MessageView { title: "请求无法处理", message: &error }
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(
+                MessageView {
+                    title: "请求无法处理",
+                    message: &error,
+                }
                 .render()
                 .unwrap_or_else(|_| "请求无法处理".to_string()),
-        ))
-        .into_response();
+            ),
+        )
+            .into_response();
     }
     let Some(user) = service::find_user_by_username(&state.pool, form.username.trim())
         .await
@@ -355,10 +368,17 @@ pub async fn login(
     }
     match auth::totp_verify(&state.pool, &user, form.code.trim()).await {
         Ok(true) => {}
-        _ => return login_error_page(&fields, "用户名或验证码错误", &state.admin_url).into_response(),
+        _ => {
+            return login_error_page(&fields, "用户名或验证码错误", &state.admin_url)
+                .into_response()
+        }
     }
     if let Err(error) = establish_session(&session, user.id).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("建立会话失败: {error}")).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("建立会话失败: {error}"),
+        )
+            .into_response();
     }
     Redirect::to(&authorize_query(&fields)).into_response()
 }
@@ -377,12 +397,18 @@ pub async fn approve(
 ) -> Response {
     let fields = form.fields();
     if let Err(error) = validate_authorize(&state, &fields).await {
-        return (StatusCode::BAD_REQUEST, Html(
-            MessageView { title: "请求无法处理", message: &error }
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(
+                MessageView {
+                    title: "请求无法处理",
+                    message: &error,
+                }
                 .render()
                 .unwrap_or_else(|_| "请求无法处理".to_string()),
-        ))
-        .into_response();
+            ),
+        )
+            .into_response();
     }
     let Some(user) = session_user(&state, &session).await else {
         return Redirect::to(&authorize_query(&fields)).into_response();
@@ -413,7 +439,11 @@ pub async fn approve(
     .execute(&state.pool)
     .await;
     if let Err(error) = result {
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("创建授权码失败: {error}")).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("创建授权码失败: {error}"),
+        )
+            .into_response();
     }
     let _ = session.remove::<String>("oauth_csrf").await;
     let mut target = Url::parse(&fields.redirect_uri).expect("已校验的 redirect_uri");
@@ -458,17 +488,26 @@ pub async fn register(
     Json(req): Json<RegisterRequest>,
 ) -> Response {
     let ip = oauth_ip(&state, &headers, peer);
-    if let Some(retry_after) = state
-        .limits
-        .check(&format!("oauth:register:ip:{ip}"), OAUTH_REGISTER_PER_IP.0, std::time::Duration::from_secs(OAUTH_REGISTER_PER_IP.1))
-    {
+    if let Some(retry_after) = state.limits.check(
+        &format!("oauth:register:ip:{ip}"),
+        OAUTH_REGISTER_PER_IP.0,
+        std::time::Duration::from_secs(OAUTH_REGISTER_PER_IP.1),
+    ) {
         return too_many(retry_after);
     }
     if req.redirect_uris.is_empty() || req.redirect_uris.len() > 5 {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_redirect_uri"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid_redirect_uri"})),
+        )
+            .into_response();
     }
     if !req.redirect_uris.iter().all(|uri| valid_redirect_uri(uri)) {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_redirect_uri"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"invalid_redirect_uri"})),
+        )
+            .into_response();
     }
     let client_id = format!("mcp_{}", random_token(24));
     let name = if req.client_name.trim().is_empty() {
@@ -567,7 +606,11 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
     match form.grant_type.as_str() {
         "authorization_code" => {
             if form.code.is_empty() || form.code_verifier.is_empty() {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_request"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_request"})),
+                )
+                    .into_response();
             }
             let row: Option<CodeRow> = sqlx::query_as(
                 "SELECT client_id, user_id, redirect_uri, scope, resource, code_challenge, expires_at, used_at
@@ -579,7 +622,11 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
             .ok()
             .flatten();
             let Some(row) = row else {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             };
             if row.client_id != form.client_id
                 || row.redirect_uri != form.redirect_uri
@@ -587,10 +634,18 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
                 || row.expires_at < Utc::now()
                 || row.resource != MCP_RESOURCE
             {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             }
             if pkce_challenge(&form.code_verifier) != row.code_challenge {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             }
             let updated = sqlx::query(
                 "UPDATE oauth_codes SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL",
@@ -599,19 +654,43 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
             .execute(&state.pool)
             .await;
             let Ok(updated) = updated else {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"server_error"}))).into_response();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"server_error"})),
+                )
+                    .into_response();
             };
             if updated.rows_affected() != 1 {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             }
-            match issue_tokens(&state.pool, row.user_id, &row.client_id, &row.scope, &row.resource).await {
+            match issue_tokens(
+                &state.pool,
+                row.user_id,
+                &row.client_id,
+                &row.scope,
+                &row.resource,
+            )
+            .await
+            {
                 Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-                Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"server_error","detail":error.to_string()}))).into_response(),
+                Err(error) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"server_error","detail":error.to_string()})),
+                )
+                    .into_response(),
             }
         }
         "refresh_token" => {
             if form.refresh_token.is_empty() {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_request"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_request"})),
+                )
+                    .into_response();
             }
             let row: Option<(Uuid, String, String, String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
                 "SELECT user_id, client_id, scope, resource, refresh_expires_at
@@ -623,13 +702,21 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
             .ok()
             .flatten();
             let Some((user_id, client_id, scope, resource, expires)) = row else {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             };
             if client_id != form.client_id
                 || expires.is_none_or(|expiry| expiry < Utc::now())
                 || resource != MCP_RESOURCE
             {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             }
             // WHY: 禁用账号不应还能靠 refresh 持续换新 token（与 /mcp 鉴权层的检查一致）。
             let active: Option<(Uuid,)> =
@@ -640,7 +727,11 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
                     .ok()
                     .flatten();
             if active.is_none() {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             }
             // WHY: 旧实现吞错且无条件 UPDATE，并发刷新可重复换取多套 token；
             // 条件 UPDATE + rows_affected 检查与授权码分支的防重放写法一致。
@@ -651,17 +742,33 @@ pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -
             .execute(&state.pool)
             .await;
             let Ok(revoked) = revoked else {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"server_error"}))).into_response();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"server_error"})),
+                )
+                    .into_response();
             };
             if revoked.rows_affected() != 1 {
-                return (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_grant"}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"invalid_grant"})),
+                )
+                    .into_response();
             }
             match issue_tokens(&state.pool, user_id, &client_id, &scope, &resource).await {
                 Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-                Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"server_error","detail":error.to_string()}))).into_response(),
+                Err(error) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"server_error","detail":error.to_string()})),
+                )
+                    .into_response(),
             }
         }
-        _ => (StatusCode::BAD_REQUEST, Json(json!({"error":"unsupported_grant_type"}))).into_response(),
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"unsupported_grant_type"})),
+        )
+            .into_response(),
     }
 }
 

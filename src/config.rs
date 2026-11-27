@@ -3,11 +3,15 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct ServerBuildConfig {
-    pub source_dir: PathBuf,
+    pub project_slug: String,
+    pub work_dir: PathBuf,
     pub out_dir: PathBuf,
     pub timeout_secs: u64,
     pub cargo: Option<PathBuf>,
     pub rustc: Option<PathBuf>,
+    pub node: Option<PathBuf>,
+    pub pnpm: Option<PathBuf>,
+    pub pnpm_store_dir: PathBuf,
     pub auto_deploy: bool,
     pub deploy_timeout_secs: u64,
 }
@@ -15,11 +19,15 @@ pub struct ServerBuildConfig {
 impl Default for ServerBuildConfig {
     fn default() -> Self {
         Self {
-            source_dir: PathBuf::from("."),
+            project_slug: "KychNet".to_string(),
+            work_dir: PathBuf::from("server-build-worktrees"),
             out_dir: PathBuf::from("server-builds"),
-            timeout_secs: 1800,
+            timeout_secs: 3600,
             cargo: None,
             rustc: None,
+            node: None,
+            pnpm: None,
+            pnpm_store_dir: PathBuf::from("server-build-pnpm-store"),
             auto_deploy: false,
             deploy_timeout_secs: 180,
         }
@@ -44,7 +52,7 @@ pub struct Config {
     /// 站点产物输出目录，`build` 子命令与管理端触发的重建共用这个路径。
     /// serve 进程需要知道它，才能把重建请求落在对的地方。
     pub build_out_dir: PathBuf,
-    /// 管理端触发的服务端二进制构建与自动部署配置。
+    /// 管理端触发的前后端构建与自动部署配置。
     pub server_build: ServerBuildConfig,
     /// 是否信任 `X-Forwarded-For`。只有当服务确实只经由可信 CDN/反代进来时才开。
     pub trust_proxy_headers: bool,
@@ -125,11 +133,18 @@ impl Config {
             content_root: PathBuf::from(env_or("CONTENT_ROOT", "content")),
             build_out_dir: PathBuf::from(env_or("BUILD_OUT_DIR", "dist")),
             server_build: ServerBuildConfig {
-                source_dir: PathBuf::from(env_or("SERVER_BUILD_SOURCE_DIR", ".")),
+                project_slug: env_or("SERVER_BUILD_PROJECT", "KychNet"),
+                work_dir: PathBuf::from(env_or("SERVER_BUILD_WORK_DIR", "server-build-worktrees")),
                 out_dir: PathBuf::from(env_or("SERVER_BUILD_OUT_DIR", "server-builds")),
-                timeout_secs: env_num("SERVER_BUILD_TIMEOUT_SECS", 1800).clamp(60, 86_400),
+                timeout_secs: env_num("SERVER_BUILD_TIMEOUT_SECS", 3600).clamp(60, 86_400),
                 cargo: env_path("SERVER_BUILD_CARGO"),
                 rustc: env_path("SERVER_BUILD_RUSTC"),
+                node: env_path("SERVER_BUILD_NODE"),
+                pnpm: env_path("SERVER_BUILD_PNPM"),
+                pnpm_store_dir: PathBuf::from(env_or(
+                    "SERVER_BUILD_PNPM_STORE_DIR",
+                    "server-build-pnpm-store",
+                )),
                 auto_deploy: env_flag("SERVER_BUILD_AUTO_DEPLOY"),
                 deploy_timeout_secs: env_num("SERVER_BUILD_DEPLOY_TIMEOUT_SECS", 180)
                     .clamp(60, 900),

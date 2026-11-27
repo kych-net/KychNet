@@ -371,7 +371,10 @@ pub(crate) async fn require_step_up(session: &Session) -> ApiResult<()> {
 }
 
 /// 协作接口都只对管理端登录用户开放，先确认项目存在再进入具体逻辑。
-pub(crate) async fn require_project(state: &AppState, id: Uuid) -> ApiResult<crate::project::Project> {
+pub(crate) async fn require_project(
+    state: &AppState,
+    id: Uuid,
+) -> ApiResult<crate::project::Project> {
     match crate::project::get_project(&state.pool, id).await? {
         Some(project) => Ok(project),
         None => Err(ApiError::with_status(StatusCode::NOT_FOUND, "项目不存在")),
@@ -396,9 +399,9 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 cfg.git_offload_min_objects,
                 cfg.git_offload_interval_secs,
             ),
-            None => tracing::warn!(
-                "GIT_OBJECT_BACKEND=disk 但磁盘存储未初始化，自动 offload 不生效"
-            ),
+            None => {
+                tracing::warn!("GIT_OBJECT_BACKEND=disk 但磁盘存储未初始化，自动 offload 不生效")
+            }
         }
     }
 
@@ -420,9 +423,17 @@ pub async fn serve(cfg: Config) -> Result<()> {
         });
     }
 
-    let auth = Arc::new(Auth::new(&cfg.rp_id, &cfg.rp_origin, &cfg.webauthn_rp_name)?);
+    let auth = Arc::new(Auth::new(
+        &cfg.rp_id,
+        &cfg.rp_origin,
+        &cfg.webauthn_rp_name,
+    )?);
     let build_ctl = Arc::new(BuildCtl::new(cfg.build_out_dir.clone()));
-    let server_build_ctl = Arc::new(server_build::ServerBuildCtl::new(cfg.server_build.clone()));
+    let server_build_ctl = Arc::new(server_build::ServerBuildCtl::with_repository(
+        cfg.server_build.clone(),
+        pool.clone(),
+        cfg.lfs_root.clone(),
+    ));
     server_build_ctl.clone().spawn_recovery();
     let build_queue = crate::workflow::queue::BuildQueue::start(build_ctl.clone());
 
@@ -532,9 +543,18 @@ pub async fn serve(cfg: Config) -> Result<()> {
 
     let app = Router::new()
         .route("/api/health", get(|| async { Json(json!({"ok": true})) }))
-        .route("/.well-known/oauth-protected-resource", get(oauth::protected_resource))
-        .route("/.well-known/oauth-protected-resource/mcp", get(oauth::protected_resource))
-        .route("/.well-known/oauth-authorization-server", get(oauth::authorization_server))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::authorization_server),
+        )
         .route("/oauth/register", post(oauth::register))
         .route("/oauth/authorize", get(oauth::authorize))
         .route("/oauth/login", post(oauth::login))
@@ -546,8 +566,14 @@ pub async fn serve(cfg: Config) -> Result<()> {
         .route("/api/auth/login/finish", post(login_finish))
         .route("/api/auth/totp/login", post(totp_login))
         .route("/api/auth/step-up/totp", post(step_up_totp))
-        .route("/api/auth/step-up/passkey/start", post(step_up_passkey_start))
-        .route("/api/auth/step-up/passkey/finish", post(step_up_passkey_finish))
+        .route(
+            "/api/auth/step-up/passkey/start",
+            post(step_up_passkey_start),
+        )
+        .route(
+            "/api/auth/step-up/passkey/finish",
+            post(step_up_passkey_finish),
+        )
         .route("/api/auth/logout", post(logout))
         .route("/api/me", get(me))
         .route("/api/me/avatar-url", put(set_avatar_url))
@@ -563,7 +589,10 @@ pub async fn serve(cfg: Config) -> Result<()> {
             get(content_one).delete(delete_content),
         )
         .route("/api/contents/{id}/revisions", get(content_revisions))
-        .route("/api/contents/{id}/revisions/{seq}", get(content_revision_body))
+        .route(
+            "/api/contents/{id}/revisions/{seq}",
+            get(content_revision_body),
+        )
         .route(
             "/api/contents/{id}/revisions/{seq}/diff",
             get(content_revision_diff),
@@ -597,7 +626,10 @@ pub async fn serve(cfg: Config) -> Result<()> {
             "/api/system/server-build",
             get(server_build_status).post(start_server_build),
         )
-        .route("/api/system/server-build/download", get(download_server_build))
+        .route(
+            "/api/system/server-build/download",
+            get(download_server_build),
+        )
         .route("/api/projects/{id}/compare", get(project_compare))
         .route(
             "/api/projects/{id}/workflows",
@@ -613,10 +645,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
             get(project_commit_detail),
         )
         .route("/api/projects/{id}/revert", post(project_revert))
-        .route(
-            "/api/projects/{id}/branches",
-            post(project_branch_create),
-        )
+        .route("/api/projects/{id}/branches", post(project_branch_create))
         .route(
             "/api/projects/{id}/branches/{*name}",
             delete(project_branch_delete),
@@ -633,10 +662,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
         )
         .route("/api/projects/{id}/merge", post(project_merge))
         .route("/api/projects/{id}/reset", post(project_reset))
-        .route(
-            "/api/projects/{id}/file-history",
-            get(project_file_history),
-        )
+        .route("/api/projects/{id}/file-history", get(project_file_history))
         .route("/api/projects/{id}/blame", get(project_blame))
         .route("/api/projects/{id}/prs", get(pr_list).post(pr_create))
         .route("/api/projects/{id}/prs/{number}", get(pr_detail))
@@ -667,10 +693,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
             get(git_token_list).post(git_token_create),
         )
         .route("/api/git-tokens/{id}", delete(git_token_revoke))
-        .route(
-            "/api/ssh-keys",
-            get(ssh_key_list).post(ssh_key_create),
-        )
+        .route("/api/ssh-keys", get(ssh_key_list).post(ssh_key_create))
         .route("/api/ssh-keys/{id}", delete(ssh_key_revoke))
         .route("/api/runners", get(runner_list).post(runner_create))
         .route("/api/runners/{id}", patch(runner_update))
@@ -699,10 +722,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(session_layer)
         .layer(cors)
-        .layer(middleware::from_fn_with_state(
-            origin_policy,
-            guard_origin,
-        ))
+        .layer(middleware::from_fn_with_state(origin_policy, guard_origin))
         .layer(TraceLayer::new_for_http());
 
     // 工作流 runner API 与管理端中间件分开挂：runner 用 token 认证、不带浏览器
@@ -729,8 +749,11 @@ pub async fn serve(cfg: Config) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("API 监听 {}", cfg.bind);
     // 限流要按客户端 IP 计数，所以要把对端地址注入请求扩展。
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -792,6 +815,7 @@ mod tests {
         assert!(validate_username("あい_う").is_ok());
     }
 
+
     #[test]
     fn username_rejects_special_and_whitespace() {
         assert!(validate_username("ab").is_err());
@@ -815,5 +839,4 @@ mod tests {
         assert!(step_up_fresh(Some(now + 60), now));
         assert!(!step_up_fresh(Some(now + 3600), now));
     }
-
 }

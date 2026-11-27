@@ -172,9 +172,19 @@ pub async fn runs(pool: &PgPool, project_id: Uuid) -> Result<Vec<RunItem>> {
             .fetch_one(pool)
             .await?;
     let workflow_dir = resolve_workflow_dir(pool, &workflow_dir).await?;
-    let rows: Vec<(Uuid, String, String, String, String, Option<String>, Option<String>, i32, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as(
-            "SELECT id, workflow_path, event_kind, ref_name, status, conclusion,
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i32,
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, workflow_path, event_kind, ref_name, status, conclusion,
                     skipped_reason, attempt, created_at, finished_at
                FROM workflow_runs WHERE project_id = $1
               ORDER BY created_at DESC LIMIT 50",

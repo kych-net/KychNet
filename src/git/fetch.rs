@@ -430,11 +430,11 @@ mod tests {
         let mut data = pkt(b"# service=git-upload-pack\n");
         data.extend(proto::flush());
         let oid = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-        data.extend(pkt(
-            format!("{oid} HEAD\\0multi_ack symref=HEAD:refs/heads/main\n")
-                .replace("\\0", "\u{0}")
-                .as_bytes(),
-        ));
+        data.extend(pkt(format!(
+            "{oid} HEAD\\0multi_ack symref=HEAD:refs/heads/main\n"
+        )
+        .replace("\\0", "\u{0}")
+        .as_bytes()));
         data.extend(pkt(format!("{oid} refs/heads/main\n").as_bytes()));
         data.extend(pkt(format!("{oid} refs/heads/dev\n").as_bytes()));
         data.extend(pkt(format!("{oid} refs/tags/v1\n").as_bytes()));

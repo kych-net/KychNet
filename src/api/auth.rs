@@ -202,7 +202,10 @@ pub(crate) async fn totp_login(
     Ok(Json(user))
 }
 
-pub(crate) async fn me(State(state): State<AppState>, session: Session) -> ApiResult<Json<Option<User>>> {
+pub(crate) async fn me(
+    State(state): State<AppState>,
+    session: Session,
+) -> ApiResult<Json<Option<User>>> {
     let id: Option<Uuid> = session
         .get("user_id")
         .await

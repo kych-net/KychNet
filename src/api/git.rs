@@ -251,7 +251,9 @@ pub(crate) async fn worktree_write_auth(
 
 /// 文件树写要更新分支 ref，所以只接受分支名，不接受 commit OID。
 #[allow(clippy::result_large_err)]
-pub(crate) fn worktree_write_ref(params: &HashMap<String, String>) -> std::result::Result<&str, Response> {
+pub(crate) fn worktree_write_ref(
+    params: &HashMap<String, String>,
+) -> std::result::Result<&str, Response> {
     let value = params
         .get("ref")
         .map(String::as_str)
@@ -264,7 +266,9 @@ pub(crate) fn worktree_write_ref(params: &HashMap<String, String>) -> std::resul
 }
 
 #[allow(clippy::result_large_err)]
-pub(crate) fn worktree_write_path(params: &HashMap<String, String>) -> std::result::Result<&str, Response> {
+pub(crate) fn worktree_write_path(
+    params: &HashMap<String, String>,
+) -> std::result::Result<&str, Response> {
     let value = params
         .get("path")
         .map(String::as_str)
@@ -398,14 +402,8 @@ pub(crate) async fn project_icon_response(
         _ => return generated(),
     };
     for name in crate::project::PROJECT_ICON_FILES {
-        if let Ok(Some((_, data, _))) = crate::git::worktree::read(
-            &state.pool,
-            project.id,
-            commit,
-            name,
-            &state.lfs_root,
-        )
-        .await
+        if let Ok(Some((_, data, _))) =
+            crate::git::worktree::read(&state.pool, project.id, commit, name, &state.lfs_root).await
         {
             return git_binary("image/svg+xml", data);
         }
@@ -456,14 +454,8 @@ pub(crate) async fn worktree_get(
             if path.is_empty() {
                 return git_plain(StatusCode::BAD_REQUEST, "缺少 path 参数");
             }
-            match crate::git::worktree::read(
-                &state.pool,
-                project.id,
-                commit,
-                path,
-                &state.lfs_root,
-            )
-            .await
+            match crate::git::worktree::read(&state.pool, project.id, commit, path, &state.lfs_root)
+                .await
             {
                 Ok(Some((oid, data, from_lfs))) => {
                     let mut resp = git_binary("application/octet-stream", data);
@@ -485,9 +477,7 @@ pub(crate) async fn worktree_get(
             // 占用 PG 连接和阻塞线程池，其余请求在信号量为零时排队。
             let _permit = match state.archive_slots.clone().acquire_owned().await {
                 Ok(permit) => permit,
-                Err(_) => {
-                    return git_plain(StatusCode::SERVICE_UNAVAILABLE, "归档服务不可用")
-                }
+                Err(_) => return git_plain(StatusCode::SERVICE_UNAVAILABLE, "归档服务不可用"),
             };
             if let Err(error) = crate::git::worktree::ensure_within_limit(
                 &state.pool,
@@ -499,13 +489,8 @@ pub(crate) async fn worktree_get(
             {
                 return git_plain(StatusCode::PAYLOAD_TOO_LARGE, &error.to_string());
             }
-            match crate::git::worktree::collect(
-                &state.pool,
-                project.id,
-                commit,
-                &state.lfs_root,
-            )
-            .await
+            match crate::git::worktree::collect(&state.pool, project.id, commit, &state.lfs_root)
+                .await
             {
                 Ok(files) => {
                     let bytes = crate::git::worktree::total_bytes(&files);
@@ -525,16 +510,10 @@ pub(crate) async fn worktree_get(
                     {
                         Ok(Ok(value)) => value,
                         Ok(Err(error)) => {
-                            return git_plain(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                &error.to_string(),
-                            )
+                            return git_plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
                         }
                         Err(error) => {
-                            return git_plain(
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                &error.to_string(),
-                            )
+                            return git_plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
                         }
                     };
                     let mut resp = git_binary("application/gzip", gz);
@@ -561,16 +540,16 @@ pub(crate) fn wants_v2(headers: &HeaderMap) -> bool {
     headers
         .get("git-protocol")
         .and_then(|value| value.to_str().ok())
-        .map(|value| {
-            value
-                .split(':')
-                .any(|part| part.trim() == "version=2")
-        })
+        .map(|value| value.split(':').any(|part| part.trim() == "version=2"))
         .unwrap_or(false)
 }
 
 /// 生成 LFS 批量接口里可访问的绝对地址。
-pub(crate) fn lfs_base_url(state: &AppState, project: &crate::project::Project, headers: &HeaderMap) -> String {
+pub(crate) fn lfs_base_url(
+    state: &AppState,
+    project: &crate::project::Project,
+    headers: &HeaderMap,
+) -> String {
     let scheme = if state.trust_proxy_headers {
         headers
             .get("x-forwarded-proto")
@@ -661,9 +640,7 @@ pub(crate) async fn git_http_post(
                 }
                 Ok(result) => match serde_json::to_vec(&result.body) {
                     Ok(data) => git_json("application/vnd.git-lfs+json", data),
-                    Err(error) => {
-                        git_plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
-                    }
+                    Err(error) => git_plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
                 },
                 Err(error) => git_plain(StatusCode::BAD_REQUEST, &error.to_string()),
             }
@@ -737,7 +714,10 @@ pub(crate) async fn git_http_put(
         Err(response) => return response,
     };
     if channel == crate::git::http::GitChannel::Worktree {
-        return worktree_put(&state, &project, &action, &params, &headers, &session, &body).await;
+        return worktree_put(
+            &state, &project, &action, &params, &headers, &session, &body,
+        )
+        .await;
     }
     let Some(oid) = action.strip_prefix("info/lfs/objects/") else {
         return git_plain(StatusCode::NOT_FOUND, "未知的 Git 路径");
@@ -798,10 +778,7 @@ pub(crate) async fn git_http_delete(
         Err(error) => return git_plain(StatusCode::NOT_FOUND, &error.to_string()),
     };
     if channel != crate::git::http::GitChannel::Worktree {
-        return git_plain(
-            StatusCode::NOT_FOUND,
-            "smart HTTP 通道不支持 DELETE",
-        );
+        return git_plain(StatusCode::NOT_FOUND, "smart HTTP 通道不支持 DELETE");
     }
     let project = match git_project(&state, &slug).await {
         Ok(project) => project,
@@ -839,10 +816,7 @@ pub(crate) async fn worktree_put(
     };
     if let Some(allowed) = &auth.allowed_ref {
         if branch != allowed {
-            return git_plain(
-                StatusCode::FORBIDDEN,
-                "runner 只能写本次 run 绑定的分支",
-            );
+            return git_plain(StatusCode::FORBIDDEN, "runner 只能写本次 run 绑定的分支");
         }
     }
     let path = match worktree_write_path(params) {
@@ -904,10 +878,7 @@ pub(crate) async fn worktree_delete(
     };
     if let Some(allowed) = &auth.allowed_ref {
         if branch != allowed {
-            return git_plain(
-                StatusCode::FORBIDDEN,
-                "runner 只能写本次 run 绑定的分支",
-            );
+            return git_plain(StatusCode::FORBIDDEN, "runner 只能写本次 run 绑定的分支");
         }
     }
     let path = match worktree_write_path(params) {
@@ -918,15 +889,9 @@ pub(crate) async fn worktree_delete(
         return git_plain(StatusCode::FORBIDDEN, "runner 不得回写工作流定义目录");
     }
     let message = params.get("message").map(String::as_str);
-    if let Err(error) = crate::project::delete_file(
-        &state.pool,
-        &auth.user,
-        project.id,
-        branch,
-        path,
-        message,
-    )
-    .await
+    if let Err(error) =
+        crate::project::delete_file(&state.pool, &auth.user, project.id, branch, path, message)
+            .await
     {
         return git_plain(StatusCode::BAD_REQUEST, &error.to_string());
     }

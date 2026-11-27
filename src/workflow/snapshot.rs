@@ -213,7 +213,10 @@ fn parse_lfs_pointer(data: &[u8]) -> Option<LfsPointer> {
             size = v.trim().parse::<u64>().ok();
         }
     }
-    Some(LfsPointer { oid: oid?, size: size? })
+    Some(LfsPointer {
+        oid: oid?,
+        size: size?,
+    })
 }
 
 /// 手写 USTAR：512 字节头 + 数据按 512 补齐 + 两个零块，外层 gzip。

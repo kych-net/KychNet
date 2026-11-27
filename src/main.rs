@@ -78,7 +78,7 @@ enum Command {
         #[arg(long)]
         project: String,
     },
-    /// 由 root 处理服务端二进制部署请求
+    /// 由 root 处理前后端构建产物部署请求
     Deploy {
         #[arg(long)]
         artifact_dir: PathBuf,
@@ -88,6 +88,10 @@ enum Command {
         result_dir: PathBuf,
         #[arg(long)]
         binary: PathBuf,
+        #[arg(long, default_value = "/opt/kych-admin")]
+        admin_dir: PathBuf,
+        #[arg(long, default_value = "/opt/kych-editor")]
+        editor_dir: PathBuf,
         #[arg(long, default_value = "kych-net")]
         service: String,
         #[arg(long, default_value = "http://127.0.0.1:8080/api/health")]
@@ -246,6 +250,8 @@ async fn main() -> Result<()> {
             request_dir,
             result_dir,
             binary,
+            admin_dir,
+            editor_dir,
             service,
             health_url,
             timeout_secs,
@@ -258,6 +264,8 @@ async fn main() -> Result<()> {
             request_dir,
             result_dir,
             binary,
+            admin_dir,
+            editor_dir,
             service,
             health_url,
             timeout: std::time::Duration::from_secs(timeout_secs.clamp(60, 900)),
@@ -454,7 +462,11 @@ mod tests {
 
     #[test]
     fn english_command_with_chinese_args_passes_through() {
-        let raw = vec!["user".to_string(), "create".to_string(), "爱丽丝".to_string()];
+        let raw = vec![
+            "user".to_string(),
+            "create".to_string(),
+            "爱丽丝".to_string(),
+        ];
         match translate_args(&raw).unwrap() {
             cli_cn::Dispatch::Argv(argv) => {
                 assert_eq!(argv, ["kych-net", "user", "create", "爱丽丝"]);

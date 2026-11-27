@@ -1,5 +1,5 @@
-use axum::body::Bytes;
 use anyhow::{bail, Context, Result};
+use axum::body::Bytes;
 use sqlx::{PgConnection, PgPool};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -388,10 +388,9 @@ async fn collect_pack(
                     }
                 }
                 Ok((builder, children))
-            },
-        )
-        .await
-        .context("pack 构建任务失败")??;
+            })
+            .await
+            .context("pack 构建任务失败")??;
         builder = next_builder;
         stack.extend(children);
     }
@@ -682,7 +681,11 @@ pub(crate) async fn upload_pack_request(
     let mut out = Vec::new();
     if request.wants.is_empty() {
         out.extend(proto::pkt_str("NAK\n"));
-        return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: false });
+        return Ok(PackResponse {
+            head: out,
+            pack: Arc::new(Bytes::new()),
+            sideband: false,
+        });
     }
     let mut conn = pool.acquire().await?;
     let (common, exclude) =
@@ -712,11 +715,19 @@ pub(crate) async fn upload_pack_request(
     // "bad line length character: PACK"。
     if !request.done {
         if request.haves.is_empty() {
-            return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: false });
+            return Ok(PackResponse {
+                head: out,
+                pack: Arc::new(Bytes::new()),
+                sideband: false,
+            });
         }
         if common.is_empty() {
             out.extend(proto::pkt_str("NAK\n"));
-            return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: false });
+            return Ok(PackResponse {
+                head: out,
+                pack: Arc::new(Bytes::new()),
+                sideband: false,
+            });
         }
         for oid in &common {
             out.extend(proto::pkt_str(&format!("ACK {} common\n", oid.to_hex())));
@@ -724,7 +735,11 @@ pub(crate) async fn upload_pack_request(
         let last = common.last().expect("common 非空");
         out.extend(proto::pkt_str(&format!("ACK {} ready\n", last.to_hex())));
         out.extend(proto::pkt_str("NAK\n"));
-        return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: false });
+        return Ok(PackResponse {
+            head: out,
+            pack: Arc::new(Bytes::new()),
+            sideband: false,
+        });
     }
 
     // `done` 轮:ACK/NAK 后紧跟 packfile。先归还连接：fetch_pack 内部
@@ -735,7 +750,11 @@ pub(crate) async fn upload_pack_request(
         Some(oid) => out.extend(proto::pkt_str(&format!("ACK {}\n", oid.to_hex()))),
         None => out.extend(proto::pkt_str("NAK\n")),
     }
-    Ok(PackResponse { head: out, pack, sideband: false })
+    Ok(PackResponse {
+        head: out,
+        pack,
+        sideband: false,
+    })
 }
 
 /// v2 `ls-refs`。
@@ -835,7 +854,11 @@ async fn v2_fetch(pool: &PgPool, project: &Project, args: &[String]) -> Result<P
         out.extend(proto::pkt_str("acknowledgments\n"));
         out.extend(proto::pkt_str("NAK\n"));
         out.extend(proto::flush());
-        return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: true });
+        return Ok(PackResponse {
+            head: out,
+            pack: Arc::new(Bytes::new()),
+            sideband: true,
+        });
     }
 
     let mut conn = pool.acquire().await?;
@@ -855,7 +878,11 @@ async fn v2_fetch(pool: &PgPool, project: &Project, args: &[String]) -> Result<P
         out.extend(proto::pkt_str("acknowledgments\n"));
         out.extend(proto::pkt_str("NAK\n"));
         out.extend(proto::flush());
-        return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: true });
+        return Ok(PackResponse {
+            head: out,
+            pack: Arc::new(Bytes::new()),
+            sideband: true,
+        });
     }
 
     let pack = fetch_pack(pool, project, &request, &exclude, &shallow).await?;
@@ -889,26 +916,34 @@ async fn v2_fetch(pool: &PgPool, project: &Project, args: &[String]) -> Result<P
                 out.extend(proto::pkt_str("ready\n"));
                 out.extend(proto::delim());
                 pack_sections(&mut out);
-                return Ok(PackResponse { head: out, pack, sideband: true });
+                return Ok(PackResponse {
+                    head: out,
+                    pack,
+                    sideband: true,
+                });
             }
         } else {
             out.extend(proto::pkt_str("NAK\n"));
         }
         out.extend(proto::flush());
-        return Ok(PackResponse { head: out, pack: Arc::new(Bytes::new()), sideband: true });
+        return Ok(PackResponse {
+            head: out,
+            pack: Arc::new(Bytes::new()),
+            sideband: true,
+        });
     }
 
     // done 之后不再回 acknowledgments；客户端已经在等 packfile 段。
     pack_sections(&mut out);
-    Ok(PackResponse { head: out, pack, sideband: true })
+    Ok(PackResponse {
+        head: out,
+        pack,
+        sideband: true,
+    })
 }
 
 /// v2 请求入口：根据 `command=` 分发。
-pub async fn upload_pack_v2(
-    pool: &PgPool,
-    project: &Project,
-    body: &[u8],
-) -> Result<PackResponse> {
+pub async fn upload_pack_v2(pool: &PgPool, project: &Project, body: &[u8]) -> Result<PackResponse> {
     let request = proto::parse_v2_request(body)?;
     let mut conn = pool.acquire().await?;
     match request.command.as_str() {

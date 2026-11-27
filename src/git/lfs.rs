@@ -182,12 +182,13 @@ pub async fn store(
     if digest != oid {
         bail!("LFS 对象内容与 OID 不匹配");
     }
-    if let Some((size,)) =
-        sqlx::query_as::<_, (i64,)>("SELECT size FROM lfs_objects WHERE project_id = $1 AND oid = $2")
-            .bind(project_id)
-            .bind(oid)
-            .fetch_optional(pool)
-            .await?
+    if let Some((size,)) = sqlx::query_as::<_, (i64,)>(
+        "SELECT size FROM lfs_objects WHERE project_id = $1 AND oid = $2",
+    )
+    .bind(project_id)
+    .bind(oid)
+    .fetch_optional(pool)
+    .await?
     {
         if size != data.len() as i64 {
             bail!("LFS 对象大小与已登记记录不一致");

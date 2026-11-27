@@ -48,7 +48,9 @@ pub(crate) async fn create_invite(
     let created =
         service::create_invite(&state.pool, Some(user.id), req.max_uses, expires_at).await?;
     // 明文只在这一次响应里出现；列表接口不会返回它。
-    Ok(Json(json!({ "item": created.invite, "code": created.code })))
+    Ok(Json(
+        json!({ "item": created.invite, "code": created.code }),
+    ))
 }
 
 pub(crate) async fn revoke_invite(
@@ -86,7 +88,9 @@ pub(crate) async fn patch_user(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
+pub(crate) async fn get_settings(
+    State(state): State<AppState>,
+) -> ApiResult<Json<serde_json::Value>> {
     let site = service::get_settings(&state.pool).await?;
     Ok(Json(json!({ "site": site, "site_url": state.site_url })))
 }
@@ -152,8 +156,8 @@ pub(crate) async fn set_avatar_url(
         if !allowed {
             api_bail!("头像链接必须是 http(s) 地址，或以 / 开头的站内路径");
         }
+
     }
     let user = service::update_avatar_url(&state.pool, user.id, url).await?;
     Ok(Json(user))
 }
-

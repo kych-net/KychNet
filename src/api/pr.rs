@@ -159,14 +159,9 @@ pub(crate) async fn discussion_add_comment(
 ) -> ApiResult<Json<serde_json::Value>> {
     let user = current_user(&state, &session).await?;
     require_project(&state, id).await?;
-    let item = crate::collab::add_discussion_comment(
-        &state.pool,
-        &user,
-        id,
-        discussion_id,
-        &body.body,
-    )
-    .await?;
+    let item =
+        crate::collab::add_discussion_comment(&state.pool, &user, id, discussion_id, &body.body)
+            .await?;
     Ok(Json(json!({ "item": item })))
 }
 

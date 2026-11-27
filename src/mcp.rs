@@ -179,19 +179,15 @@ impl KychMcp {
         .fetch_optional(&self.pool)
         .await
         .map_err(tool_error)?
-        .ok_or_else(|| {
-            McpError::invalid_params(format!("页面不存在或未发布: {slug}"), None)
-        })?;
+        .ok_or_else(|| McpError::invalid_params(format!("页面不存在或未发布: {slug}"), None))?;
 
-        Ok(text_result(
-            json!({
-                "slug": page.slug,
-                "filename": mcp_filename(&page.slug, &page.format),
-                "format": page.format,
-                "updated_at": page.updated_at.to_rfc3339(),
-                "body": page.body,
-            }),
-        ))
+        Ok(text_result(json!({
+            "slug": page.slug,
+            "filename": mcp_filename(&page.slug, &page.format),
+            "format": page.format,
+            "updated_at": page.updated_at.to_rfc3339(),
+            "body": page.body,
+        })))
     }
 
     #[tool(
@@ -211,7 +207,10 @@ impl KychMcp {
             return Err(McpError::invalid_params("搜索词不能为空", None));
         }
         if query.len() > 200 {
-            return Err(McpError::invalid_params("搜索词过长（上限 200 字节）", None));
+            return Err(McpError::invalid_params(
+                "搜索词过长（上限 200 字节）",
+                None,
+            ));
         }
 
         let pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
@@ -261,16 +260,14 @@ impl KychMcp {
         .await
         .map_err(tool_error)?;
 
-        Ok(text_result(
-            json!({
-                "site_name": settings.site_name,
-                "logo_url": settings.logo_url,
-                "nav": settings.nav,
-                "site_url": self.site_url,
-                "published_pages": published,
-                "total_pages": total,
-            }),
-        ))
+        Ok(text_result(json!({
+            "site_name": settings.site_name,
+            "logo_url": settings.logo_url,
+            "nav": settings.nav,
+            "site_url": self.site_url,
+            "published_pages": published,
+            "total_pages": total,
+        })))
     }
     #[tool(
         name = "保存站点内容",
@@ -289,7 +286,9 @@ impl KychMcp {
             .map(|context| context.user.id)
             .ok_or_else(|| McpError::invalid_params("缺少认证上下文", None))?;
         let requested = ContentFormat::parse(params.format.trim().to_ascii_lowercase().as_str())
-            .ok_or_else(|| McpError::invalid_params(format!("未知格式: {}", params.format), None))?;
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("未知格式: {}", params.format), None)
+            })?;
         let (slug, format) = service::normalize_content_path(&params.slug, requested)
             .map_err(|e| McpError::invalid_params(format!("路径非法: {e}"), None))?;
         // 与 HTTP 写接口同一道 SVG 校验，MCP 不是绕过矢量检查的旁路。
@@ -338,7 +337,10 @@ impl KychMcp {
                 .await
                 .map_err(tool_error)?;
         let Some((id, slug)) = row else {
-            return Err(McpError::invalid_params(format!("页面不存在: {}", params.slug), None));
+            return Err(McpError::invalid_params(
+                format!("页面不存在: {}", params.slug),
+                None,
+            ));
         };
         sqlx::query("DELETE FROM contents WHERE id = $1")
             .bind(id)
@@ -384,7 +386,9 @@ impl KychMcp {
         let items = project::list_dir(&self.pool, p.id, &branch, &path)
             .await
             .map_err(tool_error)?;
-        Ok(text_result(json!({ "project": p.slug, "branch": branch, "path": path, "items": items })))
+        Ok(text_result(
+            json!({ "project": p.slug, "branch": branch, "path": path, "items": items }),
+        ))
     }
 
     #[tool(
@@ -404,8 +408,12 @@ impl KychMcp {
         let item = project::read_file(&self.pool, p.id, &branch, &params.path)
             .await
             .map_err(tool_error)?
-            .ok_or_else(|| McpError::invalid_params(format!("文件不存在: {}", params.path), None))?;
-        Ok(text_result(json!({ "project": p.slug, "branch": branch, "file": item })))
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("文件不存在: {}", params.path), None)
+            })?;
+        Ok(text_result(
+            json!({ "project": p.slug, "branch": branch, "file": item }),
+        ))
     }
 
     #[tool(
@@ -437,7 +445,9 @@ impl KychMcp {
         if branch == p.default_branch {
             self.run_build(None).await?;
         }
-        Ok(text_result(json!({ "project": p.slug, "branch": branch, "item": result })))
+        Ok(text_result(
+            json!({ "project": p.slug, "branch": branch, "item": result }),
+        ))
     }
 
     #[tool(
@@ -467,7 +477,9 @@ impl KychMcp {
         if branch == p.default_branch {
             self.run_build(None).await?;
         }
-        Ok(text_result(json!({ "project": p.slug, "branch": branch, "item": result })))
+        Ok(text_result(
+            json!({ "project": p.slug, "branch": branch, "item": result }),
+        ))
     }
 
     #[tool(
@@ -551,15 +563,10 @@ impl KychMcp {
         require_scope(&parts, "pr:write")?;
         let actor = mcp_actor(&parts)?;
         let p = self.find_project(&params.project).await?;
-        let item = crate::collab::add_pr_comment(
-            &self.pool,
-            actor,
-            p.id,
-            params.number,
-            &params.body,
-        )
-        .await
-        .map_err(tool_error)?;
+        let item =
+            crate::collab::add_pr_comment(&self.pool, actor, p.id, params.number, &params.body)
+                .await
+                .map_err(tool_error)?;
         Ok(text_result(json!({ "project": p.slug, "item": item })))
     }
 
@@ -579,13 +586,11 @@ impl KychMcp {
         let outcome = crate::collab::merge_pr(&self.pool, actor, p.id, params.number)
             .await
             .map_err(tool_error)?;
-        Ok(text_result(
-            json!({
-                "project": p.slug,
-                "item": outcome.pr,
-                "overwrote_target": outcome.overwrote_target
-            }),
-        ))
+        Ok(text_result(json!({
+            "project": p.slug,
+            "item": outcome.pr,
+            "overwrote_target": outcome.overwrote_target
+        })))
     }
 
     #[tool(
@@ -1072,14 +1077,12 @@ async fn mcp_guard(
     if resource != crate::oauth::MCP_RESOURCE {
         return unauthorized();
     }
-    let user: Option<User> = sqlx::query_as(
-        "SELECT * FROM users WHERE id = $1 AND NOT disabled",
-    )
-    .bind(user_id)
-    .fetch_optional(&guard.pool)
-    .await
-    .ok()
-    .flatten();
+    let user: Option<User> = sqlx::query_as("SELECT * FROM users WHERE id = $1 AND NOT disabled")
+        .bind(user_id)
+        .fetch_optional(&guard.pool)
+        .await
+        .ok()
+        .flatten();
     let Some(user) = user else {
         return unauthorized();
     };

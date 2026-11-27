@@ -12,11 +12,11 @@ use crate::git::object::{
     commit_parents, encode_commit, encode_tag, ensure_text, identity_name, is_text, parse_commit,
     ObjectKind, Oid,
 };
-use similar::{DiffOp, TextDiff};
 use crate::git::proto;
 use crate::git::store;
 use crate::git::tree;
 use crate::models::{ContentFormat, User};
+use similar::{DiffOp, TextDiff};
 
 /// 项目在内容站的固定命名空间。
 pub const PROJECT_NAMESPACE: &str = "项目";
@@ -238,10 +238,7 @@ fn validate_changes(changes: &[FileChange]) -> Result<()> {
 /// `a.html` 与 `a.html/b.md` 是文件/目录冲突（写盘时 create_dir_all 会失败），
 /// 同样拒绝——否则整站重建会在删旧产物之后的写盘阶段失败，留下半删的站点。
 /// `a.typ` 与 `a.css` 分别输出 `a.html` / `a.css`，可以共存。
-fn ensure_no_output_conflict(
-    path: &str,
-    files: &std::collections::BTreeSet<String>,
-) -> Result<()> {
+fn ensure_no_output_conflict(path: &str, files: &std::collections::BTreeSet<String>) -> Result<()> {
     let target = project_output_path(path);
     for existing in files {
         if existing == path {
@@ -572,29 +569,22 @@ pub async fn create_project(
 
     match template {
         Some((source, root)) => {
-            let snapshot: Result<()> = match copy_tree_snapshot(
-                &mut *tx,
-                lfs_root,
-                source.id,
-                project.id,
-                root,
-            )
-            .await
-            {
-                // 提交信息里带上模板名，方便回溯来源；parent 留空即浅克隆。
-                Ok(_) => commit_snapshot(
-                    &mut tx,
-                    project.id,
-                    user,
-                    &project.default_branch,
-                    None,
-                    root,
-                    &format!("从模板「{}」创建", source.slug),
-                )
-                .await
-                .map(|_| ()),
-                Err(error) => Err(error),
-            };
+            let snapshot: Result<()> =
+                match copy_tree_snapshot(&mut *tx, lfs_root, source.id, project.id, root).await {
+                    // 提交信息里带上模板名，方便回溯来源；parent 留空即浅克隆。
+                    Ok(_) => commit_snapshot(
+                        &mut tx,
+                        project.id,
+                        user,
+                        &project.default_branch,
+                        None,
+                        root,
+                        &format!("从模板「{}」创建", source.slug),
+                    )
+                    .await
+                    .map(|_| ()),
+                    Err(error) => Err(error),
+                };
             if let Err(error) = snapshot {
                 // tx 随即 drop 回滚，但已经链接好的 LFS 文件要手工回收。
                 remove_project_lfs_dir(lfs_root, project.id);
@@ -1074,7 +1064,11 @@ pub async fn list_tags(pool: &PgPool, project_id: Uuid) -> Result<Vec<TagInfo>> 
             created_at,
         });
     }
-    tags.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.name.cmp(&b.name)));
+    tags.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     Ok(tags)
 }
 
@@ -1113,7 +1107,10 @@ pub async fn create_tag(
             store::put_object(
                 &mut tx,
                 project_id,
-                &crate::git::object::Object { kind: ObjectKind::Tag, data },
+                &crate::git::object::Object {
+                    kind: ObjectKind::Tag,
+                    data,
+                },
             )
             .await?
         }
@@ -2151,11 +2148,7 @@ fn blame_split_lines(text: &str) -> Vec<&str> {
     }
 }
 
-async fn read_text_blob(
-    conn: &mut PgConnection,
-    project_id: Uuid,
-    oid: Oid,
-) -> Result<String> {
+async fn read_text_blob(conn: &mut PgConnection, project_id: Uuid, oid: Oid) -> Result<String> {
     let object = store::require_object(conn, project_id, oid).await?;
     if object.kind != ObjectKind::Blob || !is_text(&object.data) {
         bail!("历史里包含非文本版本，无法逐行追溯");
@@ -2194,7 +2187,11 @@ pub async fn blame(
     let count = all_lines.len().min(BLAME_MAX_LINES);
     let display_lines: Vec<String> = all_lines[..count]
         .iter()
-        .map(|line| line.trim_end_matches('\n').trim_end_matches('\r').to_string())
+        .map(|line| {
+            line.trim_end_matches('\n')
+                .trim_end_matches('\r')
+                .to_string()
+        })
         .collect();
 
     // positions[i]：当前展示的第 i 行，在「正在处理的版本」里的行号。

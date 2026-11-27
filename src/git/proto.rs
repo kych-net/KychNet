@@ -231,9 +231,7 @@ fn parse_receive_request_inner(data: &[u8]) -> Result<ReceiveRequest> {
         };
         if index == 0 {
             if let Some(caps) = caps {
-                capabilities.extend(
-                    caps.split_whitespace().map(|item| item.to_string()),
-                );
+                capabilities.extend(caps.split_whitespace().map(|item| item.to_string()));
             }
         }
         let mut parts = head.split(' ');
@@ -381,7 +379,11 @@ pub(crate) fn read_object_header(data: &[u8], mut pos: usize) -> Result<(u8, usi
 }
 
 /// OFS_DELTA 的负偏移采用 Git 特有的变长编码。
-pub(crate) fn read_ofs_offset(data: &[u8], mut pos: usize, object_offset: usize) -> Result<(usize, usize)> {
+pub(crate) fn read_ofs_offset(
+    data: &[u8],
+    mut pos: usize,
+    object_offset: usize,
+) -> Result<(usize, usize)> {
     let mut byte = *data
         .get(pos)
         .ok_or_else(|| anyhow::anyhow!("OFS_DELTA 偏移被截断"))?;
@@ -731,11 +733,8 @@ impl PackBuilder {
             encoder
                 .write_all(data)
                 .expect("写入内存中的 deflate 流不会失败");
-            self.out.extend_from_slice(
-                &encoder
-                    .finish()
-                    .expect("结束内存中的 deflate 流不会失败"),
-            );
+            self.out
+                .extend_from_slice(&encoder.finish().expect("结束内存中的 deflate 流不会失败"));
         }
         self.count += 1;
     }

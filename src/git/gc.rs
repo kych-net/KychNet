@@ -57,33 +57,33 @@ pub(crate) async fn mark_reachable(
             let Some(object) = found.remove(&oid) else {
                 continue;
             };
-        match object.kind {
-            ObjectKind::Commit => {
-                commits.insert(oid);
-                stack.push(commit_tree(&object.data)?);
-                stack.extend(super::object::commit_parents(&object.data)?);
-            }
-            ObjectKind::Tree => {
-                let tree = Tree::parse(&object.data)?;
-                for entry in tree.entries.values() {
-                    match entry {
-                        TreeEntry::Blob(oid) | TreeEntry::Dir(oid) => stack.push(*oid),
-                        // gitlink 指向外部仓库的提交，本仓库无此对象。
-                        TreeEntry::Gitlink(_) => {}
+            match object.kind {
+                ObjectKind::Commit => {
+                    commits.insert(oid);
+                    stack.push(commit_tree(&object.data)?);
+                    stack.extend(super::object::commit_parents(&object.data)?);
+                }
+                ObjectKind::Tree => {
+                    let tree = Tree::parse(&object.data)?;
+                    for entry in tree.entries.values() {
+                        match entry {
+                            TreeEntry::Blob(oid) | TreeEntry::Dir(oid) => stack.push(*oid),
+                            // gitlink 指向外部仓库的提交，本仓库无此对象。
+                            TreeEntry::Gitlink(_) => {}
+                        }
+                    }
+                }
+                ObjectKind::Tag => {
+                    if let Some(target) = tag_target(&object.data)? {
+                        stack.push(target);
+                    }
+                }
+                ObjectKind::Blob => {
+                    if let Some(oid) = lfs::pointer_oid(&object.data) {
+                        lfs_oids.insert(oid);
                     }
                 }
             }
-            ObjectKind::Tag => {
-                if let Some(target) = tag_target(&object.data)? {
-                    stack.push(target);
-                }
-            }
-            ObjectKind::Blob => {
-                if let Some(oid) = lfs::pointer_oid(&object.data) {
-                    lfs_oids.insert(oid);
-                }
-            }
-        }
         }
     }
     Ok((reachable, commits, lfs_oids))
@@ -138,14 +138,13 @@ pub async fn run(pool: &PgPool, root: &Path, project: &Project) -> Result<GcStat
         }
     }
     for chunk in dead.chunks(512) {
-        let removed = sqlx::query(
-            "DELETE FROM git_objects WHERE project_id = $1 AND oid = ANY($2::bytea[])",
-        )
-        .bind(project.id)
-        .bind(chunk.to_vec())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected() as usize;
+        let removed =
+            sqlx::query("DELETE FROM git_objects WHERE project_id = $1 AND oid = ANY($2::bytea[])")
+                .bind(project.id)
+                .bind(chunk.to_vec())
+                .execute(&mut *tx)
+                .await?
+                .rows_affected() as usize;
         objects_removed += removed;
     }
 
@@ -163,14 +162,13 @@ pub async fn run(pool: &PgPool, root: &Path, project: &Project) -> Result<GcStat
         }
     }
     for chunk in dead_commits.chunks(512) {
-        let removed = sqlx::query(
-            "DELETE FROM git_commits WHERE project_id = $1 AND oid = ANY($2::bytea[])",
-        )
-        .bind(project.id)
-        .bind(chunk.to_vec())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected() as usize;
+        let removed =
+            sqlx::query("DELETE FROM git_commits WHERE project_id = $1 AND oid = ANY($2::bytea[])")
+                .bind(project.id)
+                .bind(chunk.to_vec())
+                .execute(&mut *tx)
+                .await?
+                .rows_affected() as usize;
         commits_removed += removed;
     }
 

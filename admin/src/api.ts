@@ -143,6 +143,14 @@ export type BuildStatus = {
   last: BuildRecord | null;
 };
 
+export type FrontendArtifact = {
+  name: "admin" | "editor";
+  filename: string;
+  size: number;
+  sha256: string;
+  build_duration_secs?: number | null;
+};
+
 export type ServerArtifact = {
   filename: string;
   version: string;
@@ -153,7 +161,12 @@ export type ServerArtifact = {
   branch?: string | null;
   commit?: string | null;
   dirty?: boolean | null;
+  /** Rust 后端编译耗时。 */
   build_duration_secs?: number | null;
+  /** 兼容尚未返回前端产物的旧响应。 */
+  frontends?: FrontendArtifact[];
+  /** 后端与所有前端构建的总耗时。 */
+  total_duration_secs?: number | null;
 };
 
 export type DeploymentState = "queued" | "succeeded" | "failed" | "rolled_back";
@@ -169,6 +182,7 @@ export type DeploymentResult = {
 export type ServerBuildStatus = {
   available: boolean;
   unavailable_reason: string | null;
+  /** 本次仓库 main 快照的隔离构建目录。 */
   source_dir: string;
   out_dir: string;
   timeout_secs: number;

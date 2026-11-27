@@ -44,7 +44,12 @@ pub fn normalize(public_key: &str) -> Result<(String, String)> {
     Ok((normalized.trim_end().to_string(), fingerprint))
 }
 
-pub async fn create(pool: &PgPool, user_id: Uuid, name: &str, public_key: &str) -> Result<GitSshKey> {
+pub async fn create(
+    pool: &PgPool,
+    user_id: Uuid,
+    name: &str,
+    public_key: &str,
+) -> Result<GitSshKey> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         bail!("公钥名称需为 1-100 个字符");

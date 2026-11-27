@@ -1016,9 +1016,7 @@ pub async fn merge_branches(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| {
-                format!("合并分支 {source_branch} 到 {target_branch}")
-            });
+            .unwrap_or_else(|| format!("合并分支 {source_branch} 到 {target_branch}"));
         let data = encode_commit(
             tree_oid,
             &[target, source],

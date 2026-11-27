@@ -195,7 +195,12 @@ impl Auth {
             .start_passkey_registration(user.id, &user.username, &user.username, exclude)
             .map_err(|e| anyhow!("无法开始 Passkey 注册: {e}"))?;
         let flow_id = self
-            .save_flow(pool, Some(user.id), "register", serde_json::to_value(state)?)
+            .save_flow(
+                pool,
+                Some(user.id),
+                "register",
+                serde_json::to_value(state)?,
+            )
             .await?;
         Ok((options, flow_id))
     }
@@ -404,12 +409,11 @@ pub async fn totp_confirm(
 }
 
 pub async fn totp_verify(pool: &PgPool, user: &User, code: &str) -> Result<bool> {
-    let row: Option<(Option<Vec<u8>>, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT secret, confirmed_at FROM totp_secrets WHERE user_id = $1",
-    )
-    .bind(user.id)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<(Option<Vec<u8>>, Option<chrono::DateTime<Utc>>)> =
+        sqlx::query_as("SELECT secret, confirmed_at FROM totp_secrets WHERE user_id = $1")
+            .bind(user.id)
+            .fetch_optional(pool)
+            .await?;
     // 只认「已确认的生效密钥」：待确认密钥和从没绑定过的账号都不能登录。
     let Some((Some(secret), Some(_))) = row else {
         return Ok(false);

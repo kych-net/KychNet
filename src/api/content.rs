@@ -78,7 +78,9 @@ pub(crate) async fn content_one(
     let content = service::find_content_by_id(&state.pool, id)
         .await?
         .context("内容不存在")?;
-    Ok(Json(json!({ "item": content, "filename": content.filename() })))
+    Ok(Json(
+        json!({ "item": content, "filename": content.filename() }),
+    ))
 }
 
 #[derive(Deserialize)]
