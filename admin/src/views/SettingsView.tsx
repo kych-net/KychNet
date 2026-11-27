@@ -32,6 +32,7 @@ export function SettingsView() {
   const [description, setDescription] = useState("");
   const [logoUrl, setLogoUrl] = useState("");
   const [iconUrl, setIconUrl] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [icpBeian, setIcpBeian] = useState("");
   const [policeBeian, setPoliceBeian] = useState("");
   const [policeBeianCode, setPoliceBeianCode] = useState("");
@@ -56,6 +57,7 @@ export function SettingsView() {
         setDescription(result.site.description);
         setLogoUrl(result.site.logo_url);
         setIconUrl(result.site.icon_url ?? "");
+        setSourceUrl(result.site.source_url ?? "");
         setIcpBeian(result.site.icp_beian ?? "");
         setPoliceBeian(result.site.police_beian ?? "");
         setPoliceBeianCode(result.site.police_beian_code ?? "");
@@ -242,6 +244,7 @@ export function SettingsView() {
           description,
           logo_url: logoUrl,
           icon_url: iconUrl,
+          source_url: sourceUrl,
           nav,
           icp_beian: icpBeian,
           police_beian: policeBeian,
@@ -292,6 +295,17 @@ export function SettingsView() {
             placeholder="用于 meta description / Open Graph，最多 300 字"
           />
         </label>
+
+        <label>
+          源代码仓库地址
+          <input
+            value={sourceUrl}
+            onChange={(e) => setSourceUrl(e.target.value)}
+            maxLength={512}
+            placeholder="例如：https://github.com/kych-net/KychNet"
+          />
+        </label>
+        <p className="hint">留空则页脚不显示「源代码仓库」；保存后需重建站点生效。</p>
 
         <h3>备案信息</h3>
         <p className="hint">

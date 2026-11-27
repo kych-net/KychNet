@@ -120,6 +120,9 @@ pub(crate) async fn put_settings(
     if !safe_url(&site.logo_url) || site.nav.iter().any(|link| !safe_url(&link.href)) {
         api_bail!("站点图标与导航链接不能是脚本或数据协议");
     }
+    if site.source_url.chars().count() > 512 || !safe_url(&site.source_url) {
+        api_bail!("源代码仓库地址最多 512 个字符，且不能是脚本或数据协议");
+    }
     if site.icp_beian.chars().count() > 64 || site.police_beian.chars().count() > 64 {
         api_bail!("备案号最多 64 个字符");
     }

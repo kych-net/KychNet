@@ -46,6 +46,8 @@ export type SiteSettings = {
   logo_url: string;
   /** 站点图标（浏览器标签页 favicon）；留空时用内置默认图标。 */
   icon_url: string;
+  /** 源代码仓库地址；留空时页脚不显示「源代码仓库」。 */
+  source_url: string;
   nav: NavLink[];
   icp_beian: string;
   police_beian: string;

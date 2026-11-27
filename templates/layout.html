@@ -690,8 +690,11 @@
     <main id="main" tabindex="-1">
       {% block content %}{% endblock %}
     </main>
-    {% if site.has_beian() %}
+    {% if site.has_beian() || site.has_source() %}
     <footer class="site-footer">
+      {% if site.has_source() %}
+      <a href="{{ site.source_url }}" target="_blank" rel="noopener noreferrer">源代码仓库</a>
+      {% endif %}
       {% if !site.icp_beian.trim().is_empty() %}
       <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{{ site.icp_beian }}</a>
       {% endif %}

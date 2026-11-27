@@ -263,6 +263,7 @@ impl KychMcp {
         Ok(text_result(json!({
             "site_name": settings.site_name,
             "logo_url": settings.logo_url,
+            "source_url": settings.source_url,
             "nav": settings.nav,
             "site_url": self.site_url,
             "published_pages": published,
