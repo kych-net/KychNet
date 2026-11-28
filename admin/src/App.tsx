@@ -19,6 +19,8 @@ const defaultSite: SiteSettings = {
   icp_beian: "",
   police_beian: "",
   police_beian_code: "",
+  source_repo: "",
+  source_branch: "",
 };
 
 export function App() {

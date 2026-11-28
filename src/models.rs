@@ -43,6 +43,12 @@ pub struct SiteSettings {
     /// 留空时自动从 `police_beian` 中取最长的一段连续数字。
     #[serde(default)]
     pub police_beian_code: String,
+    /// 前后端构建使用的站内源代码仓库 slug；留空使用服务器默认仓库。
+    #[serde(default)]
+    pub source_repo: String,
+    /// 前后端构建使用的分支；留空使用 main。
+    #[serde(default)]
+    pub source_branch: String,
 }
 
 impl SiteSettings {
@@ -111,6 +117,8 @@ impl Default for SiteSettings {
             icp_beian: String::new(),
             police_beian: String::new(),
             police_beian_code: String::new(),
+            source_repo: String::new(),
+            source_branch: String::new(),
         }
     }
 }
@@ -351,5 +359,7 @@ mod tests {
         assert_eq!(site.site_name, "KychNet");
         assert!(!site.has_beian());
         assert!(site.icp_beian.is_empty());
+        assert!(site.source_repo.is_empty());
+        assert!(site.source_branch.is_empty());
     }
 }

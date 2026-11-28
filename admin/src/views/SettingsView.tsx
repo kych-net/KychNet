@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, BuildStatus, isStepUpRequired, NavLink, ServerBuildStatus } from "../api";
+import { api, BuildStatus, isStepUpRequired, NavLink, Project, ServerBuildStatus } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
 import { useFeedback } from "../hooks/useFeedback";
 import { useBusy } from "../hooks/useBusy";
@@ -35,6 +35,10 @@ export function SettingsView() {
   const [icpBeian, setIcpBeian] = useState("");
   const [policeBeian, setPoliceBeian] = useState("");
   const [policeBeianCode, setPoliceBeianCode] = useState("");
+  const [sourceRepo, setSourceRepo] = useState("");
+  const [sourceBranch, setSourceBranch] = useState("");
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [sourceBranches, setSourceBranches] = useState<string[]>([]);
   const [nav, setNav] = useState<NavLink[]>([]);
   const { error, notice, setError, setNotice } = useFeedback();
   const { busy, run } = useBusy();
@@ -59,8 +63,14 @@ export function SettingsView() {
         setIcpBeian(result.site.icp_beian ?? "");
         setPoliceBeian(result.site.police_beian ?? "");
         setPoliceBeianCode(result.site.police_beian_code ?? "");
+        setSourceRepo(result.site.source_repo ?? "");
+        setSourceBranch(result.site.source_branch ?? "");
         setNav(result.site.nav);
       })
+      .catch((e) => setError((e as Error).message));
+    api
+      .projects(true)
+      .then((result) => setProjects(result.items))
       .catch((e) => setError((e as Error).message));
     const controller = new AbortController();
     const generation = serverBuildGeneration.current;
@@ -80,6 +90,27 @@ export function SettingsView() {
       });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!sourceRepo) {
+      setSourceBranches([]);
+      return;
+    }
+    const project = projects.find((item) => item.slug === sourceRepo);
+    if (!project) return;
+    let cancelled = false;
+    api
+      .project(project.id)
+      .then((result) => {
+        if (!cancelled) setSourceBranches(result.branches);
+      })
+      .catch((e) => {
+        if (!cancelled) setError((e as Error).message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projects, sourceRepo]);
 
   useEffect(() => {
     const serverBuildPending =
@@ -246,8 +277,10 @@ export function SettingsView() {
           icp_beian: icpBeian,
           police_beian: policeBeian,
           police_beian_code: policeBeianCode,
+          source_repo: sourceRepo,
+          source_branch: sourceBranch,
         });
-        setNotice("站点设置已保存,重新构建后生效");
+        setNotice("站点设置已保存；源代码仓库将在下次前后端编译时生效");
       } catch (e) {
         setError((e as Error).message);
       }
@@ -292,6 +325,38 @@ export function SettingsView() {
             placeholder="用于 meta description / Open Graph，最多 300 字"
           />
         </label>
+
+        <h3>源代码仓库</h3>
+        <p className="hint">
+          选择站内源代码仓库和分支，用于编译 Rust 后端、管理端和编辑器。留空时使用服务器默认仓库与
+          <code>main</code>；保存后在下一次前后端编译时生效。
+        </p>
+        <div className="row">
+          <label>
+            源代码仓库
+            <select value={sourceRepo} onChange={(e) => setSourceRepo(e.target.value)}>
+              <option value="">默认（服务器配置）</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.slug} disabled={project.archived_at !== null}>
+                  {project.slug}{project.archived_at ? "（已归档）" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            分支
+            <input
+              value={sourceBranch}
+              onChange={(e) => setSourceBranch(e.target.value)}
+              list="source-repo-branches"
+              maxLength={200}
+              placeholder="留空使用 main"
+            />
+            <datalist id="source-repo-branches">
+              {sourceBranches.map((branch) => <option key={branch} value={branch} />)}
+            </datalist>
+          </label>
+        </div>
 
         <h3>备案信息</h3>
         <p className="hint">
@@ -379,7 +444,8 @@ export function SettingsView() {
 
       <h3>前后端构建与部署</h3>
       <p className="hint">
-        从仓库最新 <code>main</code> 的同一提交构建 Rust 后端、管理端和编辑器。
+        从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的{" "}
+        <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建 Rust 后端、管理端和编辑器。
         {serverBuild?.auto_deploy
           ? " 编译成功后统一安装并重启服务，健康检查失败时恢复旧版本。"
           : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
@@ -392,7 +458,7 @@ export function SettingsView() {
         <p className="hint">
           最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
           {serverBuild.auto_deploy && <> · 编译后自动部署</>}
-          {<> · 构建源：仓库 main 最新提交</>}
+          {<> · 构建源：仓库 {serverBuild.source_repo} · 分支 {serverBuild.source_branch}</>}
           {!serverBuild.step_up_required && (
             <> · 快照目录：<code>{serverBuild.source_dir}</code></>
           )}
@@ -494,7 +560,7 @@ export function SettingsView() {
             目标平台：<code>{serverBuild.artifact.target}</code> · 版本 {serverBuild.artifact.version}
           </p>
           <p className="hint">
-            分支：<code>{serverBuild.artifact.branch || "未知"}</code> · 提交：{" "}
+            仓库：<code>{serverBuild.artifact.repository || "未知"}</code> · 分支：<code>{serverBuild.artifact.branch || "未知"}</code> · 提交：{" "}
             <code title={serverBuild.artifact.commit || undefined}>
               {serverBuild.artifact.commit || "未知"}
             </code>

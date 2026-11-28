@@ -65,6 +65,8 @@ pub(crate) struct ServerArtifact {
     #[serde(default)]
     branch: Option<String>,
     #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
     commit: Option<String>,
     #[serde(default)]
     dirty: Option<bool>,
@@ -89,6 +91,8 @@ struct ServerBuildRecord {
 
 struct PinnedSnapshot {
     path: PathBuf,
+    repository: String,
+    branch: String,
     commit: String,
     _guard: TemporaryDirectory,
 }
@@ -97,6 +101,8 @@ struct PinnedSnapshot {
 pub(crate) struct ServerBuildStatus {
     available: bool,
     unavailable_reason: Option<String>,
+    source_repo: String,
+    source_branch: String,
     source_dir: String,
     out_dir: String,
     timeout_secs: u64,
@@ -111,7 +117,7 @@ pub(crate) struct ServerBuildStatus {
 }
 
 pub(crate) struct ServerBuildCtl {
-    project_slug: String,
+    default_project_slug: String,
     work_dir: PathBuf,
     pool: PgPool,
     lfs_root: PathBuf,
@@ -128,6 +134,7 @@ pub(crate) struct ServerBuildCtl {
     deploy_result_dir: PathBuf,
     unavailable_reason: Option<String>,
     running: AtomicBool,
+    active_source: Mutex<Option<(String, String)>>,
     last: Mutex<Option<ServerBuildRecord>>,
     log: Mutex<Vec<u8>>,
     artifact: Mutex<Option<ServerArtifact>>,
@@ -191,7 +198,7 @@ impl ServerBuildCtl {
         )
         .or_else(|| pending.as_ref().map(DeploymentResult::queued));
         Self {
-            project_slug: config.project_slug,
+            default_project_slug: config.project_slug,
             work_dir,
             pool,
             lfs_root,
@@ -208,6 +215,7 @@ impl ServerBuildCtl {
             deploy_result_dir,
             unavailable_reason,
             running: AtomicBool::new(false),
+            active_source: Mutex::new(None),
             last: Mutex::new(None),
             log: Mutex::new(Vec::new()),
             artifact: Mutex::new(artifact),
@@ -257,6 +265,8 @@ impl ServerBuildCtl {
         ServerBuildStatus {
             available: self.unavailable_reason.is_none(),
             unavailable_reason: self.unavailable_reason.clone(),
+            source_repo: self.default_project_slug.clone(),
+            source_branch: "main".to_string(),
             source_dir: self.work_dir.display().to_string(),
             out_dir: self.out_dir.display().to_string(),
             timeout_secs: self.timeout.as_secs(),
@@ -274,10 +284,38 @@ impl ServerBuildCtl {
         }
     }
 
+    async fn configured_source(&self) -> Result<(String, String)> {
+        let settings = service::get_settings(&self.pool).await?;
+        Ok(resolve_build_source(&settings, &self.default_project_slug))
+    }
+
+    async fn source_for_status(&self, running: bool) -> Result<(String, String)> {
+        if running {
+            if let Some(source) = self.active_source.lock().await.clone() {
+                return Ok(source);
+            }
+        }
+        self.configured_source().await
+    }
+
+    async fn status_for_source(
+        &self,
+        source_repo: String,
+        source_branch: String,
+    ) -> ServerBuildStatus {
+        let mut status = self.status().await;
+        status.source_repo = source_repo;
+        status.source_branch = source_branch;
+        status
+    }
+
     async fn status_for_session(&self, session: &Session) -> ApiResult<ServerBuildStatus> {
         let auth_at: Option<i64> = session.get("auth_at").await.map_err(anyhow::Error::from)?;
         let fresh = step_up_fresh(auth_at, Utc::now().timestamp());
         let mut status = self.status().await;
+        let (source_repo, source_branch) = self.source_for_status(status.running).await?;
+        status.source_repo = source_repo;
+        status.source_branch = source_branch;
         status.step_up_required = !fresh;
         if !fresh {
             status.source_dir.clear();
@@ -394,6 +432,14 @@ impl ServerBuildCtl {
                 "已有一次前后端构建在进行，请等待其结束"
             );
         }
+        let (source_repo, source_branch) = match self.configured_source().await {
+            Ok(source) => source,
+            Err(error) => {
+                self.running.store(false, Ordering::SeqCst);
+                return Err(error.into());
+            }
+        };
+        *self.active_source.lock().await = Some((source_repo.clone(), source_branch.clone()));
         *self.last.lock().await = Some(ServerBuildRecord {
             started_at: Utc::now().timestamp(),
             finished_at: None,
@@ -404,20 +450,24 @@ impl ServerBuildCtl {
         *self.log.lock().await = Vec::new();
         *self.deployment.lock().await = None;
         let ctl = Arc::clone(self);
+        let build_source_repo = source_repo.clone();
+        let build_source_branch = source_branch.clone();
         tokio::spawn(async move {
             let user_label = user_id.to_string();
-            if let Err(error) = ctl.execute().await {
+            if let Err(error) = ctl.execute(build_source_repo, build_source_branch).await {
                 tracing::warn!(%user_label, error = %format_args!("{error:#}"), "前后端构建失败");
                 ctl.finish(None, format!("\n{error:#}")).await;
             }
         });
-        Ok(self.status().await)
+        Ok(self.status_for_source(source_repo, source_branch).await)
     }
 
-    async fn execute(&self) -> Result<()> {
+    async fn execute(&self, source_repo: String, source_branch: String) -> Result<()> {
         let deadline = Instant::now() + self.timeout;
         let total_started = Instant::now();
-        let snapshot = self.prepare_main_snapshot(deadline).await?;
+        let snapshot = self
+            .prepare_snapshot(&source_repo, &source_branch, deadline)
+            .await?;
         let mut created = Vec::new();
         let built = self
             .build_snapshot(&snapshot, deadline, total_started, &mut created)
@@ -453,40 +503,45 @@ impl ServerBuildCtl {
         Ok(())
     }
 
-    async fn prepare_main_snapshot(&self, deadline: Instant) -> Result<PinnedSnapshot> {
+    async fn prepare_snapshot(
+        &self,
+        source_repo: &str,
+        source_branch: &str,
+        deadline: Instant,
+    ) -> Result<PinnedSnapshot> {
         let project = tokio::time::timeout(
             remaining(deadline)?,
-            crate::project::find_project_by_slug(&self.pool, &self.project_slug),
+            crate::project::find_project_by_slug(&self.pool, source_repo),
         )
         .await
         .context("查询构建仓库超时")??
-        .with_context(|| format!("构建仓库不存在：{}", self.project_slug))?;
+        .with_context(|| format!("构建仓库不存在：{source_repo}"))?;
         if project.archived_at.is_some() {
-            bail!("构建仓库已归档：{}", self.project_slug);
+            bail!("构建仓库已归档：{source_repo}");
         }
+        let ref_name = format!("refs/heads/{source_branch}");
         let commit = tokio::time::timeout(
             remaining(deadline)?,
-            worktree::resolve_ref(&self.pool, project.id, "refs/heads/main"),
+            worktree::resolve_ref(&self.pool, project.id, &ref_name),
         )
         .await
-        .context("解析 main 分支超时")??
-        .with_context(|| format!("构建仓库没有 main 分支：{}", self.project_slug))?;
+        .context("解析构建分支超时")??
+        .with_context(|| format!("构建仓库没有 {source_branch} 分支：{source_repo}"))?;
         let commit_hex = commit.to_hex();
         self.append_log(&format!(
-            "构建源：仓库 {} · 分支 main · 提交 {commit_hex}\n",
-            self.project_slug
+            "构建源：仓库 {source_repo} · 分支 {source_branch} · 提交 {commit_hex}\n",
         ))
         .await;
         worktree::ensure_within_limit(&self.pool, project.id, commit, worktree::MAX_WORKTREE_BYTES)
             .await
-            .context("main 工作树预检失败")?;
+            .context("构建工作树预检失败")?;
         let files = worktree::collect(&self.pool, project.id, commit, &self.lfs_root)
             .await
-            .context("读取 main 工作树失败")?;
+            .context("读取构建工作树失败")?;
         let total = worktree::total_bytes(&files);
         if total > worktree::MAX_WORKTREE_BYTES {
             bail!(
-                "main 工作树 {total} 字节超过上限 {}",
+                "{source_branch} 工作树 {total} 字节超过上限 {}",
                 worktree::MAX_WORKTREE_BYTES
             );
         }
@@ -495,7 +550,7 @@ impl ServerBuildCtl {
             || !files.contains_key("admin/package.json")
             || !files.contains_key("editor/package.json")
         {
-            bail!("main 工作树缺少 Cargo 或前端构建清单");
+            bail!("{source_branch} 工作树缺少 Cargo 或前端构建清单");
         }
         self.check_disk_space(Path::new("."))?;
         create_private_directory(&self.work_dir).await?;
@@ -531,11 +586,13 @@ impl ServerBuildCtl {
             }
         }
         self.append_log(&format!(
-            "main 快照已展开：{file_count} 个文件，{total} 字节\n"
+            "{source_branch} 快照已展开：{file_count} 个文件，{total} 字节\n"
         ))
         .await;
         Ok(PinnedSnapshot {
             path,
+            repository: source_repo.to_string(),
+            branch: source_branch.to_string(),
             commit: commit_hex,
             _guard: guard,
         })
@@ -633,7 +690,8 @@ impl ServerBuildCtl {
             size,
             sha256,
             built_at,
-            branch: Some("main".to_string()),
+            branch: Some(snapshot.branch.clone()),
+            repository: Some(snapshot.repository.clone()),
             commit: Some(snapshot.commit.clone()),
             dirty: Some(false),
             build_duration_secs: Some(build_duration_secs),
@@ -899,6 +957,7 @@ impl ServerBuildCtl {
         }
         drop(last);
         self.running.store(false, Ordering::SeqCst);
+        *self.active_source.lock().await = None;
     }
 }
 
@@ -1376,6 +1435,25 @@ fn artifact_filename(version: &str, host: &str) -> String {
     format!("kych-net-{version}-{host}-{}", Uuid::new_v4())
 }
 
+fn resolve_build_source(
+    settings: &crate::models::SiteSettings,
+    default_project: &str,
+) -> (String, String) {
+    let source_repo = settings.source_repo.trim();
+    let source_repo = if source_repo.is_empty() {
+        default_project.trim()
+    } else {
+        source_repo
+    };
+    let source_branch = settings.source_branch.trim();
+    let source_branch = if source_branch.is_empty() {
+        "main"
+    } else {
+        source_branch
+    };
+    (source_repo.to_string(), source_branch.to_string())
+}
+
 fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
     let metadata = out_dir.join(ARTIFACT_METADATA_FILE);
     let artifact = std::fs::read(&metadata)
@@ -1733,6 +1811,39 @@ mod tests {
     }
 
     #[test]
+    fn build_source_uses_settings_and_falls_back_to_defaults() {
+        let mut settings = crate::models::SiteSettings::default();
+        assert_eq!(
+            resolve_build_source(&settings, "KychNet"),
+            ("KychNet".to_string(), "main".to_string())
+        );
+
+        settings.source_repo = "  demo  ".to_string();
+        settings.source_branch = "  release/x  ".to_string();
+        assert_eq!(
+            resolve_build_source(&settings, "KychNet"),
+            ("demo".to_string(), "release/x".to_string())
+        );
+
+        settings.source_repo.clear();
+        settings.source_branch = "dev".to_string();
+        assert_eq!(
+            resolve_build_source(&settings, "KychNet"),
+            ("KychNet".to_string(), "dev".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn running_build_status_keeps_its_pinned_source() {
+        let ctl = ServerBuildCtl::new(ServerBuildConfig::default());
+        *ctl.active_source.lock().await = Some(("demo".to_string(), "release/x".to_string()));
+        assert_eq!(
+            ctl.source_for_status(true).await.unwrap(),
+            ("demo".to_string(), "release/x".to_string())
+        );
+    }
+
+    #[test]
     fn artifact_names_are_unique_and_reject_paths() {
         let first = artifact_filename("0.4.0", "x86_64-unknown-linux-gnu");
         let second = artifact_filename("0.4.0", "x86_64-unknown-linux-gnu");
@@ -1837,6 +1948,7 @@ mod tests {
             sha256: "0".repeat(64),
             built_at: 1,
             branch: Some("main".into()),
+            repository: Some("KychNet".into()),
             commit: Some("a".repeat(40)),
             dirty: Some(false),
             build_duration_secs: Some(12),
@@ -1956,6 +2068,7 @@ mod tests {
             sha256: "a".repeat(64),
             built_at: 1,
             branch: None,
+            repository: None,
             commit: None,
             dirty: None,
             build_duration_secs: None,
@@ -2049,6 +2162,7 @@ mod tests {
             sha256: request.sha256.clone(),
             built_at: request.requested_at,
             branch: None,
+            repository: None,
             commit: None,
             dirty: None,
             build_duration_secs: None,
@@ -2140,6 +2254,7 @@ mod tests {
             sha256: "a".repeat(64),
             built_at: 1,
             branch: None,
+            repository: None,
             commit: None,
             dirty: None,
             build_duration_secs: None,
@@ -2213,6 +2328,7 @@ mod tests {
             sha256: request.sha256.clone(),
             built_at: request.requested_at,
             branch: None,
+            repository: None,
             commit: None,
             dirty: None,
             build_duration_secs: None,
@@ -2256,6 +2372,7 @@ mod tests {
             sha256: "a".repeat(64),
             built_at: 1,
             branch: None,
+            repository: None,
             commit: None,
             dirty: None,
             build_duration_secs: None,

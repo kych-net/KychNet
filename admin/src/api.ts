@@ -50,6 +50,8 @@ export type SiteSettings = {
   icp_beian: string;
   police_beian: string;
   police_beian_code: string;
+  source_repo: string;
+  source_branch: string;
 };
 
 export type Invite = {
@@ -159,6 +161,7 @@ export type ServerArtifact = {
   sha256: string;
   built_at: number;
   branch?: string | null;
+  repository?: string | null;
   commit?: string | null;
   dirty?: boolean | null;
   /** Rust 后端编译耗时。 */
@@ -182,7 +185,10 @@ export type DeploymentResult = {
 export type ServerBuildStatus = {
   available: boolean;
   unavailable_reason: string | null;
-  /** 本次仓库 main 快照的隔离构建目录。 */
+  /** 本次构建实际使用的站内仓库与分支。 */
+  source_repo: string;
+  source_branch: string;
+  /** 本次仓库快照的隔离构建目录。 */
   source_dir: string;
   out_dir: string;
   timeout_secs: number;

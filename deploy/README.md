@@ -129,8 +129,8 @@ Origin 白名单的等值比较基准，写成已停用的域名会让管理端�
 | `ADMIN_URL` | `https://kych.net/管理/`（可省略） | 页面里「管理端」按钮的地址，允许带子路径；缺省由 `ADMIN_ORIGIN` 拼出 `/管理/` |
 | `WEBAUTHN_ORIGIN` | `https://kych.net` | WebAuthn 校验的 origin |
 | `WEBAUTHN_RP_ID` | `kych.net` | 通行密钥的绑定域，不要写成子域 |
-| `SERVER_BUILD_PROJECT` | `KychNet` | 站内源码仓库 slug；构建入口固定读取其 `refs/heads/main` |
-| `SERVER_BUILD_WORK_DIR` | `/opt/kych-net/server-build-worktrees` | main 提交的私有隔离快照目录，构建结束自动删除 |
+| `SERVER_BUILD_PROJECT` | `KychNet` | 默认站内源码仓库 slug；站点设置可覆盖，分支缺省为 `main` |
+| `SERVER_BUILD_WORK_DIR` | `/opt/kych-net/server-build-worktrees` | 所选提交的私有隔离快照目录，构建结束自动删除 |
 | `SERVER_BUILD_OUT_DIR` | `/opt/kych-net/server-builds` | 前后端产物、部署请求与部署结果目录 |
 | `SERVER_BUILD_CARGO` | `/opt/kych-net/rust/cargo/bin/cargo` | 服务账号可访问的 cargo 绝对路径 |
 | `SERVER_BUILD_RUSTC` | `/opt/kych-net/rust/cargo/bin/rustc` | 服务账号可访问的 rustc 绝对路径 |
@@ -226,12 +226,12 @@ install -m 644 deploy/systemd/kych-net-deploy.service /etc/systemd/system/kych-n
 systemctl daemon-reload
 ```
 
-构建不再读取 `/opt/kych-net-src` 或其他手工源码目录。`SERVER_BUILD_PROJECT`
-必须与站内仓库 slug 完全一致；每次触发时解析该仓库当前 `refs/heads/main`，
-钉住完整 commit OID，再导出私有工作树快照。Rust 后端、`admin`、`editor` 都从
-这一份快照构建，前端依次执行 `pnpm install --frozen-lockfile` 与 `pnpm build`，
-并注入 `VITE_API_BASE_URL=https://kych.net`。快照在构建结束后删除，Cargo target
-与 pnpm store 仍作为共享缓存复用。
+构建不再读取 `/opt/kych-net-src` 或其他手工源码目录。站点设置的“源代码仓库”和
+“分支”优先；两项留空时分别回退到 `SERVER_BUILD_PROJECT` 与 `main`。每次触发时解析
+所选仓库当前分支，钉住完整 commit OID，再导出私有工作树快照。Rust 后端、`admin`、
+`editor` 都从这一份快照构建，前端依次执行 `pnpm install --frozen-lockfile` 与
+`pnpm build`，并注入 `VITE_API_BASE_URL=https://kych.net`。快照在构建结束后删除，Cargo
+target 与 pnpm store 仍作为共享缓存复用。
 
 `.env` 使用本节前面的共享路径配置。`kych-net.service` 的 `ReadWritePaths` 必须包含
 `SERVER_BUILD_OUT_DIR`、`SERVER_BUILD_WORK_DIR`、`SERVER_BUILD_PNPM_STORE_DIR`、
@@ -239,7 +239,7 @@ systemctl daemon-reload
 快照、Cargo 缓存、pnpm store、产物目录和临时目录所在文件系统均需至少剩余 2 GiB。
 编译固定使用单任务以降低内存峰值，生产环境仍建议配置 cgroup 内存限额。
 
-> **信任边界**：开启自动部署后，`kych-net` 服务账号和它读取的站内 main 提交会被
+> **信任边界**：开启自动部署后，`kych-net` 服务账号和它读取的站内源码提交会被
 > root 部署器信任为“可以替换线上后端与前端”。部署器会拒绝符号链接、路径穿越、
 > 特殊归档条目、非 ELF 文件以及大小/摘要不匹配的产物，且不执行归档中的脚本；但服务
 > 账号被攻破仍可提交任意 ELF 与静态页面。只应启用本功能于受信任源码和已加固的服务

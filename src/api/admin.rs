@@ -98,7 +98,7 @@ pub(crate) async fn get_settings(
 pub(crate) async fn put_settings(
     State(state): State<AppState>,
     session: Session,
-    Json(site): Json<SiteSettings>,
+    Json(mut site): Json<SiteSettings>,
 ) -> ApiResult<Json<serde_json::Value>> {
     current_admin(&state, &session).await?;
     if site.site_name.trim().is_empty() || site.site_name.chars().count() > 64 {
@@ -127,6 +127,22 @@ pub(crate) async fn put_settings(
         || !site.police_beian_code.chars().all(|c| c.is_ascii_digit())
     {
         api_bail!("公安备案编号只能填写数字");
+    }
+    site.source_repo = site.source_repo.trim().to_string();
+    site.source_branch = site.source_branch.trim().to_string();
+    if !site.source_repo.is_empty() && !crate::project::valid_project_slug(&site.source_repo) {
+        api_bail!("源代码仓库必须是有效的站内项目名");
+    }
+    if !site.source_branch.is_empty() && !crate::project::valid_branch(&site.source_branch) {
+        api_bail!("源代码分支格式不正确");
+    }
+    if !site.source_repo.is_empty() {
+        let project = crate::project::find_project_by_slug(&state.pool, &site.source_repo)
+            .await?
+            .ok_or_else(|| ApiError::with_status(StatusCode::NOT_FOUND, "源代码仓库不存在"))?;
+        if project.archived_at.is_some() {
+            api_bail!("源代码仓库已归档");
+        }
     }
     service::save_settings(&state.pool, &site).await?;
     Ok(Json(json!({ "site": site })))
