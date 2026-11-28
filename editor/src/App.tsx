@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Content, type ContentFormat, type Project, type User } from "@admin/api";
+import { api, ApiError, type Content, type ContentFormat, type Project, type User } from "@admin/api";
 import type { PageLink } from "@admin/components/editorCompletions";
 import { PagePicker } from "./PagePicker";
 import { ProjectPicker } from "./project/ProjectPicker";
@@ -19,8 +19,12 @@ const FORMATS: ContentFormat[] = ["markdown", "html", "typst", "wikidot", "css",
 type Mode = "pages" | "projects";
 
 function initialTheme(): "light" | "dark" {
-  const saved = localStorage.getItem("kychnet-editor-theme");
-  if (saved === "light" || saved === "dark") return saved;
+  try {
+    const saved = localStorage.getItem("kychnet-editor-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // 存储被禁用时仍可使用默认主题。
+  }
   return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
@@ -42,6 +46,8 @@ export function App() {
   const vp = useVisualViewport();
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
   const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [authError, setAuthError] = useState("");
+  const [authAttempt, setAuthAttempt] = useState(0);
   const [mode, setMode] = useState<Mode>(initialMode);
 
   const [pages, setPages] = useState<Content[]>([]);
@@ -63,12 +69,31 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("kychnet-editor-theme", theme);
+    try {
+      localStorage.setItem("kychnet-editor-theme", theme);
+    } catch {
+      // 主题偏好写入失败不影响编辑器使用。
+    }
   }, [theme]);
 
   useEffect(() => {
-    api.me().then(setUser).catch(() => setUser(null));
-  }, []);
+    const controller = new AbortController();
+    setAuthError("");
+    api
+      .me(controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setUser(value);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) setUser(null);
+        else {
+          setUser(undefined);
+          setAuthError(error instanceof Error ? error.message : "无法连接服务器");
+        }
+      });
+    return () => controller.abort();
+  }, [authAttempt]);
 
   const loadPages = useCallback(async () => {
     setLoading(true);
@@ -266,7 +291,17 @@ export function App() {
 
   return (
     <div className="app" style={{ height: vp.height > 0 ? vp.height : "100dvh", top: vp.offsetTop }}>
-      {user === undefined && <Loading text="加载中…" />}
+      {user === undefined && !authError && <Loading text="加载中…" />}
+
+      {user === undefined && authError && (
+        <div className="splash login" role="alert">
+          <h1>暂时无法验证登录状态</h1>
+          <p>网络或服务器暂时不可用，请重试。{authError}</p>
+          <button type="button" className="btn btn-accent" onClick={() => setAuthAttempt((value) => value + 1)}>
+            重试
+          </button>
+        </div>
+      )}
 
       {user === null && (
         <div className="splash login">
@@ -314,6 +349,7 @@ export function App() {
             pages={pageLinks}
             onBack={onBack}
             onSaved={onSaved}
+            userId={user.id}
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           />

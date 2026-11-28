@@ -63,13 +63,14 @@ pub async fn read(
         return Ok(None);
     };
     drop(conn);
-    if lfs::is_pointer(&data) {
-        if let Some(object_oid) = lfs::pointer_oid(&data) {
-            let real = lfs::load(pool, lfs_root, project_id, &object_oid)
-                .await?
-                .with_context(|| format!("LFS 对象缺失：{object_oid}（引用自 {path}）"))?;
-            return Ok(Some((oid, real, true)));
-        }
+    if lfs::has_pointer_prefix(&data) {
+        let (object_oid, size) = lfs::pointer_info(&data)
+            .with_context(|| format!("LFS 指针非法（引用自 {path}）"))?
+            .context("LFS 指针缺少对象信息")?;
+        let real = lfs::load_expected(pool, lfs_root, project_id, &object_oid, Some(size))
+            .await?
+            .with_context(|| format!("LFS 对象缺失：{object_oid}（引用自 {path}）"))?;
+        return Ok(Some((oid, real, true)));
     }
     Ok(Some((oid, data, false)))
 }
@@ -97,15 +98,16 @@ pub async fn collect(
         }) {
             bail!("工作树路径包含非法段：{path:?}");
         }
-        if !lfs::is_pointer(data) {
+        if !lfs::has_pointer_prefix(data) {
             continue;
         }
-        if let Some(object_oid) = lfs::pointer_oid(data) {
-            let real = lfs::load(pool, lfs_root, project_id, &object_oid)
-                .await?
-                .with_context(|| format!("LFS 对象缺失：{object_oid}（引用自 {path}）"))?;
-            *data = real;
-        }
+        let (object_oid, size) = lfs::pointer_info(data)
+            .with_context(|| format!("LFS 指针非法（引用自 {path}）"))?
+            .context("LFS 指针缺少对象信息")?;
+        let real = lfs::load_expected(pool, lfs_root, project_id, &object_oid, Some(size))
+            .await?
+            .with_context(|| format!("LFS 对象缺失：{object_oid}（引用自 {path}）"))?;
+        *data = real;
     }
     Ok(files)
 }
@@ -135,14 +137,23 @@ pub async fn ensure_within_limit(
             }
             match entry {
                 TreeEntry::Dir(oid) => stack.push(oid),
-                TreeEntry::Blob(oid) => {
+                TreeEntry::Blob(oid) | TreeEntry::Executable(oid) | TreeEntry::Symlink(oid) => {
                     let object = store::require_object(&mut conn, project_id, oid).await?;
-                    let size = if lfs::is_pointer(&object.data) {
-                        lfs_size(&object.data).unwrap_or(object.data.len() as u64)
+                    if object.kind != super::object::ObjectKind::Blob {
+                        bail!("工作树条目 {oid} 不是 blob 对象");
+                    }
+                    let size = if lfs::has_pointer_prefix(&object.data) {
+                        lfs::pointer_size(&object.data)
+                            .with_context(|| format!("工作树中的 LFS 指针非法：{oid}"))?
+                            .context("LFS 指针缺少大小")?
                     } else {
                         object.data.len() as u64
                     };
-                    total = total.saturating_add(size);
+                    // 先检查单项，防止恶意 u64 声明值在加法中饱和后绕过限额。
+                    if size > max_bytes {
+                        bail!("工作树超过字节上限 {max_bytes}");
+                    }
+                    total = total.checked_add(size).context("工作树字节数溢出")?;
                     if total > max_bytes {
                         bail!("工作树超过字节上限 {max_bytes}");
                     }
@@ -153,13 +164,6 @@ pub async fn ensure_within_limit(
         }
     }
     Ok(total)
-}
-
-fn lfs_size(data: &[u8]) -> Option<u64> {
-    let text = std::str::from_utf8(data).ok()?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("size "))
-        .and_then(|value| value.trim().parse().ok())
 }
 
 #[cfg(test)]

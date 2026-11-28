@@ -69,12 +69,15 @@ const SESSION_TTL: time::Duration = time::Duration::hours(8);
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) pool: PgPool,
+    // 写锁连接会跨越整个构建与补偿，不能占用业务查询池。
+    pub(crate) content_lock_pool: PgPool,
     pub(crate) auth: Arc<Auth>,
     pub(crate) site_url: String,
     /// 管理端可点击地址（含 /管理/ 子路径）；与 admin_origin 分开，后者只能给 CORS 用。
     pub(crate) admin_url: String,
     pub(crate) limits: RateLimiter,
     pub(crate) trust_proxy_headers: bool,
+    pub(crate) trusted_proxy_cidrs: Vec<crate::rate::TrustedProxyCidr>,
     /// 预览 Markdown / Wikidot 时需要的字体与资源根目录。
     pub(crate) content_root: PathBuf,
     /// 管理端触发整站重建的协调器。构建独立成子进程跑，serve 自身
@@ -91,7 +94,6 @@ pub(crate) struct AppState {
     /// Tokio worker 与 PG 连接占满，连 TLS 握手都排不上队。
     pub(crate) archive_slots: Arc<tokio::sync::Semaphore>,
 }
-
 
 pub(crate) struct ApiError {
     error: anyhow::Error,
@@ -249,7 +251,9 @@ pub(crate) fn validate_username(username: &str) -> ApiResult<()> {
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || USERNAME_SPECIAL_CHARS.contains(&c));
     if !valid {
-        api_bail!("用户名需为 3-32 个字符,不能包含空白、控制字符或 / \\ . 等特殊符号(支持中文与 emoji)");
+        api_bail!(
+            "用户名需为 3-32 个字符,不能包含空白、控制字符或 / \\ . 等特殊符号(支持中文与 emoji)"
+        );
     }
     Ok(())
 }
@@ -279,31 +283,24 @@ pub(crate) fn limited(state: &AppState, key: &str, quota: (u32, u64)) -> ApiResu
     {
         let secs = retry_after.as_secs().max(1);
         tracing::warn!("限流拦截: {key}");
-        api_reject!(StatusCode::TOO_MANY_REQUESTS, "尝试过于频繁，请 {secs} 秒后重试");
+        api_reject!(
+            StatusCode::TOO_MANY_REQUESTS,
+            "尝试过于频繁，请 {secs} 秒后重试"
+        );
     }
     Ok(())
 }
 
 /// 取客户端 IP 作为限流 key 的一部分。
 ///
-/// 只有显式打开 `TRUST_PROXY_HEADERS` 才读 `X-Forwarded-For`：这个头任何人都能写，
-/// 在没有可信 CDN/反代改写它的部署里当成来源，等于让攻击者自己挑限流额度。
-/// 另外要注意，放到 Cloudflare/EdgeOne 后面时 `trust_proxy_headers = false`
-/// 会让所有请求共用同一个回源 IP，此时按 IP 的额度实际是全局限额，应按部署调整。
+/// 仅当直连对端属于可信网段时，从右向左取第一个不可信跳作为客户端 IP。
 pub(crate) fn client_ip(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> String {
-    if state.trust_proxy_headers {
-        if let Some(value) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-        {
-            if let Some(first) = value.split(',').next().map(str::trim) {
-                if !first.is_empty() {
-                    return first.to_ascii_lowercase();
-                }
-            }
-        }
-    }
-    peer.ip().to_string()
+    crate::rate::resolve_client_ip(
+        state.trust_proxy_headers,
+        &state.trusted_proxy_cidrs,
+        headers,
+        peer,
+    )
 }
 
 /// 登录相关接口统一的失败响应。
@@ -381,6 +378,20 @@ pub(crate) async fn require_project(
     }
 }
 
+pub(crate) async fn health(State(state): State<AppState>) -> Response {
+    match sqlx::query("SELECT 1").execute(&state.pool).await {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => {
+            tracing::debug!(%error, "健康检查失败");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "ok": false, "error": "数据库不可用" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn serve(cfg: Config) -> Result<()> {
     let pool = crate::db::connect(&cfg.database_url).await?;
     crate::db::migrate(&pool).await?;
@@ -397,6 +408,8 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 pool.clone(),
                 disk,
                 cfg.git_offload_min_objects,
+                cfg.git_offload_min_packs,
+                cfg.git_offload_min_pack_bytes,
                 cfg.git_offload_interval_secs,
             ),
             None => {
@@ -436,6 +449,11 @@ pub async fn serve(cfg: Config) -> Result<()> {
     ));
     server_build_ctl.clone().spawn_recovery();
     let build_queue = crate::workflow::queue::BuildQueue::start(build_ctl.clone());
+    let content_lock_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .context("创建内容写锁连接池失败")?;
 
     // 升级时的一次性清理：早期版本可能把 index.md / index.typ / index.svg
     // 存成网站根目录的独立内容，和主页 index.html 争夺根目录。规则收紧后
@@ -468,11 +486,13 @@ pub async fn serve(cfg: Config) -> Result<()> {
         .max(1);
     let state = AppState {
         pool,
+        content_lock_pool: content_lock_pool.clone(),
         auth,
         site_url: cfg.site_url.clone(),
         admin_url: cfg.admin_url.clone(),
         limits: RateLimiter::default(),
         trust_proxy_headers: cfg.trust_proxy_headers,
+        trusted_proxy_cidrs: cfg.trusted_proxy_cidrs.clone(),
         content_root: cfg.content_root.clone(),
         build_ctl: build_ctl.clone(),
         server_build_ctl,
@@ -514,10 +534,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
     // 来说远小于它换来的确定性。过期行由下面 spawn 的清理任务按 `ExpiredDeletion`
     // 每 5 分钟删一次。
     let session_store = PostgresStore::new(state.pool.clone());
-    session_store
-        .migrate()
-        .await
-        .context("会话表迁移失败")?;
+    session_store.migrate().await.context("会话表迁移失败")?;
     tokio::spawn(
         session_store
             .clone()
@@ -542,7 +559,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
     let wf_build_ctl = state.build_ctl.clone();
 
     let app = Router::new()
-        .route("/api/health", get(|| async { Json(json!({"ok": true})) }))
+        .route("/api/health", get(health))
         .route(
             "/.well-known/oauth-protected-resource",
             get(oauth::protected_resource),
@@ -727,8 +744,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
 
     // 工作流 runner API 与管理端中间件分开挂：runner 用 token 认证、不带浏览器
     // Origin，且日志分片可能超过管理端的 2 MiB 请求体上限。
-    let wf_state =
-        crate::workflow::build_state(wf_pool, wf_build_ctl, build_queue.clone());
+    let wf_state = crate::workflow::build_state(wf_pool, wf_build_ctl, build_queue.clone());
     crate::workflow::spawn_pruner(wf_state.clone());
     crate::workflow::dispatch::spawn_dispatcher(wf_state.clone(), wf_state.build_queue.clone());
     let app = app.nest("/api/runner", crate::workflow::router(wf_state));
@@ -736,14 +752,16 @@ pub async fn serve(cfg: Config) -> Result<()> {
     // MCP Streamable HTTP：鉴权由 MCP 自己按 OAuth access token 校验。
     let mcp_state = crate::mcp::KychMcp::new(
         state_pool_for_mcp.clone(),
-        cfg.content_root.clone(),
+        content_lock_pool,
         cfg.site_url.clone(),
         build_ctl.clone(),
+        build_queue.clone(),
     );
     let app = app.merge(crate::mcp::router(
         mcp_state,
         state_pool_for_mcp.clone(),
         cfg.trust_proxy_headers,
+        cfg.trusted_proxy_cidrs.clone(),
     ));
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
@@ -777,12 +795,13 @@ fn spawn_flow_pruner(pool: PgPool) {
     });
 }
 
-/// 定期把 PG 对象数超门槛的项目 offload 到磁盘。每轮先睡满间隔再扫，
-/// 启动阶段不抢资源。
+/// 定期把 PG 对象数超门槛或 pack 过多的项目 offload/合并到磁盘。
 fn spawn_auto_offloader(
     pool: PgPool,
     disk: &'static crate::git::disk::DiskStore,
     min_objects: usize,
+    min_packs: usize,
+    min_pack_bytes: u64,
     interval_secs: u64,
 ) {
     tokio::spawn(async move {
@@ -793,7 +812,15 @@ fn spawn_auto_offloader(
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            match crate::git::disk::auto_offload_sweep(&pool, disk, min_objects).await {
+            match crate::git::disk::auto_offload_sweep(
+                &pool,
+                disk,
+                min_objects,
+                min_packs,
+                min_pack_bytes,
+            )
+            .await
+            {
                 Ok(swept) if !swept.is_empty() => {
                     tracing::info!("本轮自动 offload 处理了 {} 个大仓库", swept.len());
                 }
@@ -814,7 +841,6 @@ mod tests {
         assert!(validate_username("🎉🎉🎉").is_ok());
         assert!(validate_username("あい_う").is_ok());
     }
-
 
     #[test]
     fn username_rejects_special_and_whitespace() {

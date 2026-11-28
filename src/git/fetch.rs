@@ -9,12 +9,11 @@
 //! - 只允许 http/https，拒绝 URL 内嵌凭证（避免凭证进日志）。
 //! - 目标主机必须是公网地址，阻断 SSRF 打内网；重定向直接拒绝，
 //!   否则第一次请求的域名校验会被 302 绕过。
-//! - DNS 解析结果与实际连接之间没有钉死（ureq 自己解析），理论上存在
-//!   DNS rebinding 窗口；配合公网校验 + 限流，个人站场景下风险可接受。
+//! - DNS 只解析一次，校验与 ureq 连接复用同一份 SocketAddr，消除 rebinding 窗口。
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::io::Read;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 use url::Url;
 
@@ -68,33 +67,27 @@ pub fn normalize_remote_url(raw: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-/// 拒绝解析到私网/本机地址的目标，阻断借导入功能探测内网的 SSRF。
-fn assert_public_host(url: &Url) -> Result<()> {
+/// 解析并校验目标，返回供连接直接使用的固定地址。
+fn resolve_public_host(url: &Url) -> Result<Vec<SocketAddr>> {
     let host = url.host_str().context("仓库地址缺少主机名")?;
-    if allow_private_hosts() {
-        return Ok(());
-    }
     let port = url
         .port_or_known_default()
         .unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
-    // 主机本身就是 IP 字面量时直接判定；域名则看解析结果。
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !is_public_ip(&ip) {
-            bail!("不允许导入指向内网或本机的仓库地址");
-        }
-        return Ok(());
-    }
-    let addrs: Vec<std::net::SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map_err(|error| anyhow!("仓库主机解析失败: {error}"))?
-        .collect();
+    let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        (host, port)
+            .to_socket_addrs()
+            .map_err(|error| anyhow!("仓库主机解析失败: {error}"))?
+            .collect()
+    };
     if addrs.is_empty() {
         bail!("仓库主机解析不到地址");
     }
-    if addrs.iter().any(|addr| !is_public_ip(&addr.ip())) {
+    if !allow_private_hosts() && addrs.iter().any(|addr| !is_public_ip(&addr.ip())) {
         bail!("不允许导入指向内网或本机的仓库地址");
     }
-    Ok(())
+    Ok(addrs)
 }
 
 /// 私有部署可以从内网 Git 服务器导入时显式打开；默认关闭，公网站点保持
@@ -128,7 +121,7 @@ fn is_public_ip(ip: &IpAddr) -> bool {
                     | [198, 18 | 19, ..]       // 基准测试
                     | [198, 51, 100, ..]       // TEST-NET-2
                     | [203, 0, 113, ..]        // TEST-NET-3
-                    | [224..=255, ..]          // 组播 / 广播
+                    | [224..=255, ..] // 组播 / 广播
             )
         }
         IpAddr::V6(v6) => {
@@ -159,7 +152,38 @@ fn is_public_ip(ip: &IpAddr) -> bool {
     }
 }
 
-fn http_agent() -> ureq::Agent {
+/// 只允许原 URL 的 host:port 使用已校验地址；代理或重定向引入新目标会失败。
+struct PinnedResolver {
+    netloc: String,
+    addrs: Vec<SocketAddr>,
+}
+
+impl ureq::Resolver for PinnedResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        if netloc != self.netloc {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "HTTP 连接目标与已校验仓库地址不一致",
+            ));
+        }
+        Ok(self.addrs.clone())
+    }
+}
+
+fn http_agent(url: &Url, addrs: Vec<SocketAddr>) -> ureq::Agent {
+    let host = url.host_str().unwrap_or_default();
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port = url
+        .port_or_known_default()
+        .unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
+    let resolver = PinnedResolver {
+        netloc: format!("{host}:{port}"),
+        addrs,
+    };
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout(FETCH_TIMEOUT)
@@ -167,6 +191,7 @@ fn http_agent() -> ureq::Agent {
         // 公网校验，因此禁掉；主流托管平台的 /info/refs 不需要重定向。
         .redirects(0)
         .user_agent(USER_AGENT)
+        .resolver(resolver)
         .build()
 }
 
@@ -261,12 +286,12 @@ fn parse_refs_advertisement(data: &[u8]) -> Result<RemoteInfo> {
 /// refs 协商：GET /info/refs?service=git-upload-pack（v0 广告）。
 pub fn fetch_refs_blocking(url: &str) -> Result<RemoteInfo> {
     let url = Url::parse(url)?;
-    assert_public_host(&url)?;
+    let addrs = resolve_public_host(&url)?;
     let endpoint = format!(
         "{}/info/refs?service=git-upload-pack",
         url.as_str().trim_end_matches('/')
     );
-    let response = http_agent()
+    let response = http_agent(&url, addrs)
         .get(&endpoint)
         // pack 与广告都是二进制/紧凑文本，显式关掉压缩，避免 ureq 的 gzip
         // 解压只作用于字符串入口、拿到的字节流却不是原始 pack。
@@ -280,7 +305,10 @@ pub fn fetch_refs_blocking(url: &str) -> Result<RemoteInfo> {
     parse_refs_advertisement(&body).map_err(|error| {
         // 个别托管平台会无视未带 Git-Protocol 头的请求，直接回 protocol v2
         // 广告；这种形态解析不出 service 行，点名提示方便排查。
-        if std::str::from_utf8(&body).unwrap_or("").contains("version 2") {
+        if std::str::from_utf8(&body)
+            .unwrap_or("")
+            .contains("version 2")
+        {
             anyhow!("远端仓库返回了不支持的协议版本（protocol v2）：{error:#}")
         } else {
             error
@@ -321,8 +349,8 @@ fn extract_pack(data: &[u8]) -> Result<Vec<u8>> {
         }
         let header = std::str::from_utf8(&data[pos..pos + 4])
             .map_err(|_| anyhow!("远端 pack 响应格式非法"))?;
-        let length = usize::from_str_radix(header, 16)
-            .map_err(|_| anyhow!("远端 pack 响应格式非法"))?;
+        let length =
+            usize::from_str_radix(header, 16).map_err(|_| anyhow!("远端 pack 响应格式非法"))?;
         match length {
             0 | 1 | 2 => {
                 pos += 4;
@@ -348,12 +376,12 @@ fn extract_pack(data: &[u8]) -> Result<Vec<u8>> {
 /// 全量拉取：以空仓库身份 want 全部分支顶点，一轮协商直接收 pack。
 pub fn fetch_pack_blocking(url: &str, wants: &[Oid], capabilities: &[String]) -> Result<Vec<u8>> {
     let url = Url::parse(url)?;
-    assert_public_host(&url)?;
+    let addrs = resolve_public_host(&url)?;
     if wants.is_empty() {
         bail!("没有要导入的分支");
     }
     let endpoint = format!("{}/git-upload-pack", url.as_str().trim_end_matches('/'));
-    let response = http_agent()
+    let response = http_agent(&url, addrs)
         .post(&endpoint)
         .set("Content-Type", "application/x-git-upload-pack-request")
         .set("Accept", "application/x-git-upload-pack-result")
@@ -385,6 +413,7 @@ pub async fn fetch_pack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ureq::Resolver;
 
     #[test]
     fn normalize_rejects_credentials_and_schemes() {
@@ -396,6 +425,22 @@ mod tests {
         assert!(normalize_remote_url("https://github.com/a/b?x=1").is_err());
         assert!(normalize_remote_url("ftp://github.com/a/b").is_err());
         assert!(normalize_remote_url("not a url").is_err());
+    }
+
+    #[test]
+    fn pinned_resolver_reuses_checked_addresses_and_rejects_other_targets() {
+        let checked: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let resolver = PinnedResolver {
+            netloc: "git.example.com:443".to_string(),
+            addrs: vec![checked],
+        };
+        assert_eq!(
+            resolver.resolve("git.example.com:443").unwrap(),
+            vec![checked]
+        );
+        // 即使 DNS 随后发生变化或重定向到内网，resolver 也不会重新解析。
+        assert!(resolver.resolve("git.example.com:80").is_err());
+        assert!(resolver.resolve("127.0.0.1:443").is_err());
     }
 
     #[test]
@@ -416,7 +461,9 @@ mod tests {
         ] {
             assert!(!is_public_ip(&ip.parse().unwrap()), "{ip} 不应算公网");
         }
-        assert!(is_public_ip(&"2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()));
+        assert!(is_public_ip(
+            &"2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()
+        ));
         for ip in ["::1", "fe80::1", "fc00::1", "ff02::1", "::ffff:127.0.0.1"] {
             assert!(!is_public_ip(&ip.parse().unwrap()), "{ip} 不应算公网");
         }
@@ -448,7 +495,11 @@ mod tests {
         assert_eq!(info.default_branch.as_deref(), Some("main"));
         assert!(info.capabilities.iter().any(|name| name == "multi_ack"));
         assert!(!info.capabilities.iter().any(|name| name == "ofs-delta"));
-        let names: Vec<&str> = info.branches.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = info
+            .branches
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
         assert_eq!(names, vec!["main", "dev"]);
     }
 

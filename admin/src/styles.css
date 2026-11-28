@@ -450,6 +450,18 @@ td button {
   font-size: 0.85rem;
 }
 
+.error-boundary {
+  max-width: 32rem;
+  margin: 15vh auto;
+  padding: 2rem;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.error-boundary h1 { margin-top: 0; }
+.error-boundary p { color: var(--muted); }
+
 .auth {
   max-width: 26rem;
   margin: 4rem auto;

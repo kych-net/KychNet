@@ -43,12 +43,16 @@ export function ProjectShell({
 }) {
   const isDesktop = useMediaQuery("(min-width: 900px)");
   const [refName, setRefName] = useState(initialRef || project.default_branch);
+  const refNameRef = useRef(refName);
+  refNameRef.current = refName;
   const [refs, setRefs] = useState<ProjectRefs | null>(null);
   const [tab, setTab] = useState<Tab>(() => {
     const value = new URLSearchParams(window.location.search).get("tab");
     return TABS.some((item) => item.key === value) ? (value as Tab) : "files";
   });
   const [changes, setChanges] = useState<ChangeMap>({});
+  const changesRef = useRef<ChangeMap>({});
+  changesRef.current = changes;
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -76,6 +80,7 @@ export function ProjectShell({
 
   const applyChanges = useCallback(
     (next: ChangeMap) => {
+      changesRef.current = next;
       setChanges(next);
       persistChanges(draftKey(project.id, refName), next);
     },
@@ -105,7 +110,9 @@ export function ProjectShell({
   // ref 变化时：换一桶本地草稿、重新取引用概览。
   useEffect(() => {
     const token = ++refsEpoch.current;
-    setChanges(loadChanges(draftKey(project.id, refName)));
+    const loaded = loadChanges(draftKey(project.id, refName));
+    changesRef.current = loaded;
+    setChanges(loaded);
     void loadRefs(token);
   }, [refName, project.id, loadRefs]);
 
@@ -202,6 +209,7 @@ export function ProjectShell({
         if (!ok) return;
         flushPersist();
       }
+      refNameRef.current = next;
       setRefName(next);
       setOpenPath(null);
       setOpenFile(null);
@@ -297,13 +305,58 @@ export function ProjectShell({
   const renameFile = useCallback(
     async (to: string) => {
       if (!openPath) return;
-      await api.moveProjectFile(project.id, { ref: refName, from: openPath, to });
-      discard([openPath]);
-      setOpenPath(to);
-      notify("文件已移动");
-      await refresh();
+      if (changesRef.current[to]) {
+        setError(`目标路径已有未提交改动：${to}`);
+        return;
+      }
+      // move 只提交服务端原文；本地编辑必须迁移到新路径，不能顺手丢弃。
+      // 请求失败时不做任何清理，用户可直接重试。
+      const sourceKey = draftKey(project.id, refName);
+      const openToken = openEpoch.current;
+      const result = await api.moveProjectFile(project.id, { ref: refName, from: openPath, to });
+      // 若请求期间切走，changesRef 已属于新分支；从原分支草稿桶读取并迁移。
+      const next = refNameRef.current === refName
+        ? { ...changesRef.current }
+        : loadChanges(sourceKey);
+      const existing = next[openPath];
+      if (existing && next[to]) {
+        if (refNameRef.current !== refName) {
+          persistChanges(sourceKey, next);
+          flushPersist();
+        } else {
+          applyChanges(next);
+        }
+        setError(`目标路径已有未提交改动：${to}；服务端文件已移动，源路径改动仍保留在本地，请先处理冲突`);
+        notify("文件已移动，但本地草稿存在路径冲突");
+        if (refNameRef.current === refName) await loadRefs(++refsEpoch.current);
+        return;
+      }
+      if (existing) next[to] = { ...existing, path: to, baseOid: result.item.oid };
+      delete next[openPath];
+      // 若用户已切到别的 ref，只更新原分支草稿桶，不污染当前工作区。
+      if (refNameRef.current !== refName) {
+        persistChanges(sourceKey, next);
+        flushPersist();
+        notify("文件已移动，未提交改动已保留在原分支");
+        return;
+      }
+      applyChanges(next);
+      flushPersist();
+      if (openEpoch.current === openToken) {
+        setOpenPath(to);
+        setOpenFile({
+          path: to,
+          content: openFile?.content ?? existing?.base ?? "",
+          oid: result.item.oid,
+          isNew: false,
+        });
+        setError("");
+        setRefreshKey((value) => value + 1);
+      }
+      notify(existing ? "文件已移动，未提交改动已保留" : "文件已移动");
+      await loadRefs(++refsEpoch.current);
     },
-    [openPath, project.id, refName, discard, notify, refresh],
+    [openPath, openFile, project.id, refName, applyChanges, notify, loadRefs],
   );
 
   const deleteFile = useCallback(

@@ -64,7 +64,10 @@ pub(crate) struct ContentsQuery {
 
 impl ContentsQuery {
     fn wants_summary(&self) -> bool {
-        matches!(self.summary.as_deref(), Some("1") | Some("true") | Some("yes"))
+        matches!(
+            self.summary.as_deref(),
+            Some("1") | Some("true") | Some("yes")
+        )
     }
 }
 
@@ -179,21 +182,33 @@ pub(crate) async fn save_content(
         crate::svg::validate_svg(req.body.as_bytes())?;
     }
     let existing = if let Some(id) = req.id {
+        service::find_content_by_id(&state.pool, id).await?
+    } else {
+        service::find_content_by_slug(&state.pool, &slug).await?
+    };
+    let content_id = req.id.or(existing.as_ref().map(|content| content.id));
+    let mut lock_slugs = vec![slug.as_str()];
+    if let Some(previous) = &existing {
+        lock_slugs.push(previous.slug.as_str());
+    }
+    let _write_lock =
+        service::lock_content_write(&state.content_lock_pool, content_id, &lock_slugs).await?;
+    let existing = if let Some(id) = req.id {
         Some(
             service::find_content_by_id(&state.pool, id)
                 .await?
                 .context("内容不存在")?,
         )
     } else {
-        None
+        service::find_content_by_slug(&state.pool, &slug).await?
     };
     if let Some(existing) = &existing {
         if existing.slug == service::HOME_SLUG && slug != service::HOME_SLUG {
             api_reject!(StatusCode::FORBIDDEN, "网站主页路径不能修改");
         }
     }
-    let content = if let Some(id) = req.id {
-        service::update_content(
+    let (content, previous, new_revision) = if let Some(id) = req.id {
+        service::update_content_with_previous(
             &state.pool,
             id,
             &slug,
@@ -206,7 +221,7 @@ pub(crate) async fn save_content(
         )
         .await?
     } else {
-        service::upsert_content(
+        service::upsert_content_with_previous(
             &state.pool,
             &slug,
             format.as_str(),
@@ -218,16 +233,77 @@ pub(crate) async fn save_content(
         )
         .await?
     };
+    let rollback = save_rollback(previous, &content, new_revision);
 
-    // 保存后立即编译当前页；若改过路径，顺带删除旧路径产物。
-    let old_slug = existing.as_ref().map(|content| content.slug.as_str());
+    // 构建子进程必须读到已提交的正文；失败时恢复写前快照并重排构建，
+    // 不能留下「API 报错但数据库/线上产物一半已更新」的状态。
+    let old_slug = match &rollback {
+        service::ContentRollback::Updated { before, .. } => Some(before.slug.as_str()),
+        _ => None,
+    };
     if let Err(error) = state.build_ctl.build_page(&content.slug, old_slug).await {
-        return Err(ApiError::with_status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("内容已保存，但自动编译失败：{error}"),
-        ));
+        return Err(compensate_build_failure(&state, &rollback, &error).await);
     }
     Ok(Json(json!({ "item": content })))
+}
+
+fn save_rollback(
+    previous: Option<crate::models::Content>,
+    after: &crate::models::Content,
+    new_revision: Option<i32>,
+) -> service::ContentRollback {
+    match previous {
+        Some(before) => service::ContentRollback::Updated {
+            before,
+            after: after.clone(),
+            new_revision,
+        },
+        None => service::ContentRollback::New(after.clone()),
+    }
+}
+
+/// 构建失败后的补偿：恢复数据库，并把最新数据库状态交给整站队列重建。
+async fn compensate_build_failure(
+    state: &AppState,
+    rollback: &service::ContentRollback,
+    error: &anyhow::Error,
+) -> ApiError {
+    tracing::error!(%error, "内容自动编译失败，开始补偿");
+    let busy = crate::workflow::queue::is_build_busy(error);
+    let status = if busy {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    match service::rollback_content(&state.pool, rollback).await {
+        Ok(true) => {
+            state.build_queue.enqueue();
+            ApiError::with_status(
+                status,
+                if busy {
+                    "构建繁忙，保存失败；原内容已恢复并重新排队构建"
+                } else {
+                    "自动编译失败，保存失败；原内容已恢复并重新排队构建"
+                },
+            )
+        }
+        Ok(false) => {
+            // 后续修改优先保留，绝不能为了补偿本次失败而覆盖它。
+            state.build_queue.enqueue();
+            ApiError::with_status(
+                StatusCode::CONFLICT,
+                "保存失败；内容已有后续修改，已保留并重新排队构建",
+            )
+        }
+        Err(rollback_error) => {
+            tracing::error!(%rollback_error, "内容写入补偿失败");
+            state.build_queue.enqueue();
+            ApiError::with_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "保存失败且补偿未完成，已排队重建，请检查构建状态",
+            )
+        }
+    }
 }
 
 pub(crate) async fn delete_content(
@@ -236,24 +312,26 @@ pub(crate) async fn delete_content(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     current_user(&state, &session).await?;
-    let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM contents WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
-    if slug.as_deref() == Some(service::HOME_SLUG) {
+    let Some(existing) = service::find_content_by_id(&state.pool, id).await? else {
+        // 保持原接口的幂等删除语义：不存在的 id 同样返回 204。
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let _write_lock =
+        service::lock_content_write(&state.content_lock_pool, Some(id), &[&existing.slug]).await?;
+    let Some(existing) = service::find_content_by_id(&state.pool, id).await? else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    if existing.slug == service::HOME_SLUG {
         api_reject!(StatusCode::FORBIDDEN, "网站主页不能删除，只能编辑");
     }
-    sqlx::query("DELETE FROM contents WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
-    if let Some(slug) = slug {
-        if let Err(error) = state.build_ctl.build_page(&slug, None).await {
-            return Err(ApiError::with_status(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("内容已删除，但清理产物失败：{error}"),
-            ));
-        }
+    let Some(snapshot) = service::delete_content_snapshot(&state.pool, id).await? else {
+        // 并发删除也保持幂等语义。
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let deleted_slug = snapshot.content.slug.clone();
+    let rollback = service::ContentRollback::Deleted(snapshot);
+    if let Err(error) = state.build_ctl.build_page(&deleted_slug, None).await {
+        return Err(compensate_build_failure(&state, &rollback, &error).await);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -274,15 +352,15 @@ pub(crate) async fn content_revisions(
     let items: Vec<serde_json::Value> =
         crate::history::list_revisions(&state.pool, id, page.limit(), page.offset())
             .await?
-        .into_iter()
-        .map(|revision| {
-            let mut value = json!(revision);
-            if let Some(object) = value.as_object_mut() {
-                object.insert("is_current".to_string(), json!(revision.seq == rev_seq));
-            }
-            value
-        })
-        .collect();
+            .into_iter()
+            .map(|revision| {
+                let mut value = json!(revision);
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("is_current".to_string(), json!(revision.seq == rev_seq));
+                }
+                value
+            })
+            .collect();
     Ok(Json(json!({ "items": items, "current_seq": rev_seq })))
 }
 
@@ -327,18 +405,40 @@ pub(crate) async fn content_revision_revert(
     Path((id, seq)): Path<(Uuid, i32)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     current_user(&state, &session).await?;
-    let (content, old_slug) = crate::history::revert(&state.pool, id, seq)
+    let current = service::find_content_by_id(&state.pool, id)
+        .await?
+        .context("内容不存在")?;
+    let target_slug: String =
+        sqlx::query_scalar("SELECT slug FROM content_revisions WHERE content_id = $1 AND seq = $2")
+            .bind(id)
+            .bind(seq)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|error| ApiError::with_status(StatusCode::NOT_FOUND, format!("{error}")))?;
+    let _write_lock = service::lock_content_write(
+        &state.content_lock_pool,
+        Some(id),
+        &[&current.slug, &target_slug],
+    )
+    .await?;
+    let reverted = service::revert_content_with_previous(&state.pool, id, seq)
         .await
         .map_err(|error| ApiError::with_status(StatusCode::NOT_FOUND, format!("{error}")))?;
+    let rollback = service::ContentRollback::Updated {
+        before: reverted.before,
+        after: reverted.content.clone(),
+        new_revision: None,
+    };
     // 回滚恢复了旧路径时，旧路径的产物要一并删除。
-    let remove = (old_slug != content.slug).then_some(old_slug.as_str());
-    if let Err(error) = state.build_ctl.build_page(&content.slug, remove).await {
-        return Err(ApiError::with_status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("已回滚，但自动编译失败：{error}"),
-        ));
+    let remove = (reverted.old_slug != reverted.content.slug).then_some(reverted.old_slug.as_str());
+    if let Err(error) = state
+        .build_ctl
+        .build_page(&reverted.content.slug, remove)
+        .await
+    {
+        return Err(compensate_build_failure(&state, &rollback, &error).await);
     }
-    Ok(Json(json!({ "item": content })))
+    Ok(Json(json!({ "item": reverted.content })))
 }
 
 /// 校验并规整页面自定义 <head> 内容。
@@ -359,4 +459,51 @@ fn validate_page_head(raw: &str) -> anyhow::Result<String> {
         anyhow::bail!("自定义 head 超过 {} KiB 上限", MAX_HEAD_BYTES / 1024);
     }
     Ok(trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn content(id: u128, slug: &str, body: &str) -> crate::models::Content {
+        crate::models::Content {
+            id: uuid::Uuid::from_u128(id),
+            slug: slug.into(),
+            short_uuid: "abcdefgh".into(),
+            format: "markdown".into(),
+            body: body.into(),
+            published: true,
+            head: String::new(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            rev_seq: 1,
+        }
+    }
+
+    #[test]
+    fn save_rollback_distinguishes_insert_and_update() {
+        let after = content(1, "new.html", "new");
+        assert!(matches!(
+            save_rollback(None, &after, None),
+            service::ContentRollback::New(_)
+        ));
+        let before = content(1, "old.html", "old");
+        assert!(matches!(
+            save_rollback(Some(before), &after, Some(2)),
+            service::ContentRollback::Updated {
+                new_revision: Some(2),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn page_head_validation_keeps_existing_contract() {
+        assert_eq!(
+            validate_page_head("  <meta name='x'>  ").unwrap(),
+            "<meta name='x'>"
+        );
+        assert!(validate_page_head("</head><script>").is_err());
+        assert!(validate_page_head(&"x".repeat(32 * 1024 + 1)).is_err());
+    }
 }

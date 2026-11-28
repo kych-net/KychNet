@@ -477,7 +477,9 @@ async fn copy_tree_snapshot(
                 for entry in tree.entries.values() {
                     match entry {
                         crate::git::object::TreeEntry::Dir(child)
-                        | crate::git::object::TreeEntry::Blob(child) => stack.push(*child),
+                        | crate::git::object::TreeEntry::Blob(child)
+                        | crate::git::object::TreeEntry::Executable(child)
+                        | crate::git::object::TreeEntry::Symlink(child) => stack.push(*child),
                         // gitlink 的 OID 是外部仓库的提交，对象库中不存在；
                         // 条目本身会随 tree 原样复制，不展开遍历。
                         crate::git::object::TreeEntry::Gitlink(_) => {}
@@ -1043,7 +1045,11 @@ pub async fn list_tags(pool: &PgPool, project_id: Uuid) -> Result<Vec<TagInfo>> 
                     peeled,
                     Some(target.to_hex()),
                     msg.trim().to_string(),
-                    if tagger.is_empty() { "未知".to_string() } else { tagger },
+                    if tagger.is_empty() {
+                        "未知".to_string()
+                    } else {
+                        tagger
+                    },
                     created_at,
                 )
             }
@@ -1307,13 +1313,18 @@ pub async fn write_file_bytes(
     }
     get_project(pool, project_id).await?.context("项目不存在")?;
 
-    // LFS 落盘在事务外完成：它自己要用 pool 取连接，避免和 lock_project
-    // 持有的事务互相等连接。万一事务回滚，留下的孤儿对象由 gc 清理。
+    let mut tx = pool.begin().await?;
+    lock_project(&mut tx, project_id).await?;
+
+    // LFS 与随后的 Git 指针提交共用同一把项目锁，GC 不可能在两步之间
+    // 把尚未被指针引用的新对象当不可达对象删除。
+    let mut pending_lfs = None;
     let blob_bytes = if is_text(data) {
         data.to_vec()
     } else {
         let oid = hex::encode(Sha256::digest(data));
-        lfs::store(pool, lfs_root, project_id, &oid, data).await?;
+        pending_lfs =
+            Some(lfs::store_in_transaction(&mut tx, lfs_root, project_id, &oid, data).await?);
         format!(
             "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
             data.len()
@@ -1321,8 +1332,6 @@ pub async fn write_file_bytes(
         .into_bytes()
     };
 
-    let mut tx = pool.begin().await?;
-    lock_project(&mut tx, project_id).await?;
     let parent = store::resolve_branch(&mut tx, project_id, branch).await?;
     let existing_oid = match parent {
         Some(commit) => tree::find_blob_oid(&mut tx, project_id, commit, path).await?,
@@ -1371,6 +1380,9 @@ pub async fn write_file_bytes(
     .await?;
 
     tx.commit().await?;
+    if let Some(pending) = pending_lfs {
+        pending.commit();
+    }
     // 提交后再失效一次：堵住「提交前失效 → 并发 fetch 用旧 ref 重建缓存」的窗口。
     if let Err(error) = store::invalidate_project_caches(project_id) {
         tracing::warn!(%error, "提交后作废项目缓存失败");
@@ -1437,7 +1449,8 @@ pub async fn commit_changes(
                 Some(old_oid),
             ));
         } else {
-            let existing_paths: std::collections::BTreeSet<String> = files.keys().cloned().collect();
+            let existing_paths: std::collections::BTreeSet<String> =
+                files.keys().cloned().collect();
             ensure_no_output_conflict(&change.path, &existing_paths)?;
             let content = change.content.as_deref().unwrap_or_default();
             let blob = tree::write_blob(&mut tx, project_id, content.as_bytes()).await?;
@@ -2287,10 +2300,8 @@ pub async fn blame(
         .enumerate()
         .map(|(index, text)| {
             let oid = owners[index].clone().unwrap_or_else(|| last_commit.clone());
-            let (author_name, message, committed_at) = infos
-                .get(&oid)
-                .cloned()
-                .unwrap_or_else(|| fallback.clone());
+            let (author_name, message, committed_at) =
+                infos.get(&oid).cloned().unwrap_or_else(|| fallback.clone());
             BlameLine {
                 line: index + 1,
                 commit: oid,
@@ -2328,34 +2339,25 @@ pub async fn snapshots(pool: &PgPool) -> Result<Vec<ProjectSnapshot>> {
     let mut conn = pool.acquire().await?;
     let mut snapshots = Vec::new();
     for project in projects {
-        let result: Result<Option<ProjectSnapshot>> = async {
-            let Some(commit) =
-                store::resolve_branch(&mut conn, project.id, &project.default_branch).await?
-            else {
-                return Ok(None);
-            };
-            let files = tree::read_files(&mut conn, project.id, commit).await?;
-            let committed_at = store::commit_time(&mut conn, project.id, commit)
-                .await?
-                .unwrap_or(project.updated_at);
-            Ok(Some(ProjectSnapshot {
-                project: project.clone(),
-                files,
-                commit,
-                committed_at,
-            }))
-        }
-        .await;
-        match result {
-            Ok(Some(snapshot)) => snapshots.push(snapshot),
-            Ok(None) => {}
-            // 单个坏仓库不能永久毒化整站构建；保留其它项目继续构建。
-            Err(error) => tracing::warn!(
-                project = %project.slug,
-                %error,
-                "项目快照读取失败，跳过该项目"
-            ),
-        }
+        let Some(commit) = store::resolve_branch(&mut conn, project.id, &project.default_branch)
+            .await
+            .with_context(|| format!("读取项目 {} 的分支失败", project.slug))?
+        else {
+            continue;
+        };
+        let files = tree::read_files(&mut conn, project.id, commit)
+            .await
+            .with_context(|| format!("读取项目 {} 的文件树失败", project.slug))?;
+        let committed_at = store::commit_time(&mut conn, project.id, commit)
+            .await
+            .with_context(|| format!("读取项目 {} 的提交时间失败", project.slug))?
+            .unwrap_or(project.updated_at);
+        snapshots.push(ProjectSnapshot {
+            project,
+            files,
+            commit,
+            committed_at,
+        });
     }
     Ok(snapshots)
 }
@@ -2421,10 +2423,9 @@ mod tests {
     fn lfs_pointers_are_collected_and_deduplicated() {
         use crate::git::object::{Object, ObjectKind};
         let oid = "b435436345666e81778e90daa2d85cd1a13a4a27543f764cc7ac8815dbab1801";
-        let pointer = format!(
-            "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4286\n"
-        )
-        .into_bytes();
+        let pointer =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4286\n")
+                .into_bytes();
         let objects = vec![
             Object {
                 kind: ObjectKind::Blob,

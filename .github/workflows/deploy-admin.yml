@@ -7,11 +7,13 @@ on:
     branches: [main]
     paths:
       - 'admin/**'
-      # workflow 自身也要算进触发路径，否则改这个文件不会重新发布。
+      # 发布脚本与 workflow 自身也要算进触发路径。
+      - 'deploy/publish-static.py'
       - '.github/workflows/deploy-admin.yml'
   pull_request:
     paths:
       - 'admin/**'
+      - 'deploy/publish-static.py'
   workflow_dispatch:
 
 # 同一分支的发布串行执行，避免两次 push 的 rsync 交错覆盖。
@@ -80,34 +82,33 @@ jobs:
           name: admin-dist
           path: dist
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
-          cache-dependency-path: admin/pnpm-lock.yaml
-
-      # appleboy/rsync-action 并不存在（会直接 404 让流水线挂掉），
-      # 社区实际在用的是 burnett01/rsync-deployments。
-      - name: 同步到源站
-        uses: burnett01/rsync-deployments@7.0.1
-        with:
-          # --delete 清掉上一版带 hash 的旧 chunk；index.html 是 no-cache，
-          # 用户刷新即拿到新版本，不会有长期指针。
-          switches: -avzr --delete --delete-delay
-          path: dist/
-          remote_path: ${{ secrets.DEPLOY_PATH }}
-          remote_host: ${{ secrets.DEPLOY_HOST }}
-          remote_user: ${{ secrets.DEPLOY_USER }}
-          remote_key: ${{ secrets.DEPLOY_SSH_KEY }}
-
-      - name: 校验线上版本
+      # 先同步到独立暂存目录，再用 renameat2 原子交换整个目录。
+      - name: 原子发布到源站
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
-          sleep 2
-          curl -sS --max-time 20 "https://kych.net/管理/" | grep -oE 'index-[A-Za-z0-9_-]+\.js' > /tmp/live.txt || true
-          grep -oE 'index-[A-Za-z0-9_-]+\.js' dist/index.html > /tmp/built.txt || true
-          echo "构建产物: $(cat /tmp/built.txt)"
-          echo "线上引用: $(cat /tmp/live.txt)"
+          set -euo pipefail
+          target=/opt/kych-admin
+          release=/opt/kych-releases/admin-${{ github.run_id }}-${{ github.run_attempt }}
+          key=$(mktemp)
+          known_hosts=$(mktemp)
+          trap 'rm -f "$key" "$known_hosts"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key"
+          chmod 600 "$key"
+          ssh-keyscan -T 20 -H "$DEPLOY_HOST" > "$known_hosts" 2>/dev/null
+          test -s "$known_hosts"
+          ssh_options=(-i "$key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts")
+          destination="$DEPLOY_USER@$DEPLOY_HOST"
+          ssh "${ssh_options[@]}" "$destination" "install -d -m 755 '$release'"
+          rsync -az --delete -e "ssh ${ssh_options[*]}" dist/ "$destination:$release/"
+          ssh "${ssh_options[@]}" "$destination" \
+            "sudo -n /usr/bin/python3 /usr/local/libexec/kychnet-publish-static.py '$target' '$release'"
+          local_index=$(sha256sum dist/index.html)
+          remote_index=$(ssh "${ssh_options[@]}" "$destination" "sha256sum '$target/index.html'")
+          [[ ${local_index%% *} == "${remote_index%% *}" ]] || {
+            echo "源站 index.html 与构建产物不一致" >&2
+            exit 1
+          }
+          echo "原子发布完成：$target"

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { CodeEditor } from "@admin/components/CodeEditor";
 import { api } from "@admin/api";
@@ -60,6 +60,9 @@ export function FileEditor({
   const [renaming, setRenaming] = useState(false);
   const [history, setHistory] = useState<FileHistoryEntry[]>([]);
   const [blame, setBlame] = useState<BlameResult | null>(null);
+  const [panelBusy, setPanelBusy] = useState(false);
+  const panelGen = useRef(0);
+  const panelAbort = useRef<AbortController | null>(null);
 
   // 切换文件时父组件先清空 file 再异步取内容。这里保留上一份快照，
   // 让 CodeMirror 实例（滚动 / undo / 光标）在加载期间不被卸载，
@@ -71,7 +74,11 @@ export function FileEditor({
 
   const path = shown?.path ?? "";
   useEffect(() => {
+    panelGen.current += 1;
+    panelAbort.current?.abort();
+    panelAbort.current = null;
     setPanel(null);
+    setPanelBusy(false);
     clearError();
     setMessage("");
     setRenameTo(path);
@@ -79,6 +86,11 @@ export function FileEditor({
     setBlame(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, refName]);
+
+  useEffect(() => () => {
+    panelGen.current += 1;
+    panelAbort.current?.abort();
+  }, []);
 
   const localDiff = useMemo(
     () => diffText(shown?.content ?? "", loading ? (shown?.content ?? "") : draft),
@@ -88,23 +100,44 @@ export function FileEditor({
   const value = loading ? (shown?.content ?? "") : draft;
 
   const openPanel = async (next: Exclude<Panel, null>) => {
+    const gen = ++panelGen.current;
+    panelAbort.current?.abort();
+    panelAbort.current = null;
     if (panel === next) {
       setPanel(null);
+      setPanelBusy(false);
       return;
     }
     setPanel(next);
     clearError();
-    if (!path || loading) return;
-    await run(async () => {
+    setPanelBusy(false);
+    if (!path || loading || next === "diff") return;
+    const controller = new AbortController();
+    panelAbort.current = controller;
+    setPanelBusy(true);
+    try {
       if (next === "history") {
-        const res = await api.fileHistory(projectId, refName, path, 60);
+        const res = await api.fileHistory(projectId, refName, path, 60, controller.signal);
+        if (gen !== panelGen.current) return;
         setHistory(res.items);
-      } else if (next === "blame") {
-        const res = await api.blame(projectId, refName, path);
+      } else {
+        const res = await api.blame(projectId, refName, path, controller.signal);
+        if (gen !== panelGen.current) return;
         setBlame(res.item);
       }
-    });
+    } catch (e) {
+      if (gen === panelGen.current && !controller.signal.aborted) setError(errText(e));
+    } finally {
+      if (gen === panelGen.current) setPanelBusy(false);
+    }
   };
+
+  const cancelPanel = useCallback(() => {
+    panelGen.current += 1;
+    panelAbort.current?.abort();
+    panelAbort.current = null;
+    setPanelBusy(false);
+  }, []);
 
   const quickCommit = async () => {
     if (!message.trim()) {
@@ -114,6 +147,7 @@ export function FileEditor({
     await run(async () => {
       await onQuickCommit(message.trim());
       setMessage("");
+      cancelPanel();
       setPanel(null);
     });
   };
@@ -148,6 +182,8 @@ export function FileEditor({
     });
     if (!ok) return;
     onDiscard();
+    cancelPanel();
+    setPanel(null);
     clearError();
   };
 
@@ -204,7 +240,7 @@ export function FileEditor({
         <button type="button" className={`pv-tab${panel === "diff" ? " is-active" : ""}`} aria-pressed={panel === "diff"} disabled={loading} onClick={() => void openPanel("diff")}>差异{localDiff.additions + localDiff.deletions > 0 ? ` (${localDiff.additions + localDiff.deletions})` : ""}</button>
         <button type="button" className={`pv-tab${panel === "history" ? " is-active" : ""}`} aria-pressed={panel === "history"} disabled={loading} onClick={() => void openPanel("history")}>文件历史</button>
         <button type="button" className={`pv-tab${panel === "blame" ? " is-active" : ""}`} aria-pressed={panel === "blame"} disabled={loading} onClick={() => void openPanel("blame")}>逐行追溯</button>
-        <button type="button" className="pv-tab" disabled={loading || !changed || readOnly} onClick={() => { onDraft(shown?.content ?? ""); setPanel(null); }}>撤销本地改动</button>
+        <button type="button" className="pv-tab" disabled={loading || !changed || readOnly} onClick={() => { onDraft(shown?.content ?? ""); cancelPanel(); setPanel(null); }}>撤销本地改动</button>
       </div>
 
       {error && <p className="pv-error" role="alert">{error}</p>}
@@ -217,8 +253,8 @@ export function FileEditor({
 
       {panel === "history" && (
         <div className="pv-panel">
-          {busy && <p className="pv-hint">加载中…</p>}
-          {!busy && history.length === 0 && <p className="pv-hint">这个文件没有历史提交。</p>}
+          {panelBusy && <p className="pv-hint">加载中…</p>}
+          {!panelBusy && history.length === 0 && <p className="pv-hint">这个文件没有历史提交。</p>}
           {history.map((item) => (
             <button type="button" className="pv-commit-row" key={item.oid} onClick={() => onOpenRef(item.oid, path)}>
               <span className="pv-oid">{shortOid(item.oid)}</span>
@@ -232,8 +268,8 @@ export function FileEditor({
 
       {panel === "blame" && (
         <div className="pv-panel">
-          {busy && <p className="pv-hint">加载中…</p>}
-          {!busy && !blame && <p className="pv-hint">无法追溯该文件。</p>}
+          {panelBusy && <p className="pv-hint">加载中…</p>}
+          {!panelBusy && !blame && <p className="pv-hint">无法追溯该文件。</p>}
           {blame?.truncated && <p className="pv-hint">文件过大，只显示前部分行。</p>}
           {blame && (
             <div className="pv-blame">

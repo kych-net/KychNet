@@ -139,6 +139,9 @@ html, body {
 }
 .splash.login h1 { color: var(--text); margin: 0.3rem 0 0; font-size: 1.4rem; }
 .splash.login p { max-width: 26rem; line-height: 1.6; margin: 0; }
+.error-boundary { max-width: 32rem; margin: auto; }
+.error-boundary h1 { color: var(--text); margin: 0; }
+.error-boundary p { max-width: 26rem; margin: 0; line-height: 1.6; }
 .spinner {
   width: 34px;
   height: 34px;
@@ -299,6 +302,9 @@ html, body {
 .workarea { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .editor-col { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .restore-note {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
   font-size: 0.75rem;
   color: var(--warning);
   background: color-mix(in srgb, var(--warning) 12%, transparent);

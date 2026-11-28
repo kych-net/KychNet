@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { api, SiteSettings, User } from "./api";
+import { api, ApiError, SiteSettings, User } from "./api";
 import { AuthPage } from "./pages/AuthPage";
 import { applyTheme, readTheme, Theme } from "./theme";
 import { ConfirmProvider } from "./components/ConfirmProvider";
@@ -36,6 +36,8 @@ export function App() {
 function AppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState("");
+  const [authAttempt, setAuthAttempt] = useState(0);
   // 内容站地址以 API 返回的 SITE_URL 为准；这里只是首帧渲染前的兜底，
   // 取不到时宁可不显示「前往内容端」链接，也不要指向一个错的域名。
   const [siteUrl, setSiteUrl] = useState("");
@@ -52,22 +54,51 @@ function AppContent() {
   }, [site.site_name]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setAuthError("");
     api
-      .me()
-      .then(setUser)
-      .catch(() => setUser(null))
-      .finally(() => setLoading(false));
+      .me(controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setUser(value);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) setUser(null);
+        else setAuthError(error instanceof Error ? error.message : "无法连接服务器");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [authAttempt]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     api
-      .getSettings()
+      .getSettings(controller.signal)
       .then((result) => {
+        if (controller.signal.aborted) return;
         setSiteUrl(result.site_url);
         setSite(result.site);
       })
       .catch(() => undefined);
+    return () => controller.abort();
   }, []);
 
   if (loading) {
     return <p className="hint">加载中…</p>;
+  }
+  if (authError) {
+    return (
+      <div className="auth error-boundary" role="alert">
+        <h1>暂时无法验证登录状态</h1>
+        <p>网络或服务器暂时不可用，请重试。{authError}</p>
+        <button type="button" className="btn btn-accent" onClick={() => setAuthAttempt((value) => value + 1)}>
+          重试
+        </button>
+      </div>
+    );
   }
   if (!user) {
     return <AuthPage onLogin={setUser} />;

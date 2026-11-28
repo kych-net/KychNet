@@ -1,0 +1,17 @@
+[Unit]
+Description=Create an encrypted KychNet backup
+After=postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/default/kychnet-backup
+ExecStart=/usr/local/sbin/kychnet-backup
+TimeoutStartSec=1800
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077

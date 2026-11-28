@@ -33,7 +33,7 @@ use anyhow::{bail, Context, Result};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use sha1::{Digest, Sha1};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -592,9 +592,7 @@ fn build_pack_index(packs: &PackList) -> PackIndex {
     for (pack_pos, (_, pack)) in packs.iter().enumerate() {
         for (i, oid) in pack.idx.oids.iter().enumerate() {
             // 同一个 OID 可能出现在多个 pack（repack 前后并存），留第一个即可。
-            index
-                .entry(*oid)
-                .or_insert((pack_pos, pack.idx.offsets[i]));
+            index.entry(*oid).or_insert((pack_pos, pack.idx.offsets[i]));
         }
     }
     index
@@ -669,10 +667,15 @@ impl<V> BoundedCache<V> {
     }
 }
 
-
 #[derive(Debug, Clone)]
 pub struct DiskStore {
     root: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackStats {
+    pub count: usize,
+    pub bytes: u64,
 }
 
 impl DiskStore {
@@ -682,6 +685,31 @@ impl DiskStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn pack_stats(&self, project_id: Uuid) -> Result<PackStats> {
+        let dir = self.pack_dir(project_id);
+        let mut stats = PackStats::default();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(stats),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".idx") else {
+                continue;
+            };
+            if dir.join(format!("{stem}.pack")).is_file() {
+                stats.count += 1;
+                stats.bytes = stats
+                    .bytes
+                    .saturating_add(fs::metadata(entry.path())?.len())
+                    .saturating_add(fs::metadata(dir.join(format!("{stem}.pack")))?.len());
+            }
+        }
+        Ok(stats)
     }
 
     /// 用 UUID 而不是 slug：项目改名不会让磁盘对象失联。
@@ -752,9 +780,7 @@ impl DiskStore {
     /// 缓存自然失效；内容不变的重复调用直接返回上一次的清单。
     fn snapshot(&self, project_id: Uuid) -> Result<(PackList, Arc<PackIndex>)> {
         let dir = self.pack_dir(project_id);
-        let dir_mtime = fs::metadata(&dir)
-            .and_then(|meta| meta.modified())
-            .ok();
+        let dir_mtime = fs::metadata(&dir).and_then(|meta| meta.modified()).ok();
         if let Some(mtime) = dir_mtime {
             let cache = pack_list_cache().lock().unwrap_or_else(|e| e.into_inner());
             if let Some((cached_mtime, cached, index)) = cache.get(&project_id) {
@@ -960,7 +986,11 @@ pub async fn offload(
     disk: &DiskStore,
     drop_cold: bool,
 ) -> Result<OffloadStats> {
-    let hot = tip_snapshot(pool, project).await?;
+    // 项目锁覆盖热集快照、PG 全量读取、磁盘 repack 和删冷行。正常 push 也使用
+    // 同一 key，因此 repack_from 删除旧 pack 时不可能与并发写入相交。
+    let mut lock = store::ProjectLock::acquire(pool, project.id).await?;
+    let conn = lock.conn();
+    let hot = tip_snapshot(conn, project).await?;
     let mut all: Vec<PackedObject> = Vec::new();
     let mut cursor: Vec<u8> = Vec::new();
     loop {
@@ -970,7 +1000,7 @@ pub async fn offload(
         )
         .bind(project.id)
         .bind(&cursor)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
         if rows.is_empty() {
             break;
@@ -1008,7 +1038,10 @@ pub async fn offload(
     let written = all.len();
     // 在 `all` 被 move 进阻塞任务之前记下本轮导出的 oid 清单，删冷行时
     // 只允许删这份清单里的行。
-    let exported: Vec<Vec<u8>> = all.iter().map(|object| object.oid.as_bytes().to_vec()).collect();
+    let exported: Vec<Vec<u8>> = all
+        .iter()
+        .map(|object| object.oid.as_bytes().to_vec())
+        .collect();
     let disk = disk.clone();
     let project_id = project.id;
     tokio::task::spawn_blocking(move || disk.repack_from(project_id, all))
@@ -1016,6 +1049,8 @@ pub async fn offload(
         .context("导出 Git 对象任务失败")??;
 
     if !drop_cold || hot.is_empty() {
+        lock.commit().await?;
+        super::pack_cache::invalidate_project(project.id);
         return Ok(OffloadStats {
             objects_written: written,
             hot_kept: hot.len(),
@@ -1033,9 +1068,10 @@ pub async fn offload(
     .bind(project.id)
     .bind(hot_oids)
     .bind(exported)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?
     .rows_affected() as usize;
+    lock.commit().await?;
     // ref 未变，但缓存内容变了，全量 clone 的组包结果需要重算。
     super::pack_cache::invalidate_project(project.id);
     Ok(OffloadStats {
@@ -1051,34 +1087,39 @@ pub struct SweepStats {
     pub stats: OffloadStats,
 }
 
-/// 扫描 PG 里对象数超过 `min_objects` 的未归档项目，逐个执行
-/// offload（含删冷行）。大仓库的早期历史因此自动进磁盘，PG 退化为
-/// 默认分支 tip 的热缓存；小仓库留在 PG，不值得动。
-///
-/// 串行执行：offload 本身是大 IO 操作，并行只会互相抢带宽。
-/// 单个项目失败不中断整轮，下轮重试。
+/// 扫描未归档项目，PG 对象数、pack 数或 pack 总大小任一达到门槛时执行
+/// offload/合并。串行运行，单个项目失败不中断整轮。
 pub async fn auto_offload_sweep(
     pool: &PgPool,
     disk: &DiskStore,
     min_objects: usize,
+    min_packs: usize,
+    min_pack_bytes: u64,
 ) -> Result<Vec<SweepStats>> {
     let rows = sqlx::query(
-        "SELECT p.slug FROM projects p
-         JOIN git_objects g ON g.project_id = p.id
-         WHERE p.archived_at IS NULL
-         GROUP BY p.id, p.slug
-         HAVING count(*) >= $1
-         ORDER BY count(*) DESC",
+        "SELECT p.slug, count(g.oid)::bigint AS object_count
+           FROM projects p
+           LEFT JOIN git_objects g ON g.project_id = p.id
+          WHERE p.archived_at IS NULL
+          GROUP BY p.id, p.slug
+          ORDER BY object_count DESC",
     )
-    .bind(min_objects as i64)
     .fetch_all(pool)
     .await?;
     let mut swept = Vec::new();
     for row in rows {
         let slug: String = row.try_get("slug")?;
+        let object_count: i64 = row.try_get("object_count")?;
         let Some(project) = crate::project::find_project_by_slug(pool, &slug).await? else {
             continue;
         };
+        let packs = disk.pack_stats(project.id)?;
+        let object_threshold = min_objects > 0 && object_count >= min_objects as i64;
+        let pack_threshold = (min_packs > 0 && packs.count >= min_packs)
+            || (min_pack_bytes > 0 && packs.bytes >= min_pack_bytes);
+        if !object_threshold && !pack_threshold {
+            continue;
+        }
         match offload(pool, &project, disk, true).await {
             Ok(stats) => {
                 tracing::info!(
@@ -1132,10 +1173,9 @@ impl DiskStore {
 }
 
 /// 默认分支 tip 的工作树快照（不沿父提交回溯）。
-async fn tip_snapshot(pool: &PgPool, project: &Project) -> Result<HashSet<Oid>> {
-    let mut conn = pool.acquire().await?;
+async fn tip_snapshot(conn: &mut PgConnection, project: &Project) -> Result<HashSet<Oid>> {
     let ref_name = format!("refs/heads/{}", project.default_branch);
-    let Some(tip) = store::get_ref(&mut conn, project.id, &ref_name).await? else {
+    let Some(tip) = store::get_ref(&mut *conn, project.id, &ref_name).await? else {
         return Ok(HashSet::new());
     };
     let mut hot = HashSet::new();
@@ -1144,7 +1184,7 @@ async fn tip_snapshot(pool: &PgPool, project: &Project) -> Result<HashSet<Oid>> 
         if !hot.insert(oid) {
             continue;
         }
-        let Some(object) = store::get_object(&mut conn, project.id, oid).await? else {
+        let Some(object) = store::get_object(conn, project.id, oid).await? else {
             continue;
         };
         match object.kind {
@@ -1153,7 +1193,10 @@ async fn tip_snapshot(pool: &PgPool, project: &Project) -> Result<HashSet<Oid>> 
                 let tree = Tree::parse(&object.data)?;
                 for entry in tree.entries.values() {
                     match entry {
-                        TreeEntry::Blob(child) | TreeEntry::Dir(child) => stack.push(*child),
+                        TreeEntry::Blob(child)
+                        | TreeEntry::Executable(child)
+                        | TreeEntry::Symlink(child)
+                        | TreeEntry::Dir(child) => stack.push(*child),
                         TreeEntry::Gitlink(_) => {}
                     }
                 }
@@ -1209,6 +1252,26 @@ mod tests {
             });
         }
         versions
+    }
+
+    #[test]
+    fn pack_stats_count_complete_pairs_and_bytes() {
+        let (disk, root, project_id) = temp_store("stats");
+        let objects = similar_blobs();
+        let first = disk.write_pack(project_id, &objects[..3], false).unwrap();
+        let second = disk.write_pack(project_id, &objects[3..], false).unwrap();
+        let expected = fs::metadata(&first).unwrap().len()
+            + fs::metadata(&second).unwrap().len()
+            + fs::metadata(first.with_extension("idx")).unwrap().len()
+            + fs::metadata(second.with_extension("idx")).unwrap().len();
+        assert_eq!(
+            disk.pack_stats(project_id).unwrap(),
+            PackStats {
+                count: 2,
+                bytes: expected
+            }
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1367,6 +1430,24 @@ mod tests {
             .count();
         assert_eq!(pairs, 1, "repack 后应只剩一个 pack");
         assert!(store.full_pack(project).is_some());
+        for object in &objects {
+            assert_eq!(
+                store.get(project, &object.oid).unwrap().unwrap().data,
+                object.data
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repack_from_empty_input_preserves_existing_pack() {
+        let (store, root, project) = temp_store("repack-empty");
+        let objects = similar_blobs();
+        let original = store.write_pack(project, &objects, true).unwrap();
+        assert!(store.repack_from(project, Vec::new()).is_err());
+        assert!(original.is_file());
+        assert!(original.with_extension("idx").is_file());
+        assert_eq!(store.list(project).unwrap().len(), objects.len());
         for object in &objects {
             assert_eq!(
                 store.get(project, &object.oid).unwrap().unwrap().data,

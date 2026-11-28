@@ -5,18 +5,24 @@ After=kych-net.service
 [Service]
 Type=oneshot
 User=root
-ExecStart=/opt/kych-net/kych-net deploy --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --result-dir /opt/kych-net/server-builds/deploy-results --binary /opt/kych-net/kych-net --admin-dir /opt/kych-admin --editor-dir /opt/kych-editor --service kych-net --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
+ExecStart=/opt/kych-net/kych-net deploy run --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --approval-dir /opt/kych-net/deploy-approvals --result-dir /opt/kych-net/deploy-results --binary /opt/kych-net/kych-net --admin-dir /opt/kych-admin --editor-dir /opt/kych-editor --service kych-net --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
 TimeoutStartSec=400
 PrivateTmp=true
 PrivateDevices=true
+NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
 RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
-# Atomic frontend replacement requires targets, staging and backups on one mount.
+UMask=0077
+# 后端与两个前端分属不同目录，必须共享同一 mount namespace 才能原子 rename；
+# 分别声明 ReadWritePaths 会形成独立 bind mount，同盘 rename 也会返回 EXDEV。
 ReadWritePaths=/opt

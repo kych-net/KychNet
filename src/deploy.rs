@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -108,7 +108,7 @@ impl DeploymentResult {
             id: request.id.clone(),
             artifact_sha256: request.sha256.clone(),
             state: DeploymentState::Queued,
-            message: "等待 root 部署器处理".to_string(),
+            message: "等待 root 管理员批准并部署".to_string(),
             finished_at: None,
         }
     }
@@ -128,6 +128,7 @@ impl DeploymentResult {
 pub(crate) struct DeployConfig {
     pub(crate) artifact_dir: PathBuf,
     pub(crate) request_dir: PathBuf,
+    pub(crate) approval_dir: PathBuf,
     pub(crate) result_dir: PathBuf,
     pub(crate) binary: PathBuf,
     pub(crate) admin_dir: PathBuf,
@@ -135,6 +136,13 @@ pub(crate) struct DeployConfig {
     pub(crate) service: String,
     pub(crate) health_url: String,
     pub(crate) timeout: Duration,
+}
+
+pub(crate) struct ApprovalConfig {
+    pub(crate) artifact_dir: PathBuf,
+    pub(crate) request_dir: PathBuf,
+    pub(crate) approval_dir: PathBuf,
+    pub(crate) id: String,
 }
 
 pub(crate) fn valid_artifact_filename(filename: &str) -> bool {
@@ -180,14 +188,15 @@ pub(crate) fn result_filename(id: &str) -> String {
 
 pub(crate) fn run(config: DeployConfig) -> Result<()> {
     if !cfg!(target_os = "linux") {
-        bail!("自动部署只支持 Linux");
+        bail!("部署只支持 Linux");
     }
     if !is_root() {
-        bail!("自动部署必须由 root 执行");
+        bail!("部署必须由 root 执行");
     }
     ensure_directory(&config.artifact_dir)?;
     ensure_directory(&config.request_dir)?;
-    ensure_directory(&config.result_dir)?;
+    ensure_root_private_directory(&config.approval_dir)?;
+    ensure_root_readable_directory(&config.result_dir)?;
     ensure_regular_file(&config.binary)?;
     if config.service.is_empty()
         || !config
@@ -201,7 +210,7 @@ pub(crate) fn run(config: DeployConfig) -> Result<()> {
     let health_url = parse_health_url(&config.health_url)?;
 
     let mut entries =
-        std::fs::read_dir(&config.request_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        std::fs::read_dir(&config.approval_dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
@@ -212,13 +221,211 @@ pub(crate) fn run(config: DeployConfig) -> Result<()> {
             continue;
         };
         if Uuid::parse_str(id).is_err() {
-            tracing::warn!(%name, "忽略文件名不合法的部署请求");
+            tracing::warn!(%name, "忽略文件名不合法的部署批准");
             continue;
         }
-        if let Err(error) = deploy_one(&config, &health_url, &path, id) {
-            tracing::error!(%id, error = %format_args!("{error:#}"), "处理自动部署请求失败");
+        let Err(error) = deploy_one(&config, &health_url, &path, id) else {
+            break;
+        };
+        tracing::error!(%id, error = %format_args!("{error:#}"), "处理已批准部署失败，隔离请求并保留恢复材料");
+        if let Err(quarantine_error) = quarantine_failed_approval(&config, &path, id) {
+            tracing::error!(%id, error = %format_args!("{quarantine_error:#}"), "隔离失败请求时出错");
         }
-        break;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn quarantine_failed_approval(config: &DeployConfig, path: &Path, id: &str) -> Result<()> {
+    write_failure(
+        config,
+        id,
+        None,
+        "部署执行失败；请求已隔离，恢复标记与备份保留，请人工检查后恢复",
+    )?;
+    let directory = config.approval_dir.join("failed");
+    ensure_private_directory(&directory)?;
+    let destination = directory.join(format!("{id}-{}.json", Uuid::new_v4()));
+    std::fs::rename(path, &destination).with_context(|| {
+        format!(
+            "隔离部署请求失败：{} -> {}",
+            path.display(),
+            destination.display()
+        )
+    })?;
+    File::open(&directory)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn approve(config: ApprovalConfig) -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        bail!("部署只支持 Linux");
+    }
+    if !is_root() {
+        bail!("部署批准必须由 root 执行");
+    }
+    ensure_directory(&config.artifact_dir)?;
+    ensure_directory(&config.request_dir)?;
+    ensure_root_private_directory(&config.approval_dir)?;
+    validate_approval_directories(
+        &config.approval_dir,
+        &[&config.artifact_dir, &config.request_dir],
+    )?;
+    let parsed = Uuid::parse_str(&config.id).context("部署请求 ID 不是 UUID")?;
+    if parsed.to_string() != config.id {
+        bail!("部署请求 ID 必须使用规范 UUID 格式");
+    }
+    let source = config.request_dir.join(request_filename(&config.id));
+    let bytes = read_request_bytes(&source)?;
+    let request: DeploymentRequest = serde_json::from_slice(&bytes).context("解析部署请求失败")?;
+    if request.id != config.id {
+        bail!("部署请求 ID 与文件名不一致");
+    }
+    request.validate()?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    verify_approval_artifact(
+        &config.artifact_dir.join(&request.filename),
+        request.size,
+        &request.sha256,
+        MAX_ARTIFACT_BYTES,
+        true,
+        deadline,
+    )?;
+    for frontend in &request.frontends {
+        verify_approval_artifact(
+            &config.artifact_dir.join(&frontend.filename),
+            frontend.size,
+            &frontend.sha256,
+            MAX_FRONTEND_BYTES,
+            false,
+            deadline,
+        )?;
+    }
+    let destination = config.approval_dir.join(request_filename(&config.id));
+    if destination.exists() {
+        if read_request_bytes(&destination)? == bytes {
+            println!("部署请求已批准：{}", config.id);
+            return Ok(());
+        }
+        bail!("同一 ID 已批准过不同内容");
+    }
+    println!(
+        "后端产物：{}，{} 字节，SHA-256 {}",
+        request.filename, request.size, request.sha256
+    );
+    for frontend in &request.frontends {
+        println!(
+            "前端产物：{}，{} 字节，SHA-256 {}",
+            frontend.filename, frontend.size, frontend.sha256
+        );
+    }
+    write_approved_request(&destination, &bytes)?;
+    println!("部署请求已批准：{}", config.id);
+    Ok(())
+}
+
+fn verify_approval_artifact(
+    path: &Path,
+    size: u64,
+    sha256: &str,
+    limit: u64,
+    elf: bool,
+    deadline: Instant,
+) -> Result<()> {
+    ensure_regular_file(path)?;
+    let mut file = open_regular(path)?;
+    let metadata = file.metadata()?;
+    if metadata.len() != size || size == 0 || size > limit {
+        bail!("部署产物大小不合法：{}", path.display());
+    }
+    if elf && cfg!(target_os = "linux") {
+        let mut header = [0_u8; 64];
+        file.read_exact(&mut header)
+            .context("读取产物 ELF 头失败")?;
+        validate_elf_header(&header)?;
+        file.seek(std::io::SeekFrom::Start(0))?;
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        remaining(deadline)?;
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    if hex::encode(hash.finalize()) != sha256 {
+        bail!("部署产物摘要不匹配：{}", path.display());
+    }
+    Ok(())
+}
+
+fn validate_elf_header(header: &[u8]) -> Result<()> {
+    if header.len() < 64 || &header[..4] != b"\x7fELF" {
+        bail!("部署产物不是有效的 Linux ELF");
+    }
+    let (class, header_size, expected_machine) = match header[4] {
+        1 => (1_u8, 52_u16, host_elf_machine(false)),
+        2 => (2_u8, 64_u16, host_elf_machine(true)),
+        _ => bail!("部署产物 ELF 类别无效"),
+    };
+    let header_size_offset = if class == 1 { 40 } else { 52 };
+    if expected_machine == 0
+        || header[5] != if cfg!(target_endian = "little") { 1 } else { 2 }
+        || header[6] != 1
+        || u16::from_le_bytes([header[16], header[17]]) < 2
+        || u16::from_le_bytes([header[16], header[17]]) > 3
+        || u16::from_le_bytes(header[18..20].try_into().unwrap()) != expected_machine
+        || u32::from_le_bytes(header[20..24].try_into().unwrap()) != 1
+        || u16::from_le_bytes(
+            header[header_size_offset..header_size_offset + 2]
+                .try_into()
+                .unwrap(),
+        ) != header_size
+    {
+        bail!("部署产物 ELF 与当前主机架构或类型不匹配");
+    }
+    Ok(())
+}
+
+fn host_elf_machine(is_64_bit: bool) -> u16 {
+    match (std::env::consts::ARCH, is_64_bit) {
+        ("x86_64", true) => 62,
+        ("aarch64", true) => 183,
+        ("x86", false) => 3,
+        ("arm", false) => 40,
+        ("riscv64", true) => 243,
+        _ => 0,
+    }
+}
+
+fn write_approved_request(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_file_name(format!(".approval-{}.part", Uuid::new_v4()));
+    let _guard = TemporaryPath(temporary.clone());
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    file.write_all(bytes)?;
+    set_permissions(&temporary, 0o600)?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)?;
+    File::open(path.parent().context("部署批准路径没有父目录")?)?.sync_all()?;
+    Ok(())
+}
+
+fn validate_approval_directories(approval_dir: &Path, writable_dirs: &[&Path]) -> Result<()> {
+    let approval = std::fs::canonicalize(approval_dir)?;
+    for directory in writable_dirs {
+        let writable = std::fs::canonicalize(directory)?;
+        if approval.starts_with(&writable) || writable.starts_with(&approval) {
+            bail!("部署批准目录必须与服务账号可写目录分离");
+        }
     }
     Ok(())
 }
@@ -230,11 +437,20 @@ fn validate_deploy_targets(config: &DeployConfig) -> Result<()> {
     {
         bail!("admin 和 editor 发布目录不能相同或相互包含");
     }
+    validate_approval_directories(
+        &config.approval_dir,
+        &[
+            &config.artifact_dir,
+            &config.request_dir,
+            &config.result_dir,
+        ],
+    )?;
     let staging = deploy_staging_dir(config)?;
     let backups = deploy_backup_dir(config)?;
     let managed = [
         &config.artifact_dir,
         &config.request_dir,
+        &config.approval_dir,
         &config.result_dir,
         &config.binary,
         &staging,
@@ -384,7 +600,7 @@ fn deploy_one(
             }
             _ => {
                 clear_recovery_phase(config, id)?;
-                archive_request(config, request_path, id, true)?;
+                archive_approved_request(config, request_path, id, true)?;
                 return Ok(());
             }
         }
@@ -393,12 +609,12 @@ fn deploy_one(
         Ok(request) if request.id == id => request,
         Ok(_) => {
             write_failure(config, id, None, "部署请求 ID 与文件名不一致")?;
-            archive_request(config, request_path, id, false)?;
+            archive_approved_request(config, request_path, id, false)?;
             return Ok(());
         }
         Err(error) => {
             write_failure(config, id, None, &format!("部署请求无效：{error:#}"))?;
-            archive_request(config, request_path, id, false)?;
+            archive_approved_request(config, request_path, id, false)?;
             return Ok(());
         }
     };
@@ -409,7 +625,7 @@ fn deploy_one(
             Some(&request.sha256),
             &format!("部署请求校验失败：{error:#}"),
         )?;
-        archive_request(config, request_path, id, false)?;
+        archive_approved_request(config, request_path, id, false)?;
         return Ok(());
     }
 
@@ -512,7 +728,7 @@ fn deploy_one(
                 Some(&request.sha256),
                 &format!("产物校验或安全解包失败：{error:#}"),
             )?;
-            archive_request(config, request_path, id, false)?;
+            archive_approved_request(config, request_path, id, false)?;
             return Ok(());
         }
     };
@@ -524,7 +740,7 @@ fn deploy_one(
                 Some(&request.sha256),
                 &format!("备份旧二进制失败：{error:#}"),
             )?;
-            archive_request(config, request_path, id, false)?;
+            archive_approved_request(config, request_path, id, false)?;
             return Ok(());
         }
     }
@@ -537,7 +753,7 @@ fn deploy_one(
             Some(&request.sha256),
             &format!("写入部署恢复标记失败：{error:#}"),
         )?;
-        archive_request(config, request_path, id, false)?;
+        archive_approved_request(config, request_path, id, false)?;
         return Ok(());
     }
     if let Err(error) = install_binary(&staged, &config.binary, deadline) {
@@ -592,11 +808,22 @@ fn finish_recovery_request(
     id: &str,
     state: DeploymentState,
 ) -> Result<()> {
+    let original = config.request_dir.join(request_filename(id));
     match state {
         DeploymentState::Succeeded | DeploymentState::RolledBack => {
-            archive_request(config, request_path, id, false)
+            archive_approved_request(config, request_path, id, false)?;
+            if original.exists() {
+                archive_request(config, &original, id, false)?;
+            }
+            Ok(())
         }
-        DeploymentState::Failed => quarantine_request(config, request_path, id),
+        DeploymentState::Failed => {
+            quarantine_approved_request(config, request_path, id)?;
+            if original.exists() {
+                quarantine_request(config, &original, id)?;
+            }
+            Ok(())
+        }
         DeploymentState::Queued => unreachable!(),
     }
 }
@@ -732,7 +959,7 @@ fn finish_installed_deployment(
                     }
                 }
             }
-            println!("自动部署成功：{}", request.id);
+            println!("部署成功：{}", request.id);
             Ok(DeploymentState::Succeeded)
         }
         Err(error) => rollback_and_record(
@@ -805,7 +1032,7 @@ fn rollback_and_record(
             }
         }
     }
-    println!("自动部署失败：{}，{state:?}", request.id);
+    println!("部署失败：{}，{state:?}", request.id);
     Ok(state)
 }
 
@@ -993,7 +1220,7 @@ fn run_command(command: &mut Command, args: &[&str], timeout: Duration) -> Resul
 fn remaining(deadline: Instant) -> Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
-        .context("自动部署超时")
+        .context("部署超时")
 }
 
 fn copy_verified_artifact(
@@ -1069,13 +1296,11 @@ fn copy_verified_file(
     let mut hash = Sha256::new();
     let mut copied = 0_u64;
     if elf {
-        let mut header = [0_u8; 4];
+        let mut header = [0_u8; 64];
         input
             .read_exact(&mut header)
-            .context("读取产物文件头失败")?;
-        if cfg!(target_os = "linux") && header != *b"\x7fELF" {
-            bail!("产物不是 Linux ELF 可执行文件");
-        }
+            .context("读取产物 ELF 头失败")?;
+        validate_elf_header(&header)?;
         hash.update(header);
         output.write_all(&header)?;
         copied = header.len() as u64;
@@ -1151,6 +1376,11 @@ fn unpack_frontend_limited(
             }
             if let Some(parent) = output.parent() {
                 std::fs::create_dir_all(parent)?;
+                let mut current = PathBuf::new();
+                for component in parent.strip_prefix(destination)?.components() {
+                    current.push(component);
+                    set_permissions(&destination.join(&current), 0o755)?;
+                }
             }
             let mut file = OpenOptions::new()
                 .write(true)
@@ -1387,13 +1617,18 @@ fn clear_recovery_phase(config: &DeployConfig, id: &str) -> Result<()> {
 }
 
 fn read_request(path: &Path) -> Result<DeploymentRequest> {
+    let data = read_request_bytes(path)?;
+    serde_json::from_slice(&data).context("解析部署请求失败")
+}
+
+fn read_request_bytes(path: &Path) -> Result<Vec<u8>> {
     let file = open_regular(path)?;
     let mut data = Vec::new();
     file.take(MAX_REQUEST_BYTES + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_REQUEST_BYTES {
         bail!("部署请求超过大小上限");
     }
-    serde_json::from_slice(&data).context("解析部署请求失败")
+    Ok(data)
 }
 
 fn write_failure(
@@ -1441,6 +1676,30 @@ fn quarantine_request(config: &DeployConfig, path: &Path, id: &str) -> Result<()
     Ok(())
 }
 
+fn quarantine_approved_request(config: &DeployConfig, path: &Path, id: &str) -> Result<()> {
+    let failed = config.approval_dir.join("failed");
+    ensure_private_directory(&failed)?;
+    std::fs::rename(path, failed.join(format!("{id}.json")))?;
+    Ok(())
+}
+
+fn archive_approved_request(
+    config: &DeployConfig,
+    path: &Path,
+    id: &str,
+    replay: bool,
+) -> Result<()> {
+    let processed = config.approval_dir.join("processed");
+    ensure_private_directory(&processed)?;
+    let name = if replay {
+        format!("{id}.replay-{}.json", Uuid::new_v4())
+    } else {
+        format!("{id}.json")
+    };
+    std::fs::rename(path, processed.join(name))?;
+    Ok(())
+}
+
 fn archive_request(config: &DeployConfig, path: &Path, id: &str, replay: bool) -> Result<()> {
     let processed = config.request_dir.join("processed");
     ensure_private_directory(&processed)?;
@@ -1480,8 +1739,13 @@ fn create_private_directory(path: &Path) -> Result<()> {
         Ok(metadata) if metadata.is_dir() && !metadata.is_symlink() => {}
         Ok(_) => bail!("路径不是普通目录：{}", path.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(path)?;
-            set_permissions(path, 0o700)?;
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(path)?;
         }
         Err(error) => return Err(error.into()),
     }
@@ -1491,6 +1755,45 @@ fn create_private_directory(path: &Path) -> Result<()> {
 fn ensure_private_directory(path: &Path) -> Result<()> {
     create_private_directory(path)?;
     set_permissions(path, 0o700)
+}
+
+fn ensure_root_private_directory(path: &Path) -> Result<()> {
+    ensure_private_directory(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::symlink_metadata(path)?;
+        if metadata.uid() != 0 || metadata.mode() & 0o077 != 0 {
+            bail!("部署批准目录必须由 root 独占：{}", path.display());
+        }
+    }
+    ensure_root_controlled_directory(path)
+}
+
+fn ensure_root_readable_directory(path: &Path) -> Result<()> {
+    ensure_directory(path)?;
+    ensure_root_controlled_directory(path)
+}
+
+fn ensure_root_controlled_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut current = std::fs::canonicalize(path)?;
+        loop {
+            let metadata = std::fs::symlink_metadata(&current)?;
+            if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+                bail!(
+                    "部署目录及其父目录必须由 root 所有且禁止非 root 写入：{}",
+                    current.display()
+                );
+            }
+            if !current.pop() {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_regular_file(path: &Path) -> Result<()> {
@@ -1622,6 +1925,7 @@ mod tests {
         DeployConfig {
             artifact_dir: root.join("artifacts"),
             request_dir: root.join("requests"),
+            approval_dir: root.join("approvals"),
             result_dir: root.join("deploy-results"),
             binary: root.join("kych-net"),
             admin_dir: root.join("admin"),
@@ -1663,6 +1967,19 @@ mod tests {
         builder.into_inner().unwrap().finish().unwrap()
     }
 
+    fn valid_elf_bytes() -> [u8; 64] {
+        let mut header = [0_u8; 64];
+        header[..4].copy_from_slice(b"\x7fELF");
+        header[4] = 2;
+        header[5] = 1;
+        header[6] = 1;
+        header[16..18].copy_from_slice(&2_u16.to_le_bytes());
+        header[18..20].copy_from_slice(&host_elf_machine(true).to_le_bytes());
+        header[20..24].copy_from_slice(&1_u32.to_le_bytes());
+        header[52..54].copy_from_slice(&64_u16.to_le_bytes());
+        header
+    }
+
     fn valid_archive() -> Vec<u8> {
         archive(&[
             ("index.html", EntryType::file(), b"<html></html>"),
@@ -1682,6 +1999,45 @@ mod tests {
             Instant::now() + Duration::from_secs(10),
         )?;
         Ok(destination)
+    }
+
+    #[test]
+    fn approval_snapshot_preserves_the_exact_request_bytes() {
+        let root = temp_root();
+        let path = root
+            .join("approvals")
+            .join(format!("{}.json", Uuid::new_v4()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = br#"{"id":"00000000-0000-0000-0000-000000000000"}"#;
+        write_approved_request(&path, bytes).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn approval_directory_cannot_live_inside_service_writable_paths() {
+        let root = temp_root();
+        let mut config = config(&root);
+        std::fs::create_dir_all(&config.artifact_dir).unwrap();
+        std::fs::create_dir_all(&config.request_dir).unwrap();
+        std::fs::create_dir_all(&config.result_dir).unwrap();
+        config.approval_dir = config.artifact_dir.join("approvals");
+        std::fs::create_dir_all(&config.approval_dir).unwrap();
+        assert!(validate_deploy_targets(&config).is_err());
+        config.approval_dir = root.join("approvals");
+        config.result_dir = config.approval_dir.join("results");
+        std::fs::create_dir_all(&config.result_dir).unwrap();
+        std::fs::create_dir_all(&config.approval_dir).unwrap();
+        assert!(validate_deploy_targets(&config).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1777,6 +2133,48 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_implicit_parent_directories_are_world_traversable() {
+        let root = temp_root();
+        let bytes = archive(&[
+            ("index.html", EntryType::file(), b"index"),
+            ("assets/nested/app.js", EntryType::file(), b"app"),
+        ]);
+        let dist = unpack(&root, &bytes, MAX_FRONTEND_BYTES).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for directory in ["assets", "assets/nested"] {
+                assert_eq!(
+                    std::fs::metadata(dist.join(directory))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o755
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn elf_requires_matching_host_architecture_and_executable_type() {
+        let mut header = valid_elf_bytes();
+        validate_elf_header(&header).unwrap();
+
+        header[16..18].copy_from_slice(&1_u16.to_le_bytes());
+        assert!(validate_elf_header(&header).is_err());
+        header[16..18].copy_from_slice(&2_u16.to_le_bytes());
+        let wrong_machine: u16 = if host_elf_machine(true) == 62 {
+            183
+        } else {
+            62
+        };
+        header[18..20].copy_from_slice(&wrong_machine.to_le_bytes());
+        assert!(validate_elf_header(&header).is_err());
     }
 
     #[test]
@@ -1960,13 +2358,7 @@ mod tests {
             name: "admin".to_string(),
             state: FrontendRecoveryState::Published,
         }];
-        write_recovery_marker(
-            &config,
-            &id,
-            RecoveryPhase::Installing,
-            &states,
-        )
-        .unwrap();
+        write_recovery_marker(&config, &id, RecoveryPhase::Installing, &states).unwrap();
         let staging = deploy_staging_dir(&config).unwrap();
         let saved_staging = root.join("saved-staging");
         std::fs::rename(&staging, &saved_staging).unwrap();
@@ -2059,23 +2451,19 @@ mod tests {
     fn artifact_copy_checks_size_and_digest() {
         let root = temp_root();
         let source = root.join("artifact");
-        let mut bytes = vec![0_u8; 4];
-        bytes[..4].copy_from_slice(if cfg!(target_os = "linux") {
-            b"\x7fELF"
-        } else {
-            b"test"
-        });
+        let bytes: &[u8] = &valid_elf_bytes();
         std::fs::write(&source, &bytes).unwrap();
         let digest = hex::encode(Sha256::digest(&bytes));
         let destination = root.join("staged");
         let deadline = Instant::now() + Duration::from_secs(10);
-        copy_verified_artifact(&source, &destination, 4, &digest, deadline).unwrap();
+        copy_verified_artifact(&source, &destination, bytes.len() as u64, &digest, deadline)
+            .unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), bytes);
         let other = root.join("other");
         assert!(copy_verified_artifact(
             &source,
             &other,
-            5,
+            bytes.len() as u64 + 1,
             &digest,
             Instant::now() + Duration::from_secs(10)
         )
@@ -2083,15 +2471,19 @@ mod tests {
         assert!(copy_verified_artifact(
             &source,
             &root.join("other-digest"),
-            4,
+            bytes.len() as u64,
             &"0".repeat(64),
             Instant::now() + Duration::from_secs(10)
         )
         .is_err());
-        assert!(
-            copy_verified_artifact(&source, &root.join("expired"), 4, &digest, Instant::now())
-                .is_err()
-        );
+        assert!(copy_verified_artifact(
+            &source,
+            &root.join("expired"),
+            bytes.len() as u64,
+            &digest,
+            Instant::now()
+        )
+        .is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2104,21 +2496,55 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         let path = config.request_dir.join(format!("{id}.json"));
         std::fs::write(&path, b"request").unwrap();
+        std::fs::create_dir_all(&config.approval_dir).unwrap();
+        let approved = config.approval_dir.join(format!("{id}.json"));
+        std::fs::write(&approved, b"approved request").unwrap();
         let marker = config.binary.parent().unwrap().join(".kych-net-deploy");
         std::fs::create_dir_all(&marker).unwrap();
         std::fs::write(marker.join(format!("phase-{id}.json")), b"rolling_back").unwrap();
         let backup = config.binary.parent().unwrap().join("deploy-backups/old");
         std::fs::write(&backup, b"old").unwrap();
 
-        finish_recovery_request(&config, &path, &id, DeploymentState::Failed).unwrap();
+        finish_recovery_request(&config, &approved, &id, DeploymentState::Failed).unwrap();
 
         assert!(!path.exists());
+        assert!(!approved.exists());
         assert_eq!(
             std::fs::read(config.request_dir.join(format!("failed/{id}.json"))).unwrap(),
             b"request"
         );
+        assert_eq!(
+            std::fs::read(config.approval_dir.join(format!("failed/{id}.json"))).unwrap(),
+            b"approved request"
+        );
         assert_eq!(std::fs::read(&backup).unwrap(), b"old");
         assert!(marker.join(format!("phase-{id}.json")).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_approval_is_quarantined_on_the_same_filesystem() {
+        let root = temp_root();
+        let config = config(&root);
+        std::fs::create_dir_all(&config.approval_dir).unwrap();
+        std::fs::create_dir_all(&config.result_dir).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let approved = config.approval_dir.join(format!("{id}.json"));
+        std::fs::write(&approved, b"approved request").unwrap();
+
+        quarantine_failed_approval(&config, &approved, &id).unwrap();
+
+        assert!(!approved.exists());
+        let failed: Vec<_> = std::fs::read_dir(config.approval_dir.join("failed"))
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            std::fs::read(failed[0].path()).unwrap(),
+            b"approved request"
+        );
+        assert!(config.result_dir.join(result_filename(&id)).exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

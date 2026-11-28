@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the daily KychNet encrypted backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=kychnet-backup.service
+
+[Install]
+WantedBy=timers.target

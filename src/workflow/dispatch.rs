@@ -67,7 +67,8 @@ async fn tick(state: &WorkflowState, build_queue: &BuildQueue) -> Result<bool> {
     let (default_branch, workflow_dir, require_checks) = project_meta;
     let workflow_dir = super::resolve_workflow_dir(&state.pool, &workflow_dir).await?;
     let on_default = event.ref_name == format!("refs/heads/{default_branch}");
-    let wants_publish = matches!(event.kind.as_str(), "push" | "pr_merged" | "manual") && on_default;
+    let wants_publish =
+        matches!(event.kind.as_str(), "push" | "pr_merged" | "manual") && on_default;
     if wants_publish {
         build_queue.enqueue();
     }
@@ -107,7 +108,10 @@ async fn tick(state: &WorkflowState, build_queue: &BuildQueue) -> Result<bool> {
     .await
     .unwrap_or(false);
 
-    let commit_oid = event.after_oid.clone().or_else(|| def_oid.map(|o| o.as_bytes().to_vec()));
+    let commit_oid = event
+        .after_oid
+        .clone()
+        .or_else(|| def_oid.map(|o| o.as_bytes().to_vec()));
     let trust = super::event::trust_level(&event.kind, &event.ref_name, &default_branch);
 
     for path in &enabled {
@@ -143,7 +147,8 @@ async fn tick(state: &WorkflowState, build_queue: &BuildQueue) -> Result<bool> {
         .execute(&mut *tx)
         .await?;
 
-        // 执行器缺席时不写 required check，避免「没装执行器就永远不能合并 PR」。
+        // 门禁开启时，缺席或禁用导致的 skipped 也必须挡住合并；只有 queued
+        // 工作流随后成功完成才能放行。
         if let Some(pr) = event.pr_number {
             sqlx::query(
                 r#"INSERT INTO pr_checks
@@ -158,8 +163,12 @@ async fn tick(state: &WorkflowState, build_queue: &BuildQueue) -> Result<bool> {
             .bind(pr)
             .bind(run_id)
             .bind(path)
-            .bind(if status == "skipped" { "skipped" } else { "pending" })
-            .bind(status == "queued" && require_checks)
+            .bind(if status == "skipped" {
+                "skipped"
+            } else {
+                "pending"
+            })
+            .bind(require_checks)
             .bind(commit_oid.as_deref())
             .execute(&mut *tx)
             .await?;
@@ -363,19 +372,34 @@ async fn prune_files(state: &WorkflowState) -> Result<()> {
     Ok(())
 }
 
-/// 供 `gc` 调用：排队/执行中的 run 引用的 commit 不能被清理。
-pub async fn pending_commits(pool: &PgPool) -> Result<Vec<Vec<u8>>> {
+/// 供 `gc` 在项目锁内调用：排队事件、排队/执行中的 run 引用的 commit
+/// 都不能被清理。
+pub(crate) async fn pending_commits(
+    conn: &mut sqlx::PgConnection,
+    project_id: Uuid,
+) -> Result<Vec<Vec<u8>>> {
     type PendingRow = (Option<Vec<u8>>, Option<Vec<u8>>);
     let rows: Vec<PendingRow> = sqlx::query_as(
         r#"SELECT commit_oid, def_commit_oid FROM workflow_runs
-            WHERE status IN ('queued','in_progress') AND expires_at > now()"#,
+            WHERE project_id = $1 AND status IN ('queued','in_progress')
+              AND expires_at > now()"#,
     )
-    .fetch_all(pool)
+    .bind(project_id)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(rows
+    let mut pending: Vec<Vec<u8>> = rows
         .into_iter()
         .flat_map(|(a, b)| [a, b].into_iter().flatten())
-        .collect())
+        .collect();
+    let events: Vec<(Option<Vec<u8>>,)> = sqlx::query_as(
+        "SELECT after_oid FROM workflow_events
+          WHERE project_id = $1 AND status = 'queued' AND expires_at > now()",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    pending.extend(events.into_iter().filter_map(|(oid,)| oid));
+    Ok(pending)
 }
 
 /// 手动触发 / 定时触发的事件构造 helper。

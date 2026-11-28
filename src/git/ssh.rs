@@ -31,7 +31,9 @@ use serde_json::json;
 use sha1::{Digest, Sha1};
 use sqlx::PgPool;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -78,28 +80,88 @@ pub async fn serve(cfg: SshConfig, pool: PgPool) -> Result<()> {
         .map_err(|error| anyhow::anyhow!("SSH 服务退出: {error}"))
 }
 
-/// 主机私钥：已有文件直接加载，否则生成 ed25519 并以 0600 落盘。
+fn load_existing_host_key(path: &Path) -> Result<russh::keys::PrivateKey> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .with_context(|| format!("读取 SSH 主机密钥权限失败: {}", path.display()))?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode != 0o600 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("收紧 SSH 主机密钥权限失败: {}", path.display()))?;
+        }
+    }
+    russh::keys::load_secret_key(path, None)
+        .with_context(|| format!("SSH 主机密钥加载失败: {}", path.display()))
+}
+
+/// 以 0600 权限独占创建文件；任何写入/权限错误都会删除本次未完成的文件。
+fn create_secret_file(path: &Path, data: &[u8]) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            return Err(error).with_context(|| format!("SSH 主机密钥已存在: {}", path.display()))
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("SSH 主机密钥创建失败: {}", path.display()))
+        }
+    };
+    let result = (|| -> Result<()> {
+        file.write_all(data)
+            .with_context(|| format!("SSH 主机密钥写入失败: {}", path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("SSH 主机密钥同步失败: {}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // OpenOptions 的 mode 已保证创建时安全；显式 chmod 的错误也必须处理。
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("SSH 主机密钥权限设置失败: {}", path.display()))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// 主机私钥：已有文件直接加载，否则生成 ed25519 并以 0600 原子创建。
 ///
 /// 换主机密钥会让老客户端报 host key 变更警告，所以生成一次后固定复用。
-fn load_or_create_host_key(path: &PathBuf) -> Result<russh::keys::PrivateKey> {
+fn load_or_create_host_key(path: &Path) -> Result<russh::keys::PrivateKey> {
     if path.exists() {
-        return russh::keys::load_secret_key(path, None)
-            .with_context(|| format!("SSH 主机密钥加载失败: {}", path.display()));
+        return load_existing_host_key(path);
     }
-    let key = russh::keys::PrivateKey::random(&mut russh_rand::rng(), russh::keys::Algorithm::Ed25519)
-        .context("生成 SSH 主机密钥失败")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok();
+    let key =
+        russh::keys::PrivateKey::random(&mut russh_rand::rng(), russh::keys::Algorithm::Ed25519)
+            .context("生成 SSH 主机密钥失败")?;
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("SSH 主机密钥目录创建失败: {}", parent.display()))?;
     }
     let text = key
         .to_openssh(::ssh_key::LineEnding::LF)
         .map_err(|error| anyhow::anyhow!("SSH 主机密钥编码失败: {error}"))?;
-    std::fs::write(path, text.as_bytes())
-        .with_context(|| format!("SSH 主机密钥写入失败: {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok();
+    match create_secret_file(path, text.as_bytes()) {
+        Ok(()) => {}
+        Err(error) if error.downcast_ref::<ErrorKind>() == Some(&ErrorKind::AlreadyExists) => {
+            return load_existing_host_key(path);
+        }
+        Err(error) => return Err(error),
     }
     tracing::info!(path = %path.display(), "已生成新的 SSH 主机密钥");
     Ok(key)
@@ -519,7 +581,9 @@ async fn run_service(
         // 协议层错误尽量以 pkt-line ERR 送达；LFS 客户端期待 JSON，
         // 混发 pkt-line 会被当成非法响应，所以单独回一条 JSON message。
         let payload = match service {
-            Service::LfsAuth(_) => json!({ "message": error.to_string() }).to_string().into_bytes(),
+            Service::LfsAuth(_) => json!({ "message": error.to_string() })
+                .to_string()
+                .into_bytes(),
             _ => error_pkt(&error.to_string()),
         };
         let _ = stream.write_all(&payload).await;
@@ -618,8 +682,8 @@ async fn read_pkt_lines<R: AsyncRead + Unpin>(
             }
             Err(error) => return Err(error.into()),
         }
-        let text = std::str::from_utf8(&header)
-            .map_err(|_| anyhow::anyhow!("pkt-line 长度不是 ASCII"))?;
+        let text =
+            std::str::from_utf8(&header).map_err(|_| anyhow::anyhow!("pkt-line 长度不是 ASCII"))?;
         let length = usize::from_str_radix(text, 16)
             .map_err(|_| anyhow::anyhow!("pkt-line 长度非法: {text}"))?;
         if length == 0 {
@@ -808,7 +872,9 @@ async fn session_upload_pack_v2<S>(pool: &PgPool, project: &Project, stream: &mu
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    stream.write_all(&crate::git::http::v2_capabilities()).await?;
+    stream
+        .write_all(&crate::git::http::v2_capabilities())
+        .await?;
     stream.flush().await?;
     loop {
         let chunk = read_pkt_lines(stream, false).await?;
@@ -907,14 +973,15 @@ where
 
     // 纯删除推送：客户端没有 pack 也不会关闭写端，等 EOF 会死锁，
     // 必须立即回 report（与真实 receive-pack 的 delete_only 分支一致）。
-    let delete_only = request
-        .commands
-        .iter()
-        .all(|(_, new, _)| new.is_zero());
+    let delete_only = request.commands.iter().all(|(_, new, _)| new.is_zero());
 
     let mut body = commands;
     if delete_only {
-        if request.capabilities.iter().any(|item| item == "push-options") {
+        if request
+            .capabilities
+            .iter()
+            .any(|item| item == "push-options")
+        {
             let options = read_pkt_lines(stream, false).await?;
             body.extend(options);
         }
@@ -969,6 +1036,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_key_is_created_privately_without_overwriting() {
+        let root = std::env::temp_dir().join(format!(
+            "kychnet-host-key-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("nested").join("host_key");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        create_secret_file(&path, b"first secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert!(create_secret_file(&path, b"replacement").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first secret");
+
+        let key_path = root.join("real_host_key");
+        let first = load_or_create_host_key(&key_path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let second = load_or_create_host_key(&key_path).unwrap();
+        assert_eq!(
+            first.public_key().to_openssh().unwrap(),
+            second.public_key().to_openssh().unwrap()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn parses_quoted_and_flagged_commands() {
         assert_eq!(
             parse_exec("git-upload-pack '/我的项目.git'"),
@@ -1006,10 +1121,7 @@ mod tests {
         // 就会把 `0008` 当成 PACK 头，报 "Incomplete pack header"。
         let mut response = proto::pkt_str("NAK\n");
         response.extend(b"PACK\x00\x00\x00\x02rest");
-        assert_eq!(
-            packfile_only(&response),
-            &b"PACK\x00\x00\x00\x02rest"[..]
-        );
+        assert_eq!(packfile_only(&response), &b"PACK\x00\x00\x00\x02rest"[..]);
     }
 
     #[test]
@@ -1075,17 +1187,11 @@ mod tests {
     fn parses_lfs_authenticate_commands() {
         assert_eq!(
             parse_exec("git-lfs-authenticate '/地狱之下.git' download"),
-            Some((
-                Service::LfsAuth(LfsOperation::Download),
-                "地狱之下".into()
-            ))
+            Some((Service::LfsAuth(LfsOperation::Download), "地狱之下".into()))
         );
         assert_eq!(
             parse_exec("git-lfs-authenticate \"/docs/a b.git\" upload"),
-            Some((
-                Service::LfsAuth(LfsOperation::Upload),
-                "docs/a b".into()
-            ))
+            Some((Service::LfsAuth(LfsOperation::Upload), "docs/a b".into()))
         );
         assert_eq!(parse_exec("git-lfs-authenticate '/x.git' push"), None);
         assert_eq!(parse_exec("git-lfs-authenticate '/x.git'"), None);
@@ -1106,10 +1212,10 @@ mod tests {
 
     /// 一个合法的 v2 packfile：1 个内容为 `hello` 的 blob + SHA-1 trailer。
     const SAMPLE_PACK: &[u8] = &[
-        0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
-        0x35, 0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c,
-        0x02, 0x15, 0x77, 0x20, 0xd4, 0x1b, 0xf3, 0xa7, 0x16, 0xde, 0xc8, 0x04,
-        0x1e, 0xcc, 0x7e, 0x0a, 0x74, 0x84, 0xea, 0x53, 0x44, 0xdc,
+        0x50, 0x41, 0x43, 0x4b, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x35, 0x78, 0x9c,
+        0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15, 0x77, 0x20, 0xd4, 0x1b,
+        0xf3, 0xa7, 0x16, 0xde, 0xc8, 0x04, 0x1e, 0xcc, 0x7e, 0x0a, 0x74, 0x84, 0xea, 0x53, 0x44,
+        0xdc,
     ];
 
     #[test]

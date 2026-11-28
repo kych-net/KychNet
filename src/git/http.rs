@@ -6,7 +6,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::object::{
-    commit_tree, ensure_text, parse_commit, Object, ObjectKind, Oid, Tree, TreeEntry,
+    commit_tree, encode_commit, ensure_text, parse_commit, Object, ObjectKind, Oid, Tree, TreeEntry,
 };
 use super::pack_cache;
 use super::proto;
@@ -315,8 +315,8 @@ async fn collect_pack(
         let excluded = Arc::clone(&exclude);
         let shallow_set = Arc::clone(&shallow);
         let direct_set = Arc::clone(&direct);
-        let (next_builder, children) = tokio::task::spawn_blocking(
-            move || -> Result<(proto::PackBuilder, Vec<Oid>)> {
+        let (next_builder, children) =
+            tokio::task::spawn_blocking(move || -> Result<(proto::PackBuilder, Vec<Oid>)> {
                 let mut builder = builder;
                 let mut found: HashMap<Oid, store::StoredObject> =
                     rows.into_iter().map(|row| (row.oid, row)).collect();
@@ -370,9 +370,10 @@ async fn collect_pack(
                                 let tree = Tree::parse(&object.data)?;
                                 for entry in tree.entries.values() {
                                     match entry {
-                                        TreeEntry::Blob(child) | TreeEntry::Dir(child) => {
-                                            children.push(*child)
-                                        }
+                                        TreeEntry::Blob(child)
+                                        | TreeEntry::Executable(child)
+                                        | TreeEntry::Symlink(child)
+                                        | TreeEntry::Dir(child) => children.push(*child),
                                         // gitlink 指向外部仓库的提交，对象库中不存在。
                                         TreeEntry::Gitlink(_) => {}
                                     }
@@ -573,7 +574,10 @@ pub(crate) async fn have_reachable(
                             let tree = Tree::parse(&object.data)?;
                             for entry in tree.entries.values() {
                                 match entry {
-                                    TreeEntry::Blob(oid) | TreeEntry::Dir(oid) => stack.push(*oid),
+                                    TreeEntry::Blob(oid)
+                                    | TreeEntry::Executable(oid)
+                                    | TreeEntry::Symlink(oid)
+                                    | TreeEntry::Dir(oid) => stack.push(*oid),
                                     TreeEntry::Gitlink(_) => {}
                                 }
                             }
@@ -608,7 +612,10 @@ pub(crate) async fn have_reachable(
                     let tree = Tree::parse(&object.data)?;
                     for entry in tree.entries.values() {
                         match entry {
-                            TreeEntry::Blob(oid) | TreeEntry::Dir(oid) => stack.push(*oid),
+                            TreeEntry::Blob(oid)
+                            | TreeEntry::Executable(oid)
+                            | TreeEntry::Symlink(oid)
+                            | TreeEntry::Dir(oid) => stack.push(*oid),
                             // gitlink 指向外部仓库的提交，对象库中不存在。
                             TreeEntry::Gitlink(_) => {}
                         }
@@ -1065,6 +1072,144 @@ async fn is_ancestor(
     Ok(false)
 }
 
+/// 解析一个对象的有向边，同时给出子对象必须具备的类型。
+///
+/// gitlink 指向外部仓库，不进入本仓库的对象图。tag 的 `type` 头也参与校验，
+/// 避免把指向 blob 的附注标签伪装成可推送引用。
+fn object_links(object: &Object) -> Result<Vec<(Oid, ObjectKind)>> {
+    match object.kind {
+        ObjectKind::Blob => Ok(Vec::new()),
+        ObjectKind::Commit => {
+            let mut children = vec![(commit_tree(&object.data)?, ObjectKind::Tree)];
+            children.extend(
+                super::object::commit_parents(&object.data)?
+                    .into_iter()
+                    .map(|parent| (parent, ObjectKind::Commit)),
+            );
+            Ok(children)
+        }
+        ObjectKind::Tree => {
+            let tree = Tree::parse(&object.data)?;
+            Ok(tree
+                .entries
+                .values()
+                .filter_map(|entry| match entry {
+                    TreeEntry::Blob(child)
+                    | TreeEntry::Executable(child)
+                    | TreeEntry::Symlink(child) => Some((*child, ObjectKind::Blob)),
+                    TreeEntry::Dir(child) => Some((*child, ObjectKind::Tree)),
+                    TreeEntry::Gitlink(_) => None,
+                })
+                .collect())
+        }
+        ObjectKind::Tag => {
+            let text = std::str::from_utf8(&object.data)
+                .map_err(|_| anyhow::anyhow!("tag 对象不是 UTF-8"))?;
+            let mut target = None;
+            let mut kind = None;
+            for line in text.lines() {
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("object ") {
+                    if target.replace(Oid::from_hex(value.trim())?).is_some() {
+                        bail!("tag 对象包含重复 object 头");
+                    }
+                } else if let Some(value) = line.strip_prefix("type ") {
+                    let parsed = match value.trim() {
+                        "commit" => ObjectKind::Commit,
+                        "tree" => ObjectKind::Tree,
+                        "blob" => ObjectKind::Blob,
+                        "tag" => ObjectKind::Tag,
+                        other => bail!("tag 对象包含未知目标类型: {other}"),
+                    };
+                    if kind.replace(parsed).is_some() {
+                        bail!("tag 对象包含重复 type 头");
+                    }
+                }
+            }
+            Ok(vec![(
+                target.ok_or_else(|| anyhow::anyhow!("tag 对象缺少 object 行"))?,
+                kind.ok_or_else(|| anyhow::anyhow!("tag 对象缺少 type 行"))?,
+            )])
+        }
+    }
+}
+
+/// 校验一批已取回的对象，返回下一批待查询 OID；缺失或类型错误立即失败。
+fn check_graph_batch(
+    pending: &[Oid],
+    seen: &mut HashSet<Oid>,
+    expected_kinds: &mut HashMap<Oid, ObjectKind>,
+    found: HashMap<Oid, Object>,
+) -> Result<Vec<Oid>> {
+    let mut next = Vec::new();
+    for oid in pending {
+        let Some(object) = found.get(oid) else {
+            bail!("推送的对象图不完整，缺少对象: {oid}");
+        };
+        // 对象内容哈希必须与引用它的 OID 一致，防止错误类型的同名对象混入。
+        if object.oid() != *oid {
+            bail!("Git 对象内容与 OID 不匹配: {oid}");
+        }
+        if expected_kinds
+            .get(oid)
+            .is_some_and(|expected| *expected != object.kind)
+        {
+            bail!("对象 {oid} 类型错误，应为 {:?}", expected_kinds[oid]);
+        }
+        for (child, expected_kind) in object_links(object)? {
+            match expected_kinds.insert(child, expected_kind) {
+                Some(previous) if previous != expected_kind => {
+                    bail!(
+                        "对象 {child} 被同时要求为 {:?} 和 {:?}",
+                        previous,
+                        expected_kind
+                    );
+                }
+                _ => {}
+            }
+            if seen.insert(child) {
+                next.push(child);
+                if seen.len() > MAX_OBJECT_WALK {
+                    bail!("推送的对象图过大，无法校验完整性");
+                }
+            }
+        }
+    }
+    Ok(next)
+}
+
+/// receive-pack 前置闭包校验：ref 指向的所有 commit/tree/blob/tag 必须存在。
+async fn validate_receive_graph(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    targets: &[Oid],
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    let mut expected_kinds = HashMap::new();
+    let mut pending = targets.to_vec();
+    const BATCH: usize = 512;
+    while !pending.is_empty() {
+        if seen.len() > MAX_OBJECT_WALK {
+            bail!("推送的对象图过大，无法校验完整性");
+        }
+        let take = pending.len().min(BATCH);
+        let batch: Vec<Oid> = pending.drain(pending.len() - take..).collect();
+        let found: HashMap<Oid, Object> = store::get_objects(conn, project_id, &batch)
+            .await?
+            .into_iter()
+            .collect();
+        pending.extend(check_graph_batch(
+            &batch,
+            &mut seen,
+            &mut expected_kinds,
+            found,
+        )?);
+    }
+    Ok(())
+}
+
 /// 把新提交补进索引表；遇到已索引的提交就停止向上遍历。
 pub(crate) async fn index_commits(
     conn: &mut PgConnection,
@@ -1181,7 +1326,7 @@ pub async fn receive_pack(
     // 解析 / delta 还原 / 文本校验 / 压缩全部在事务外完成，
     // 写事务里只做一次批量 INSERT，持锁时间与 pack 大小解耦。
     let pack = std::mem::take(&mut request.pack);
-    let (unpack_error, prepared) = match prepare_receive_pack(pool, project.id, pack).await {
+    let (mut unpack_error, prepared) = match prepare_receive_pack(pool, project.id, pack).await {
         Ok(rows) => (None, rows),
         Err(error) => (Some(error.to_string()), Vec::new()),
     };
@@ -1194,6 +1339,21 @@ pub async fn receive_pack(
 
     if !prepared.is_empty() {
         store::insert_prepared(&mut tx, project.id, &prepared).await?;
+    }
+
+    // 仅插入成功还不够：pack 可以不包含其 ref 依赖的全部对象。必须在同一
+    // 项目锁内校验所有待发布 ref 的完整对象图，否则会发布无法 clone 的历史。
+    if unpack_error.is_none() {
+        let targets: Vec<Oid> = request
+            .commands
+            .iter()
+            .filter_map(|(_, new, _)| (!new.is_zero()).then_some(*new))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if let Err(error) = validate_receive_graph(&mut tx, project.id, &targets).await {
+            unpack_error = Some(format!("对象图校验失败: {error}"));
+        }
     }
 
     // 第一轮只做校验，收集每条命令的校验结果；atomic 推送据此决定是否整体放弃。
@@ -1524,5 +1684,103 @@ hello\n";
             oid.to_hex()
         );
         assert_eq!(tag_target(data.as_bytes()).unwrap(), Some(oid));
+    }
+
+    fn graph_map(objects: &[Object]) -> HashMap<Oid, Object> {
+        objects
+            .iter()
+            .cloned()
+            .map(|object| {
+                let oid = object.oid();
+                (oid, object)
+            })
+            .collect()
+    }
+
+    fn check_graph(targets: &[Oid], objects: &[Object]) -> Result<()> {
+        let mut seen = HashSet::new();
+        let mut expected_kinds = HashMap::new();
+        let mut pending = targets.to_vec();
+        while !pending.is_empty() {
+            pending =
+                check_graph_batch(&pending, &mut seen, &mut expected_kinds, graph_map(objects))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn receive_graph_rejects_missing_tree_and_blob() {
+        let tree = Object {
+            kind: ObjectKind::Tree,
+            data: b"missing tree".to_vec(),
+        };
+        let tree_oid = tree.oid();
+        let commit = Object::commit(encode_commit(tree_oid, &[], "Kych <a@b.c>", "test", 1));
+        let commit_oid = commit.oid();
+        let error = check_graph(&[commit_oid], &[commit])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&tree_oid.to_hex()));
+
+        let missing_blob = Oid::from_hex("1111111111111111111111111111111111111111").unwrap();
+        let mut incomplete = Tree::default();
+        incomplete
+            .entries
+            .insert("gone".into(), TreeEntry::Blob(missing_blob));
+        let tree = Object::tree(incomplete.encode());
+        let tree_oid = tree.oid();
+        let error = check_graph(&[tree_oid], &[tree]).unwrap_err().to_string();
+        assert!(error.contains(&missing_blob.to_hex()));
+    }
+
+    #[test]
+    fn receive_graph_checks_child_types_and_skips_gitlink() {
+        let wrong = Object::blob(b"not a tree");
+        let wrong_oid = wrong.oid();
+        let commit = Object::commit(encode_commit(wrong_oid, &[], "Kych <a@b.c>", "test", 1));
+        let commit_oid = commit.oid();
+        let error = check_graph(&[commit_oid], &[commit, wrong])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("类型错误"));
+
+        let external = Oid::from_hex("3333333333333333333333333333333333333333").unwrap();
+        let mut tree = Tree::default();
+        tree.entries
+            .insert("submodule".into(), TreeEntry::Gitlink(external));
+        let tree = Object::tree(tree.encode());
+        let tree_oid = tree.oid();
+        assert!(check_graph(&[tree_oid], &[tree]).is_ok());
+    }
+
+    #[test]
+    fn receive_graph_follows_annotated_tags_and_validates_type() {
+        let target = Object::blob(b"payload");
+        let target_oid = target.oid();
+        let tag = Object::commit(format!(
+            "object {}\ntype blob\ntag v1\ntagger Kych <a@b.c> 1 +0000\n\nmsg\n",
+            target_oid.to_hex()
+        ));
+        // 上面构造的是 commit，确保 object_links 拒绝声明类型与实际类型不符的 tag。
+        let declared_tag = Object {
+            kind: ObjectKind::Tag,
+            data: tag.data,
+        };
+        let tag_oid = declared_tag.oid();
+        assert!(check_graph(&[tag_oid], &[declared_tag, target.clone()]).is_ok());
+
+        let bad = Object {
+            kind: ObjectKind::Tag,
+            data: format!(
+                "object {}\ntype tree\ntag bad\n\nmsg\n",
+                target_oid.to_hex()
+            )
+            .into_bytes(),
+        };
+        let bad_oid = bad.oid();
+        let error = check_graph(&[bad_oid], &[bad, target])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("类型错误"));
     }
 }

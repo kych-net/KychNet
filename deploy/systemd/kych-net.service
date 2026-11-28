@@ -21,6 +21,11 @@ ProtectHome=true
 ReadWritePaths=/opt/kych-net/git-objects /opt/kych-net/ssh-host-keys /opt/kych-net/typst-packages /opt/kych-net/workflow-logs /opt/kych-net/workflow-cache /opt/kych-net/content /opt/kych-net/dist /opt/kych-net/lfs /opt/kych-net/server-builds /opt/kych-net/server-build-worktrees /opt/kych-net/rust/cargo /opt/kych-net/rust/target /opt/kych-node/pnpm-store
 UMask=0077
 LimitNOFILE=65536
+CPUQuota=200%
+MemoryHigh=3G
+MemoryMax=4G
+MemorySwapMax=3G
+TasksMax=512
 
 [Install]
 WantedBy=multi-user.target

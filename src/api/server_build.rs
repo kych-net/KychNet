@@ -133,7 +133,7 @@ pub(crate) struct ServerBuildCtl {
     deploy_request_dir: PathBuf,
     deploy_result_dir: PathBuf,
     unavailable_reason: Option<String>,
-    running: AtomicBool,
+    running: Arc<AtomicBool>,
     active_source: Mutex<Option<(String, String)>>,
     last: Mutex<Option<ServerBuildRecord>>,
     log: Mutex<Vec<u8>>,
@@ -187,7 +187,21 @@ impl ServerBuildCtl {
         }
         let artifact = restore_artifact(&out_dir);
         let deploy_request_dir = out_dir.join("deploy-requests");
-        let deploy_result_dir = out_dir.join("deploy-results");
+        let deploy_result_dir = config
+            .deploy_result_dir
+            .clone()
+            .unwrap_or_else(|| out_dir.join("deploy-results"));
+        let deploy_result_dir =
+            std::fs::canonicalize(&deploy_result_dir).unwrap_or(deploy_result_dir);
+        if config.deploy_result_dir.is_some()
+            && (deploy_result_dir.as_os_str().is_empty()
+                || deploy_result_dir.starts_with(&out_dir)
+                || deploy_result_dir.starts_with(&work_dir)
+                || deploy_result_dir.starts_with(&pnpm_store_dir))
+        {
+            unavailable_reason =
+                Some("SERVER_BUILD_RESULT_DIR 必须位于服务账号可写的构建目录之外".to_string());
+        }
         let pending = artifact
             .as_ref()
             .and_then(|item| pending_request_for_artifact(item, &deploy_request_dir));
@@ -214,7 +228,7 @@ impl ServerBuildCtl {
             deploy_request_dir,
             deploy_result_dir,
             unavailable_reason,
-            running: AtomicBool::new(false),
+            running: Arc::new(AtomicBool::new(false)),
             active_source: Mutex::new(None),
             last: Mutex::new(None),
             log: Mutex::new(Vec::new()),
@@ -246,11 +260,11 @@ impl ServerBuildCtl {
                 Ok(Some(_)) => Some(failed_deployment(
                     &queued.id,
                     &queued.artifact_sha256,
-                    "自动部署结果与本次产物摘要不一致".to_string(),
+                    "部署结果与本次产物摘要不一致".to_string(),
                 )),
                 Ok(None) => None,
                 Err(error) => {
-                    tracing::debug!(%error, "读取自动部署结果失败");
+                    tracing::debug!(%error, "读取部署结果失败");
                     None
                 }
             }
@@ -344,20 +358,20 @@ impl ServerBuildCtl {
                     let result = failed_deployment(
                         &request.id,
                         &request.sha256,
-                        "自动部署结果与本次产物摘要不一致".to_string(),
+                        "部署结果与本次产物摘要不一致".to_string(),
                     );
                     self.record_deployment_result(result).await;
                     return;
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::debug!(%error, "读取自动部署结果失败");
+                    tracing::debug!(%error, "读取部署结果失败");
                 }
             }
             *self.deployment.lock().await = Some(DeploymentResult::queued(&request));
             if let Err(error) = self.submit_deployment(&request).await {
-                let message = format!("自动部署请求恢复失败：{error:#}");
-                tracing::warn!(%message, "前后端自动部署失败");
+                let message = format!("部署请求恢复失败：{error:#}");
+                tracing::warn!(%message, "前后端部署失败");
                 let result = failed_deployment(&request.id, &request.sha256, message);
                 self.record_deployment_result(result).await;
                 return;
@@ -399,7 +413,7 @@ impl ServerBuildCtl {
         let mut updated = artifact.clone();
         updated.deployment_request_id = None;
         if let Err(error) = persist_artifact(&self.out_dir, &updated).await {
-            tracing::warn!(%error, "清理自动部署意图失败");
+            tracing::warn!(%error, "清理部署意图失败");
             return;
         }
         *current = Some(updated);
@@ -414,7 +428,7 @@ impl ServerBuildCtl {
             .as_ref()
             .is_some_and(|item| item.state == DeploymentState::Queued)
         {
-            api_reject!(StatusCode::CONFLICT, "自动部署结果尚未确认，请稍后重试");
+            api_reject!(StatusCode::CONFLICT, "部署结果尚未确认，请稍后重试");
         }
         if let Some(request) = self.pending_deployment_request().await {
             let settled = deployment.as_ref().is_some_and(|item| {
@@ -423,21 +437,21 @@ impl ServerBuildCtl {
                     && item.state != DeploymentState::Queued
             });
             if !settled {
-                api_reject!(StatusCode::CONFLICT, "已有一次自动部署在进行，请等待其结束");
+                api_reject!(StatusCode::CONFLICT, "已有一次部署在进行，请等待其结束");
             }
         }
-        if self.running.swap(true, Ordering::SeqCst) {
-            api_reject!(
-                StatusCode::CONFLICT,
-                "已有一次前后端构建在进行，请等待其结束"
-            );
-        }
+        let running = match super::build::BuildRunning::acquire(Arc::clone(&self.running)) {
+            Ok(running) => running,
+            Err(_) => {
+                api_reject!(
+                    StatusCode::CONFLICT,
+                    "已有一次前后端构建在进行，请等待其结束"
+                );
+            }
+        };
         let (source_repo, source_branch) = match self.configured_source().await {
             Ok(source) => source,
-            Err(error) => {
-                self.running.store(false, Ordering::SeqCst);
-                return Err(error.into());
-            }
+            Err(error) => return Err(error.into()),
         };
         *self.active_source.lock().await = Some((source_repo.clone(), source_branch.clone()));
         *self.last.lock().await = Some(ServerBuildRecord {
@@ -453,6 +467,7 @@ impl ServerBuildCtl {
         let build_source_repo = source_repo.clone();
         let build_source_branch = source_branch.clone();
         tokio::spawn(async move {
+            let _running = running;
             let user_label = user_id.to_string();
             if let Err(error) = ctl.execute(build_source_repo, build_source_branch).await {
                 tracing::warn!(%user_label, error = %format_args!("{error:#}"), "前后端构建失败");
@@ -839,8 +854,8 @@ impl ServerBuildCtl {
     ) -> String {
         *self.deployment.lock().await = Some(DeploymentResult::queued(request));
         if let Err(error) = self.submit_deployment(request).await {
-            let message = format!("自动部署请求提交失败：{error:#}");
-            tracing::warn!(%message, "前后端自动部署失败");
+            let message = format!("部署请求提交失败：{error:#}");
+            tracing::warn!(%message, "前后端部署失败");
             let result = failed_deployment(&request.id, &request.sha256, message.clone());
             self.record_deployment_result(result).await;
             self.remove_previous_artifact(previous).await;
@@ -848,6 +863,8 @@ impl ServerBuildCtl {
         }
 
         self.remove_previous_artifact(previous).await;
+        self.append_log("\n部署请求已提交，等待 root 管理员批准\n")
+            .await;
         self.wait_for_deployment(request, Some(self.deploy_timeout))
             .await
     }
@@ -862,30 +879,30 @@ impl ServerBuildCtl {
             match read_deployment_result(&self.deploy_result_dir, &request.id).await {
                 Ok(Some(result)) if result.artifact_sha256 == request.sha256 => {
                     let message = format!(
-                        "\n自动部署{}：{}\n",
+                        "\n部署{}：{}\n",
                         deployment_state_label(result.state),
                         result.message
                     );
                     if !matches!(result.state, DeploymentState::Succeeded) {
-                        tracing::warn!(%message, "前后端自动部署未成功");
+                        tracing::warn!(%message, "前后端部署未成功");
                     }
                     self.record_deployment_result(result).await;
                     return message;
                 }
                 Ok(Some(_)) => {
-                    let message = "\n自动部署结果与本次产物摘要不一致\n".to_string();
+                    let message = "\n部署结果与本次产物摘要不一致\n".to_string();
                     let result = failed_deployment(&request.id, &request.sha256, message.clone());
                     self.record_deployment_result(result).await;
                     return message;
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::debug!(%error, "读取自动部署结果失败");
+                    tracing::debug!(%error, "读取部署结果失败");
                 }
             }
             if deadline.is_some_and(|value| Instant::now() >= value) {
                 let message = format!(
-                    "\n自动部署等待超时（{} 秒），请检查 kych-net-deploy.service\n",
+                    "\n等待 root 批准超时（{} 秒），请批准部署请求或检查 kych-net-deploy.service\n",
                     timeout.unwrap_or_default().as_secs()
                 );
                 *self.deployment.lock().await = Some(DeploymentResult {
@@ -908,7 +925,6 @@ impl ServerBuildCtl {
 
     async fn submit_deployment(&self, request: &DeploymentRequest) -> Result<()> {
         tokio::fs::create_dir_all(&self.deploy_request_dir).await?;
-        tokio::fs::create_dir_all(&self.deploy_result_dir).await?;
         let destination = self.deploy_request_dir.join(request_filename(&request.id));
         let temporary = self
             .deploy_request_dir
@@ -956,7 +972,6 @@ impl ServerBuildCtl {
             record.tail = log_text(&self.log.lock().await);
         }
         drop(last);
-        self.running.store(false, Ordering::SeqCst);
         *self.active_source.lock().await = None;
     }
 }
@@ -1432,6 +1447,7 @@ async fn file_sha256(file: &mut tokio::fs::File) -> Result<String> {
 }
 
 fn artifact_filename(version: &str, host: &str) -> String {
+    let version = version.replace('+', "_");
     format!("kych-net-{version}-{host}-{}", Uuid::new_v4())
 }
 
@@ -1810,6 +1826,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[tokio::test]
+    async fn deployment_results_cannot_live_inside_service_writable_build_paths() {
+        let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
+        let out_dir = root.join("out");
+        let ctl = ServerBuildCtl::new(ServerBuildConfig {
+            out_dir: out_dir.clone(),
+            deploy_result_dir: Some(out_dir.join("deploy-results")),
+            ..ServerBuildConfig::default()
+        });
+        let status = ctl.status().await;
+        assert!(!status.available);
+        assert!(status
+            .unavailable_reason
+            .is_some_and(|reason| reason.contains("SERVER_BUILD_RESULT_DIR")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn build_source_uses_settings_and_falls_back_to_defaults() {
         let mut settings = crate::models::SiteSettings::default();
@@ -1849,6 +1882,9 @@ mod tests {
         let second = artifact_filename("0.4.0", "x86_64-unknown-linux-gnu");
         assert_ne!(first, second);
         assert!(valid_artifact_filename(&first));
+        let metadata = artifact_filename("0.4.0+build.7", "x86_64-unknown-linux-gnu");
+        assert!(valid_artifact_filename(&metadata));
+        assert!(metadata.contains("0.4.0_build.7"));
         assert!(!valid_artifact_filename("../kych-net-test"));
     }
 
@@ -2183,6 +2219,7 @@ mod tests {
             auto_deploy: true,
             ..ServerBuildConfig::default()
         }));
+        std::fs::create_dir_all(&ctl.deploy_result_dir).unwrap();
         assert_eq!(
             ctl.status().await.deployment,
             Some(DeploymentResult::queued(&request))
@@ -2207,9 +2244,7 @@ mod tests {
             finished_at: Some(2),
         };
         std::fs::write(
-            out_dir
-                .join("deploy-results")
-                .join(result_filename(&result.id)),
+            ctl.deploy_result_dir.join(result_filename(&result.id)),
             serde_json::to_vec(&result).unwrap(),
         )
         .unwrap();
@@ -2262,6 +2297,7 @@ mod tests {
             frontends: Vec::new(),
             deployment_request_id: None,
         };
+        std::fs::create_dir_all(&ctl.deploy_result_dir).unwrap();
         *ctl.artifact.lock().await = Some(artifact.clone());
         let request = DeploymentRequest {
             id: Uuid::new_v4().to_string(),
@@ -2275,7 +2311,7 @@ mod tests {
         let message = ctl
             .wait_for_deployment(&request, Some(Duration::ZERO))
             .await;
-        assert!(message.contains("等待超时"));
+        assert!(message.contains("等待 root 批准超时"));
         let queued = ctl.status().await.deployment.unwrap();
         assert_eq!(queued.state, DeploymentState::Queued);
         assert_eq!(queued.finished_at, None);

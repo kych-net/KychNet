@@ -14,7 +14,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::net::SocketAddr;
 use tower_sessions::Session;
 use url::Url;
@@ -40,19 +40,7 @@ fn random_token(bytes: usize) -> String {
 }
 
 fn oauth_ip(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> String {
-    if state.trust_proxy_headers {
-        if let Some(value) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-        {
-            if let Some(first) = value.split(',').next().map(str::trim) {
-                if !first.is_empty() {
-                    return first.to_ascii_lowercase();
-                }
-            }
-        }
-    }
-    peer.ip().to_string()
+    crate::api::client_ip(state, headers, peer)
 }
 
 fn too_many(retry_after: std::time::Duration) -> Response {
@@ -325,6 +313,7 @@ pub async fn login(
     session: Session,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    let fields = form.fields();
     let ip = oauth_ip(&state, &headers, peer);
     if let Some(retry_after) = state.limits.check(
         &format!("oauth:login:ip:{ip}"),
@@ -333,7 +322,13 @@ pub async fn login(
     ) {
         return too_many(retry_after);
     }
-    let user_key = form.username.trim().to_lowercase();
+    let user_key = match crate::rate::login_key(&form.username) {
+        Some(key) => key,
+        None => {
+            return login_error_page(&fields, "用户名或验证码错误", &state.admin_url)
+                .into_response()
+        }
+    };
     if let Some(retry_after) = state.limits.check(
         &format!("oauth:login:user:{user_key}"),
         OAUTH_LOGIN_PER_USER.0,
@@ -341,7 +336,6 @@ pub async fn login(
     ) {
         return too_many(retry_after);
     }
-    let fields = form.fields();
     if let Err(error) = validate_authorize(&state, &fields).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -383,10 +377,15 @@ pub async fn login(
     Redirect::to(&authorize_query(&fields)).into_response()
 }
 
+fn auth_timestamp() -> i64 {
+    Utc::now().timestamp()
+}
+
 async fn establish_session(session: &Session, user_id: Uuid) -> anyhow::Result<()> {
     session.cycle_id().await?;
     session.insert("user_id", user_id).await?;
-    session.insert("auth_at", Utc::now()).await?;
+    // step-up 校验按 Option<i64> 读取，不能序列化 chrono DateTime。
+    session.insert("auth_at", auth_timestamp()).await?;
     Ok(())
 }
 
@@ -568,7 +567,7 @@ struct CodeRow {
 }
 
 async fn issue_tokens(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     user_id: Uuid,
     client_id: &str,
     scope: &str,
@@ -576,6 +575,7 @@ async fn issue_tokens(
 ) -> anyhow::Result<Value> {
     let access = random_token(32);
     let refresh = random_token(32);
+    let now = Utc::now();
     sqlx::query(
         "INSERT INTO oauth_tokens
          (id, access_hash, refresh_hash, user_id, client_id, scope, resource,
@@ -589,9 +589,9 @@ async fn issue_tokens(
     .bind(client_id)
     .bind(scope)
     .bind(resource)
-    .bind(Utc::now() + Duration::seconds(ACCESS_TTL_SECS))
-    .bind(Utc::now() + Duration::seconds(REFRESH_TTL_SECS))
-    .execute(pool)
+    .bind(now + Duration::seconds(ACCESS_TTL_SECS))
+    .bind(now + Duration::seconds(REFRESH_TTL_SECS))
+    .execute(&mut *conn)
     .await?;
     Ok(json!({
         "access_token": access,
@@ -602,174 +602,171 @@ async fn issue_tokens(
     }))
 }
 
+/// 在调用方开启的事务里消费授权码并签发 token。
+///
+/// `FOR UPDATE` 让并发重放在行锁上串行；条件 UPDATE 再兜住任何绕过锁的写入。
+/// token 插入与 used_at 更新同属一个事务，插入失败不会烧掉授权码。
+async fn redeem_authorization_code(
+    conn: &mut PgConnection,
+    form: &TokenForm,
+) -> anyhow::Result<Option<Value>> {
+    let code_hash = hash_token(&form.code);
+    let row: Option<CodeRow> = sqlx::query_as(
+        "SELECT client_id, user_id, redirect_uri, scope, resource, code_challenge, expires_at, used_at
+         FROM oauth_codes WHERE code_hash = $1 FOR UPDATE",
+    )
+    .bind(&code_hash)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if row.client_id != form.client_id
+        || row.redirect_uri != form.redirect_uri
+        || row.used_at.is_some()
+        || row.expires_at <= Utc::now()
+        || row.resource != MCP_RESOURCE
+        || pkce_challenge(&form.code_verifier) != row.code_challenge
+    {
+        return Ok(None);
+    }
+    let updated = sqlx::query(
+        "UPDATE oauth_codes SET used_at = now()
+         WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()",
+    )
+    .bind(&code_hash)
+    .execute(&mut *conn)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(None);
+    }
+    issue_tokens(conn, row.user_id, &row.client_id, &row.scope, &row.resource)
+        .await
+        .map(Some)
+}
+
+/// 在调用方开启的事务里轮换 refresh token。
+///
+/// 与授权码一样先锁行再校验，撤销与签发新 token 必须同时提交；并发的第二次
+/// 刷新会读到第一次提交的 revoked_at，从而不能换出第二套 token。
+async fn redeem_refresh_token(
+    conn: &mut PgConnection,
+    form: &TokenForm,
+) -> anyhow::Result<Option<Value>> {
+    let refresh_hash = hash_token(&form.refresh_token);
+    let row: Option<(Uuid, String, String, String, Option<chrono::DateTime<Utc>>)> =
+        sqlx::query_as(
+            "SELECT user_id, client_id, scope, resource, refresh_expires_at
+         FROM oauth_tokens WHERE refresh_hash = $1 FOR UPDATE",
+        )
+        .bind(&refresh_hash)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((user_id, client_id, scope, resource, expires)) = row else {
+        return Ok(None);
+    };
+    if client_id != form.client_id
+        || expires.is_none_or(|expiry| expiry <= Utc::now())
+        || resource != MCP_RESOURCE
+    {
+        return Ok(None);
+    }
+    // 禁用账号不应还能靠 refresh 持续换新 token（与 /mcp 鉴权层的检查一致）。
+    let active: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM users WHERE id = $1 AND NOT disabled")
+            .bind(user_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if active.is_none() {
+        return Ok(None);
+    }
+    let revoked = sqlx::query(
+        "UPDATE oauth_tokens SET revoked_at = now()
+         WHERE refresh_hash = $1 AND revoked_at IS NULL AND refresh_expires_at > now()
+           AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND NOT disabled)",
+    )
+    .bind(&refresh_hash)
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await?;
+    if revoked.rows_affected() != 1 {
+        return Ok(None);
+    }
+    issue_tokens(&mut *conn, user_id, &client_id, &scope, &resource)
+        .await
+        .map(Some)
+}
+
+fn invalid_grant() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error":"invalid_grant"})),
+    )
+        .into_response()
+}
+
+fn token_server_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"server_error"})),
+    )
+        .into_response()
+}
+
+fn token_success(value: Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
 pub async fn token(State(state): State<AppState>, Form(form): Form<TokenForm>) -> Response {
     match form.grant_type.as_str() {
-        "authorization_code" => {
-            if form.code.is_empty() || form.code_verifier.is_empty() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_request"})),
-                )
-                    .into_response();
-            }
-            let row: Option<CodeRow> = sqlx::query_as(
-                "SELECT client_id, user_id, redirect_uri, scope, resource, code_challenge, expires_at, used_at
-                 FROM oauth_codes WHERE code_hash = $1",
+        "authorization_code" if form.code.is_empty() || form.code_verifier.is_empty() => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid_request"})),
             )
-            .bind(hash_token(&form.code))
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-            let Some(row) = row else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            };
-            if row.client_id != form.client_id
-                || row.redirect_uri != form.redirect_uri
-                || row.used_at.is_some()
-                || row.expires_at < Utc::now()
-                || row.resource != MCP_RESOURCE
-            {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
-            if pkce_challenge(&form.code_verifier) != row.code_challenge {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
-            let updated = sqlx::query(
-                "UPDATE oauth_codes SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL",
-            )
-            .bind(hash_token(&form.code))
-            .execute(&state.pool)
-            .await;
-            let Ok(updated) = updated else {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"server_error"})),
-                )
-                    .into_response();
-            };
-            if updated.rows_affected() != 1 {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
-            match issue_tokens(
-                &state.pool,
-                row.user_id,
-                &row.client_id,
-                &row.scope,
-                &row.resource,
-            )
-            .await
-            {
-                Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-                Err(error) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"server_error","detail":error.to_string()})),
-                )
-                    .into_response(),
-            }
+                .into_response();
         }
-        "refresh_token" => {
-            if form.refresh_token.is_empty() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_request"})),
-                )
-                    .into_response();
-            }
-            let row: Option<(Uuid, String, String, String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
-                "SELECT user_id, client_id, scope, resource, refresh_expires_at
-                 FROM oauth_tokens WHERE refresh_hash = $1 AND revoked_at IS NULL",
+        "refresh_token" if form.refresh_token.is_empty() => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid_request"})),
             )
-            .bind(hash_token(&form.refresh_token))
-            .fetch_optional(&state.pool)
-            .await
-            .ok()
-            .flatten();
-            let Some((user_id, client_id, scope, resource, expires)) = row else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            };
-            if client_id != form.client_id
-                || expires.is_none_or(|expiry| expiry < Utc::now())
-                || resource != MCP_RESOURCE
-            {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
-            // WHY: 禁用账号不应还能靠 refresh 持续换新 token（与 /mcp 鉴权层的检查一致）。
-            let active: Option<(Uuid,)> =
-                sqlx::query_as("SELECT id FROM users WHERE id = $1 AND NOT disabled")
-                    .bind(user_id)
-                    .fetch_optional(&state.pool)
-                    .await
-                    .ok()
-                    .flatten();
-            if active.is_none() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
-            // WHY: 旧实现吞错且无条件 UPDATE，并发刷新可重复换取多套 token；
-            // 条件 UPDATE + rows_affected 检查与授权码分支的防重放写法一致。
-            let revoked = sqlx::query(
-                "UPDATE oauth_tokens SET revoked_at = now() WHERE refresh_hash = $1 AND revoked_at IS NULL",
-            )
-            .bind(hash_token(&form.refresh_token))
-            .execute(&state.pool)
-            .await;
-            let Ok(revoked) = revoked else {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"server_error"})),
-                )
-                    .into_response();
-            };
-            if revoked.rows_affected() != 1 {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"invalid_grant"})),
-                )
-                    .into_response();
-            }
-            match issue_tokens(&state.pool, user_id, &client_id, &scope, &resource).await {
-                Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-                Err(error) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"server_error","detail":error.to_string()})),
-                )
-                    .into_response(),
-            }
+                .into_response();
         }
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"unsupported_grant_type"})),
-        )
-            .into_response(),
+        "authorization_code" | "refresh_token" => {}
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"unsupported_grant_type"})),
+            )
+                .into_response()
+        }
     }
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(error) => {
+            tracing::error!(%error, "OAuth token 事务开启失败");
+            return token_server_error();
+        }
+    };
+    let value = match form.grant_type.as_str() {
+        "authorization_code" => redeem_authorization_code(&mut tx, &form).await,
+        "refresh_token" => redeem_refresh_token(&mut tx, &form).await,
+        _ => unreachable!("grant_type 已校验"),
+    };
+    let value = match value {
+        Ok(Some(value)) => value,
+        Ok(None) => return invalid_grant(), // 事务在 drop 时回滚
+        Err(error) => {
+            tracing::error!(%error, "OAuth token 兑换失败");
+            return token_server_error();
+        }
+    };
+    if let Err(error) = tx.commit().await {
+        tracing::error!(%error, "OAuth token 事务提交失败");
+        return token_server_error();
+    }
+    token_success(value)
 }
 
 pub async fn protected_resource() -> Json<Value> {
@@ -825,7 +822,16 @@ pub async fn gc(pool: &PgPool) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pkce_challenge, valid_redirect_uri};
+    use super::{auth_timestamp, pkce_challenge, valid_redirect_uri};
+    use chrono::Utc;
+
+    #[test]
+    fn oauth_auth_at_is_a_unix_timestamp() {
+        let before = Utc::now().timestamp();
+        let value: i64 = auth_timestamp();
+        let after = Utc::now().timestamp();
+        assert!((before..=after).contains(&value));
+    }
 
     #[test]
     fn pkce_matches_rfc7636_vector() {
@@ -840,7 +846,9 @@ mod tests {
     fn redirect_uri_validation() {
         assert!(valid_redirect_uri("http://127.0.0.1:8765/callback"));
         assert!(valid_redirect_uri("http://localhost:3000/cb"));
-        assert!(valid_redirect_uri("https://claude.ai/api/mcp/auth_callback"));
+        assert!(valid_redirect_uri(
+            "https://claude.ai/api/mcp/auth_callback"
+        ));
         assert!(!valid_redirect_uri("http://evil.com/cb"));
         assert!(!valid_redirect_uri("https://evil.com/cb#fragment"));
         assert!(!valid_redirect_uri("javascript:alert(1)"));

@@ -1,0 +1,2 @@
+deploy-admin ALL=(root) NOPASSWD: /usr/bin/python3 /usr/local/libexec/kychnet-publish-static.py /opt/kych-admin /opt/kych-releases/admin-*
+deploy-admin ALL=(root) NOPASSWD: /usr/bin/python3 /usr/local/libexec/kychnet-publish-static.py /opt/kych-editor /opt/kych-releases/editor-*

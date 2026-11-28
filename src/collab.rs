@@ -155,6 +155,10 @@ async fn lock_project(conn: &mut PgConnection, project_id: Uuid) -> Result<()> {
     Ok(())
 }
 
+fn workflow_checks_allowed(gating: bool, has_head: bool, required_ok: bool) -> bool {
+    !gating || (has_head && required_ok)
+}
+
 fn validate_title(title: &str, what: &str) -> Result<String> {
     let title = title.trim();
     if title.is_empty() || title.chars().count() > 200 {
@@ -303,13 +307,13 @@ pub(crate) async fn merge_base(
     Ok(candidates.first().copied())
 }
 
-/// 收集某棵树下的全部文件路径与 blob OID。
-async fn blob_map(
+/// 收集某棵树下的全部非目录条目，并保留完整 mode 与 gitlink OID。
+async fn entry_map(
     conn: &mut PgConnection,
     project_id: Uuid,
     root: Oid,
-) -> Result<BTreeMap<String, Oid>> {
-    let mut files = BTreeMap::new();
+) -> Result<BTreeMap<String, TreeEntry>> {
+    let mut entries = BTreeMap::new();
     let mut stack = vec![(String::new(), root)];
     while let Some((prefix, tree_oid)) = stack.pop() {
         let tree = tree::read_tree(conn, project_id, tree_oid).await?;
@@ -320,24 +324,22 @@ async fn blob_map(
                 format!("{prefix}/{name}")
             };
             match entry {
-                TreeEntry::Blob(oid) => {
-                    files.insert(path, oid);
-                }
                 TreeEntry::Dir(oid) => stack.push((path, oid)),
-                // 子模块占位：不参与协作合并的文件集。
-                TreeEntry::Gitlink(_) => {}
+                entry => {
+                    entries.insert(path, entry);
+                }
             }
         }
     }
-    Ok(files)
+    Ok(entries)
 }
 
-/// 逐文件三方合并。
+/// 逐条目三方合并。
 ///
 /// 以 merge-base 的快照为基准：只有一侧改动的路径取改动过的一侧；两侧改动
-/// 结果相同也直接采用；两侧都改了同一路径且结果不同则记入冲突。返回值是
-/// 合并后的 `路径 → blob OID`；冲突时返回冲突路径列表，由调用方拒绝合并，
-/// 绝不静默丢弃目标分支独有的改动。
+/// 结果相同也直接采用；两侧都改了同一路径且结果不同则记入冲突。返回值保留
+/// 完整 `TreeEntry`，因此执行位、symlink 与 gitlink 不会在合并时被归一化；
+/// 冲突时返回冲突路径列表，由调用方拒绝合并，绝不静默丢弃目标分支独有的改动。
 fn three_way_merge<T>(
     base: &BTreeMap<String, T>,
     target: &BTreeMap<String, T>,
@@ -378,14 +380,14 @@ where
     }
 }
 
-/// 读取某个提交的 `路径 → blob OID` 快照。
+/// 读取某个提交的 `路径 → TreeEntry` 快照。
 async fn commit_files(
     conn: &mut PgConnection,
     project_id: Uuid,
     commit: Oid,
-) -> Result<BTreeMap<String, Oid>> {
+) -> Result<BTreeMap<String, TreeEntry>> {
     let root = tree::read_commit_tree(conn, project_id, commit).await?;
-    blob_map(conn, project_id, root).await
+    entry_map(conn, project_id, root).await
 }
 
 /// 计算三方合并的冲突文件；没有共同祖先时视为整体冲突。
@@ -429,10 +431,11 @@ async fn merged_tree(
                 conflicts.join("、")
             )
         })?;
-    // 复用已有 blob OID 重建树，不重写对象内容，也不受 UTF-8 校验限制。
+    // 复用已有对象 OID 重建树，不重写对象内容，也不受 UTF-8 校验限制；
+    // 直接写回 TreeEntry，保留执行位、symlink 与 gitlink mode。
     let mut root: Option<Oid> = None;
-    for (path, blob) in &merged {
-        root = Some(tree::update_path(conn, project_id, root, path, Some(*blob)).await?);
+    for (path, entry) in &merged {
+        root = Some(tree::update_entry(conn, project_id, root, path, Some(*entry)).await?);
     }
     match root {
         Some(oid) => Ok(oid),
@@ -447,10 +450,10 @@ async fn diff_roots(
     new_root: Oid,
 ) -> Result<Vec<FileDiff>> {
     let old = match old_root {
-        Some(root) => blob_map(conn, project_id, root).await?,
+        Some(root) => entry_map(conn, project_id, root).await?,
         None => BTreeMap::new(),
     };
-    let new = blob_map(conn, project_id, new_root).await?;
+    let new = entry_map(conn, project_id, new_root).await?;
 
     let mut paths: BTreeSet<&String> = BTreeSet::new();
     paths.extend(old.keys());
@@ -458,23 +461,26 @@ async fn diff_roots(
 
     let mut diffs = Vec::new();
     for path in paths {
-        let old_oid = old.get(path).copied();
-        let new_oid = new.get(path).copied();
-        if old_oid == new_oid {
+        let old_entry = old.get(path).copied();
+        let new_entry = new.get(path).copied();
+        // mode 变化即使 OID 不变也必须出现在差异里。
+        if old_entry == new_entry {
             continue;
         }
-        let status = match (old_oid, new_oid) {
+        let status = match (old_entry, new_entry) {
             (None, Some(_)) => "add",
             (Some(_), None) => "delete",
             _ => "modify",
         };
+        let old_blob = old_entry.and_then(TreeEntry::blob_oid);
+        let new_blob = new_entry.and_then(TreeEntry::blob_oid);
 
         // 新增/删除时缺失的一侧按空文件处理，只有真实存在却读不出文本才视为无法展示。
-        let old_text = match old_oid {
+        let old_text = match old_blob {
             None => Some(String::new()),
             Some(oid) => blob_text(conn, project_id, oid).await?,
         };
-        let new_text = match new_oid {
+        let new_text = match new_blob {
             None => Some(String::new()),
             Some(oid) => blob_text(conn, project_id, oid).await?,
         };
@@ -497,8 +503,8 @@ async fn diff_roots(
         diffs.push(FileDiff {
             path: path.clone(),
             status: status.to_string(),
-            old_oid: old_oid.map(|oid| oid.to_hex()),
-            new_oid: new_oid.map(|oid| oid.to_hex()),
+            old_oid: old_entry.map(|entry| entry.oid().to_hex()),
+            new_oid: new_entry.map(|entry| entry.oid().to_hex()),
             additions,
             deletions,
             truncated,
@@ -837,22 +843,23 @@ pub async fn merge_pr(
         .await?
         .context("目标分支不存在")?;
 
-    // 工作流检查门禁：项目开启 require_workflow_checks 时，与当前来源分支头绑定的
-    // required 检查必须全部 success。执行器缺席写的是 required=false 的 skipped
-    // 检查（见 workflow/dispatch.rs），因此不阻塞合并；项目从未配置工作流时
-    // pr_checks 没有任何记录，同样不阻塞。
-    // 但只要本 PR 有过检查记录，当前 head 就必须也有记录：否则「检查通过后
-    // 再推一个新提交」会让新 head 无记录可用，门禁被绕过（fail-open）。
-    let (gating, has_any, has_head, required_ok): (bool, bool, bool, bool) = sqlx::query_as(
+    // 门禁开启时，当前 head 必须存在检查记录且所有 required 检查成功。
+    // 「本 PR 从未有过检查」不能成为例外：新 PR 或无工作流项目同样 fail-closed，
+    // 否则首次合并可直接绕过配置。关闭门禁时则完全不要求检查。
+    let (gating, has_head, required_ok): (bool, bool, bool) = sqlx::query_as(
         r#"SELECT p.require_workflow_checks,
-                  EXISTS(SELECT 1 FROM pr_checks c
-                          WHERE c.project_id = p.id AND c.pr_number = $2),
                   EXISTS(SELECT 1 FROM pr_checks c
                           WHERE c.project_id = p.id AND c.pr_number = $2
                             AND c.commit_oid = $3),
-                  COALESCE((SELECT bool_and(c.conclusion = 'success') FROM pr_checks c
-                             WHERE c.project_id = p.id AND c.pr_number = $2
-                               AND c.commit_oid = $3 AND c.required), true)
+                  CASE WHEN EXISTS (
+                          SELECT 1 FROM pr_checks c
+                           WHERE c.project_id = p.id AND c.pr_number = $2
+                             AND c.commit_oid = $3 AND c.required
+                        ) THEN COALESCE((
+                          SELECT bool_and(c.conclusion = 'success') FROM pr_checks c
+                           WHERE c.project_id = p.id AND c.pr_number = $2
+                             AND c.commit_oid = $3 AND c.required
+                        ), false) ELSE false END
              FROM projects p WHERE p.id = $1"#,
     )
     .bind(project_id)
@@ -860,13 +867,11 @@ pub async fn merge_pr(
     .bind(&source.as_bytes()[..])
     .fetch_one(&mut *tx)
     .await?;
-    if gating && has_any {
+    if !workflow_checks_allowed(gating, has_head, required_ok) {
         if !has_head {
             bail!("当前来源分支提交没有工作流检查记录，禁止合并");
         }
-        if !required_ok {
-            bail!("工作流检查未通过，禁止合并");
-        }
+        bail!("工作流检查未通过，禁止合并");
     }
 
     let fast_forward = target == source || is_ancestor(&mut tx, project_id, target, source).await?;
@@ -1283,6 +1288,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workflow_checks_are_fail_closed_only_when_enabled() {
+        assert!(workflow_checks_allowed(false, false, false));
+        assert!(workflow_checks_allowed(false, true, false));
+        assert!(!workflow_checks_allowed(true, false, true));
+        assert!(!workflow_checks_allowed(true, true, false));
+        assert!(workflow_checks_allowed(true, true, true));
+    }
+
+    #[test]
     fn computes_line_numbers_and_stats() {
         let old = "a\nb\nc\nd\n";
         let new = "a\nB\nc\nd\ne\n";
@@ -1327,13 +1341,13 @@ mod tests {
         assert!(!reachable_in_graph(&graph, a, c));
     }
 
-    fn oids(items: &[(&str, u8)]) -> BTreeMap<String, Oid> {
+    fn entries(items: &[(&str, u8)]) -> BTreeMap<String, TreeEntry> {
         items
             .iter()
             .map(|(path, byte)| {
                 (
                     (*path).to_string(),
-                    Oid::from_hex(&format!("{byte:040x}")).unwrap(),
+                    TreeEntry::Blob(Oid::from_hex(&format!("{byte:040x}")).unwrap()),
                 )
             })
             .collect()
@@ -1342,9 +1356,9 @@ mod tests {
     #[test]
     fn three_way_merge_keeps_changes_from_both_sides() {
         // 回归：旧实现直接用来源分支的树，目标分支独有的 target-only.txt 会丢失。
-        let base = oids(&[("shared.txt", 1)]);
-        let target = oids(&[("shared.txt", 1), ("target-only.txt", 2)]);
-        let source = oids(&[("shared.txt", 1), ("source-only.txt", 3)]);
+        let base = entries(&[("shared.txt", 1)]);
+        let target = entries(&[("shared.txt", 1), ("target-only.txt", 2)]);
+        let source = entries(&[("shared.txt", 1), ("source-only.txt", 3)]);
         let merged = three_way_merge(&base, &target, &source).unwrap();
         assert_eq!(
             merged.keys().cloned().collect::<Vec<_>>(),
@@ -1356,9 +1370,9 @@ mod tests {
 
     #[test]
     fn three_way_merge_takes_the_changed_side() {
-        let base = oids(&[("a.txt", 1), ("b.txt", 1)]);
-        let target = oids(&[("a.txt", 1), ("b.txt", 2)]);
-        let source = oids(&[("a.txt", 3), ("b.txt", 1)]);
+        let base = entries(&[("a.txt", 1), ("b.txt", 1)]);
+        let target = entries(&[("a.txt", 1), ("b.txt", 2)]);
+        let source = entries(&[("a.txt", 3), ("b.txt", 1)]);
         let merged = three_way_merge(&base, &target, &source).unwrap();
         assert_eq!(merged["a.txt"], source["a.txt"]);
         assert_eq!(merged["b.txt"], target["b.txt"]);
@@ -1366,9 +1380,9 @@ mod tests {
 
     #[test]
     fn three_way_merge_reports_conflicting_edits() {
-        let base = oids(&[("a.txt", 1)]);
-        let target = oids(&[("a.txt", 2)]);
-        let source = oids(&[("a.txt", 3)]);
+        let base = entries(&[("a.txt", 1)]);
+        let target = entries(&[("a.txt", 2)]);
+        let source = entries(&[("a.txt", 3)]);
         assert_eq!(
             three_way_merge(&base, &target, &source).unwrap_err(),
             vec!["a.txt".to_string()]
@@ -1377,19 +1391,43 @@ mod tests {
 
     #[test]
     fn three_way_merge_handles_identical_edits_and_deletes() {
-        let base = oids(&[("a.txt", 1), ("gone.txt", 1)]);
+        let base = entries(&[("a.txt", 1), ("gone.txt", 1)]);
         // 两侧改动相同不算冲突。
-        let target = oids(&[("a.txt", 2)]);
-        let source = oids(&[("a.txt", 2)]);
+        let target = entries(&[("a.txt", 2)]);
+        let source = entries(&[("a.txt", 2)]);
         let merged = three_way_merge(&base, &target, &source).unwrap();
         assert_eq!(merged["a.txt"], target["a.txt"]);
         assert!(!merged.contains_key("gone.txt"));
 
         // 一侧删除、另一侧修改必须判冲突，避免静默丢改动。
-        let source = oids(&[("a.txt", 2), ("gone.txt", 3)]);
+        let source = entries(&[("a.txt", 2), ("gone.txt", 3)]);
         assert_eq!(
-            three_way_merge(&base, &oids(&[("a.txt", 2)]), &source).unwrap_err(),
+            three_way_merge(&base, &entries(&[("a.txt", 2)]), &source).unwrap_err(),
             vec!["gone.txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn three_way_merge_preserves_modes_and_gitlinks() {
+        let shared = Oid::from_hex("1111111111111111111111111111111111111111").unwrap();
+        let target_module = Oid::from_hex("2222222222222222222222222222222222222222").unwrap();
+        let base = entries(&[("run.sh", 1), ("link", 1), ("module", 1)]);
+        let mut target = base.clone();
+        target.insert("run.sh".into(), TreeEntry::Executable(shared));
+        target.insert("module".into(), TreeEntry::Gitlink(target_module));
+        let mut source = base.clone();
+        source.insert("link".into(), TreeEntry::Symlink(shared));
+
+        let merged = three_way_merge(&base, &target, &source).unwrap();
+        assert_eq!(merged["run.sh"], TreeEntry::Executable(shared));
+        assert_eq!(merged["link"], TreeEntry::Symlink(shared));
+        assert_eq!(merged["module"], TreeEntry::Gitlink(target_module));
+
+        // 同一 blob 仅 mode 不同也算双边冲突，不能静默选一侧。
+        source.insert("run.sh".into(), TreeEntry::Symlink(shared));
+        assert_eq!(
+            three_way_merge(&base, &target, &source).unwrap_err(),
+            vec!["run.sh".to_string()]
         );
     }
 

@@ -78,12 +78,23 @@ enum Command {
         #[arg(long)]
         project: String,
     },
-    /// 由 root 处理前后端构建产物部署请求
+    /// 由 root 批准或处理前后端构建产物部署请求
     Deploy {
+        #[command(subcommand)]
+        command: DeployCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum DeployCommand {
+    /// 处理 root 已批准的部署快照
+    Run {
         #[arg(long)]
         artifact_dir: PathBuf,
         #[arg(long)]
         request_dir: PathBuf,
+        #[arg(long)]
+        approval_dir: PathBuf,
         #[arg(long)]
         result_dir: PathBuf,
         #[arg(long)]
@@ -98,6 +109,16 @@ enum Command {
         health_url: String,
         #[arg(long, default_value_t = 180)]
         timeout_secs: u64,
+    },
+    /// 校验服务账号提交的产物，并把请求快照复制到 root 独占目录
+    Approve {
+        #[arg(long)]
+        artifact_dir: PathBuf,
+        #[arg(long)]
+        request_dir: PathBuf,
+        #[arg(long)]
+        approval_dir: PathBuf,
+        id: String,
     },
 }
 
@@ -245,31 +266,45 @@ async fn main() -> Result<()> {
     };
 
     if matches!(&cli.command, Command::Deploy { .. }) {
-        let Command::Deploy {
-            artifact_dir,
-            request_dir,
-            result_dir,
-            binary,
-            admin_dir,
-            editor_dir,
-            service,
-            health_url,
-            timeout_secs,
-        } = cli.command
-        else {
+        let Command::Deploy { command } = cli.command else {
             unreachable!();
         };
-        return deploy::run(deploy::DeployConfig {
-            artifact_dir,
-            request_dir,
-            result_dir,
-            binary,
-            admin_dir,
-            editor_dir,
-            service,
-            health_url,
-            timeout: std::time::Duration::from_secs(timeout_secs.clamp(60, 900)),
-        });
+        return match command {
+            DeployCommand::Run {
+                artifact_dir,
+                request_dir,
+                approval_dir,
+                result_dir,
+                binary,
+                admin_dir,
+                editor_dir,
+                service,
+                health_url,
+                timeout_secs,
+            } => deploy::run(deploy::DeployConfig {
+                artifact_dir,
+                request_dir,
+                approval_dir,
+                result_dir,
+                binary,
+                admin_dir,
+                editor_dir,
+                service,
+                health_url,
+                timeout: std::time::Duration::from_secs(timeout_secs.clamp(60, 900)),
+            }),
+            DeployCommand::Approve {
+                artifact_dir,
+                request_dir,
+                approval_dir,
+                id,
+            } => deploy::approve(deploy::ApprovalConfig {
+                artifact_dir,
+                request_dir,
+                approval_dir,
+                id,
+            }),
+        };
     }
 
     let cfg = Config::from_env()?;
@@ -337,19 +372,20 @@ async fn main() -> Result<()> {
                     let project = project::find_project_by_slug(&pool, &project)
                         .await?
                         .context("项目不存在")?;
-                    // prune 时也保护排队中的工作流快照，与 gc 的口径一致。
+                    // prune 与磁盘重排共用项目锁，并保护排队事件/run 的提交，
+                    // 避免标记后并发 push 或分发引用被删除。
+                    let mut lock = git::store::ProjectLock::acquire(&pool, project.id).await?;
                     let keep = if prune {
-                        let pending = workflow::dispatch::pending_commits(&pool)
+                        let pending = workflow::dispatch::pending_commits(lock.conn(), project.id)
                             .await?
                             .into_iter()
                             .filter_map(|bytes| git::object::Oid::from_slice(&bytes).ok())
                             .collect();
-                        Some({
-                            let mut conn = pool.acquire().await?;
-                            git::gc::mark_reachable(&mut conn, project.id, pending)
+                        Some(
+                            git::gc::mark_reachable(lock.conn(), project.id, pending)
                                 .await?
-                                .0
-                        })
+                                .0,
+                        )
                     } else {
                         None
                     };
@@ -358,6 +394,7 @@ async fn main() -> Result<()> {
                         tokio::task::spawn_blocking(move || disk.repack(project_id, keep.as_ref()))
                             .await
                             .context("repack 任务失败")??;
+                    lock.commit().await?;
                     println!("已合并为 1 个 pack，保留 {count} 个对象");
                     Ok(())
                 }

@@ -44,6 +44,8 @@ export function useMediaQuery(query: string): boolean {
 export type SaveStatus = "idle" | "dirty" | "saving" | "saved" | "error";
 
 const AUTOSAVE_DELAY = 1600;
+/** 单份草稿最多 512 KiB，避免一次写入挤占整个 localStorage 配额。 */
+export const MAX_DRAFT_BYTES = 512 * 1024;
 
 /**
  * 防抖自动保存 + localStorage 草稿兜底。
@@ -53,13 +55,16 @@ const AUTOSAVE_DELAY = 1600;
  * 返回状态、最近一次失败信息与手动保存函数。
  */
 export function useAutosave(
-  save: () => Promise<void>,
+  save: () => Promise<string>,
   draftKey: string | null,
   body: string,
   dirty: boolean,
+  draftData: string | undefined,
+  snapshot: string,
 ) {
   const [status, setStatus] = useState<SaveStatus>("idle");
   const [error, setError] = useState("");
+  const [draftError, setDraftError] = useState("");
   const timer = useRef<number | null>(null);
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -68,6 +73,8 @@ export function useAutosave(
   // 较新的内容覆盖回旧版本。
   const inFlight = useRef(false);
   const pending = useRef(false);
+  const latestSnapshot = useRef(snapshot);
+  latestSnapshot.current = snapshot;
 
   const clearTimer = useCallback(() => {
     if (timer.current) {
@@ -87,12 +94,19 @@ export function useAutosave(
     try {
       do {
         pending.current = false;
-        await saveRef.current();
-        // 保存期间用户又改了：立刻再存一次，直到没有新的待保存标记。
+        const saved = await saveRef.current();
+        pending.current = latestSnapshot.current !== saved;
       } while (pending.current);
       setStatus("saved");
       setError("");
-      if (draftKey) localStorage.removeItem(draftKey);
+      setDraftError("");
+      if (draftKey) {
+        try {
+          localStorage.removeItem(draftKey);
+        } catch {
+          // 保存已成功；存储不可用时不能让清理失败伪装成保存失败。
+        }
+      }
     } catch (e) {
       setStatus("error");
       setError(errText(e));
@@ -102,15 +116,25 @@ export function useAutosave(
   }, [clearTimer, draftKey]);
 
   // 草稿兜底：只在有未保存改动时写本地，刷新/崩溃后还能恢复。
-  // 保存成功后不再写，避免下次打开时把已保存内容当成「恢复的草稿」。
-  useEffect(() => {
+  // 超限或配额不足时明确提示，不再声称「改动已留在本机」。
+  const persistDraft = useCallback(() => {
     if (!draftKey || !dirty) return;
+    const value = draftData ?? body;
     try {
-      localStorage.setItem(draftKey, body);
+      if (new TextEncoder().encode(value).byteLength > MAX_DRAFT_BYTES) {
+        setDraftError(`草稿超过 ${Math.round(MAX_DRAFT_BYTES / 1024)} KiB，未写入本机`);
+        return;
+      }
+      localStorage.setItem(draftKey, value);
+      setDraftError("");
     } catch {
-      /* 配额满时忽略，仍走服务端保存 */
+      setDraftError("本机存储空间不足或不可用，草稿未保存");
     }
-  }, [body, dirty, draftKey]);
+  }, [body, dirty, draftData, draftKey, snapshot, clearTimer]);
+
+  useEffect(() => {
+    persistDraft();
+  }, [persistDraft]);
 
   // 有待保存内容时排程自动保存；dirty 归零（刚保存完）则取消计时器。
   useEffect(() => {
@@ -125,7 +149,15 @@ export function useAutosave(
       void flush();
     }, AUTOSAVE_DELAY);
     return clearTimer;
-  }, [body, dirty, flush, clearTimer]);
+  }, [body, dirty, flush, snapshot, clearTimer]);
 
-  return { status, error, flush, clearError: useCallback(() => setError(""), []) };
+  return {
+    status,
+    error,
+    draftError,
+    flush,
+    persistDraft,
+    clearError: useCallback(() => setError(""), []),
+    clearDraftError: useCallback(() => setDraftError(""), []),
+  };
 }

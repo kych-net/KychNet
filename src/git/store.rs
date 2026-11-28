@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -27,6 +27,32 @@ pub fn init_disk_store(root: impl Into<PathBuf>) -> &'static super::disk::DiskSt
 
 pub fn disk_store() -> Option<&'static super::disk::DiskStore> {
     DISK.get()
+}
+
+/// 项目级事务锁。与 project/http/collab 的 `pg_advisory_xact_lock` 使用同一
+/// key；事务 Drop 自动回滚并释放锁，因此异步任务被取消也不会泄漏锁。
+pub(crate) struct ProjectLock {
+    tx: Transaction<'static, Postgres>,
+}
+
+impl ProjectLock {
+    pub(crate) async fn acquire(pool: &PgPool, project_id: Uuid) -> Result<Self> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+            .bind(project_id.to_string())
+            .fetch_one(&mut *tx)
+            .await?;
+        Ok(Self { tx })
+    }
+
+    pub(crate) fn conn(&mut self) -> &mut PgConnection {
+        &mut self.tx
+    }
+
+    pub(crate) async fn commit(self) -> Result<()> {
+        self.tx.commit().await?;
+        Ok(())
+    }
 }
 
 /// 按需压缩对象内容。返回 None 表示不该压缩（太小或压不动）。
@@ -162,8 +188,8 @@ pub async fn get_object(
     let size: i64 = row.try_get("size")?;
     let raw: Vec<u8> = row.try_get("data")?;
     let compressed: bool = row.try_get("compressed")?;
-    let kind = ObjectKind::from_i16(kind)
-        .ok_or_else(|| anyhow::anyhow!("未知的 Git 对象类型: {kind}"))?;
+    let kind =
+        ObjectKind::from_i16(kind).ok_or_else(|| anyhow::anyhow!("未知的 Git 对象类型: {kind}"))?;
     let data = if compressed {
         decompress_blob(&raw, size)?
     } else {
@@ -518,8 +544,8 @@ pub async fn peel_to_commit(conn: &mut PgConnection, project_id: Uuid, oid: Oid)
             }
             return Ok(current);
         }
-        let text = std::str::from_utf8(&object.data)
-            .map_err(|_| anyhow::anyhow!("tag 对象不是 UTF-8"))?;
+        let text =
+            std::str::from_utf8(&object.data).map_err(|_| anyhow::anyhow!("tag 对象不是 UTF-8"))?;
         let mut target = None;
         for line in text.lines() {
             if line.is_empty() {
@@ -645,11 +671,12 @@ pub async fn commit_time(
     project_id: Uuid,
     commit: Oid,
 ) -> Result<Option<DateTime<Utc>>> {
-    let row = sqlx::query("SELECT committed_at FROM git_commits WHERE project_id = $1 AND oid = $2")
-        .bind(project_id)
-        .bind(&commit.as_bytes()[..])
-        .fetch_optional(conn)
-        .await?;
+    let row =
+        sqlx::query("SELECT committed_at FROM git_commits WHERE project_id = $1 AND oid = $2")
+            .bind(project_id)
+            .bind(&commit.as_bytes()[..])
+            .fetch_optional(conn)
+            .await?;
     match row {
         Some(row) => Ok(Some(row.try_get("committed_at")?)),
         None => Ok(None),

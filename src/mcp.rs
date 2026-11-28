@@ -13,7 +13,6 @@
 //!   和管理端设计的，MCP 客户端不是浏览器，merge 放在主应用 layer 之后；
 //!   鉴权由 MCP 自己完成。
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -54,9 +53,10 @@ const MCP_LIMIT_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub struct KychMcp {
     pool: PgPool,
-    content_root: PathBuf,
+    content_lock_pool: PgPool,
     site_url: String,
     build_ctl: std::sync::Arc<crate::api::build::BuildCtl>,
+    build_queue: crate::workflow::queue::BuildQueue,
 }
 
 /// 由 MCP 鉴权层写入 HTTP request extensions，再通过 rmcp 的
@@ -79,27 +79,41 @@ struct SearchRow {
 impl KychMcp {
     pub fn new(
         pool: PgPool,
-        content_root: PathBuf,
+        content_lock_pool: PgPool,
         site_url: String,
         build_ctl: std::sync::Arc<crate::api::build::BuildCtl>,
+        build_queue: crate::workflow::queue::BuildQueue,
     ) -> Self {
         Self {
             pool,
-            content_root,
+            content_lock_pool,
             site_url,
             build_ctl,
+            build_queue,
         }
     }
 
-    async fn run_build(&self, only: Option<&str>) -> Result<(), McpError> {
-        // 走 BuildCtl 单槽：与管理端/工作流重建共用同一把并发闸，
-        // 不再有两个构建进程同时写产物目录。仍是隔离子进程——Typst
-        // 渲染崩溃或内存尖峰只损失一次构建，不波及常驻 API。
-        let result = match only {
-            Some(slug) => self.build_ctl.build_page(slug, None).await,
-            None => self.build_ctl.build_all().await,
-        };
-        result.map_err(|error| McpError::internal_error(format!("编译失败: {error}"), None))
+    /// MCP 内容写入同样不能在构建失败后留下“已写入但未发布”的假象。
+    async fn compensate_content_build(
+        &self,
+        rollback: &service::ContentRollback,
+        error: &anyhow::Error,
+    ) -> McpError {
+        tracing::error!(%error, "MCP 内容自动编译失败，开始补偿");
+        let restored = service::rollback_content(&self.pool, rollback).await;
+        // 无论是否恢复成功，都按最新数据库状态排队整站重建；不覆盖后续修改。
+        self.build_queue.enqueue();
+        match restored {
+            Ok(true) => McpError::internal_error("构建失败，内容写入已撤销并排队重建", None),
+            Ok(false) => McpError::internal_error("构建失败，后续修改已保留并排队重建", None),
+            Err(error) => {
+                tracing::error!(%error, "MCP 内容写入补偿失败");
+                McpError::internal_error(
+                    "构建失败且内容补偿未完成，已排队重建，请检查构建状态",
+                    None,
+                )
+            }
+        }
     }
 
     async fn find_project(&self, slug: &str) -> Result<project::Project, McpError> {
@@ -118,17 +132,28 @@ impl KychMcp {
         Ok(p)
     }
 
-    /// 把用户输入的页面路径归一化成数据库里的输出路径。
+    /// 按实际内容类型把用户路径归一化成数据库输出路径。
     ///
-    /// 接受 `xef/index`、`/xef/index`、`xef/index.html` 三种写法；
-    /// 其他校验交给数据库精确匹配，不做宽松推断。
-    fn normalize_slug(input: &str) -> String {
+    /// HTML 页面仍接受省略扩展名的写法；CSS 必须位于 `/css/`，SVG 保留
+    /// `.svg`。删除/读取不能再把所有输入都补成 `.html`，否则静态资源永远匹配不到。
+    fn normalize_content_slug(input: &str) -> Result<String, McpError> {
         let trimmed = input.trim().trim_start_matches('/');
-        if trimmed.ends_with(".html") {
-            trimmed.to_string()
-        } else {
-            format!("{trimmed}.html")
+        if trimmed.is_empty() {
+            return Err(McpError::invalid_params("页面路径不能为空", None));
         }
+        let first = trimmed.split('/').next().unwrap_or_default();
+        let format = if trimmed.to_ascii_lowercase().ends_with(".svg") {
+            ContentFormat::Svg
+        } else if trimmed.to_ascii_lowercase().ends_with(".css")
+            || first.eq_ignore_ascii_case("css")
+        {
+            ContentFormat::Css
+        } else {
+            ContentFormat::Html
+        };
+        service::normalize_content_path(trimmed, format)
+            .map(|(slug, _)| slug)
+            .map_err(|error| McpError::invalid_params(format!("路径非法: {error}"), None))
     }
 
     #[tool(
@@ -171,7 +196,7 @@ impl KychMcp {
         Parameters(GetPageParams { slug }): Parameters<GetPageParams>,
     ) -> Result<CallToolResult, McpError> {
         require_scope(&parts, "content:read")?;
-        let normalized = Self::normalize_slug(&slug);
+        let normalized = Self::normalize_content_slug(&slug)?;
         let page = sqlx::query_as::<_, crate::models::Content>(
             "SELECT * FROM contents WHERE slug = $1 AND published = TRUE",
         )
@@ -296,7 +321,17 @@ impl KychMcp {
             crate::svg::validate_svg(params.body.as_bytes())
                 .map_err(|e| McpError::invalid_params(format!("SVG 非法: {e}"), None))?;
         }
-        let item = service::upsert_content(
+        let existing = service::find_content_by_slug(&self.pool, &slug)
+            .await
+            .map_err(tool_error)?;
+        let _write_lock = service::lock_content_write(
+            &self.content_lock_pool,
+            existing.as_ref().map(|content| content.id),
+            &[&slug],
+        )
+        .await
+        .map_err(tool_error)?;
+        let (item, previous, new_revision) = service::upsert_content_with_previous(
             &self.pool,
             &slug,
             format.as_str(),
@@ -310,7 +345,17 @@ impl KychMcp {
         )
         .await
         .map_err(tool_error)?;
-        self.run_build(Some(&slug)).await?;
+        let rollback = match previous {
+            Some(before) => service::ContentRollback::Updated {
+                before,
+                after: item.clone(),
+                new_revision,
+            },
+            None => service::ContentRollback::New(item.clone()),
+        };
+        if let Err(error) = self.build_ctl.build_page(&slug, None).await {
+            return Err(self.compensate_content_build(&rollback, &error).await);
+        }
         Ok(text_result(json!({ "item": item, "built": true })))
     }
 
@@ -325,29 +370,45 @@ impl KychMcp {
         Parameters(params): Parameters<DeleteContentParams>,
     ) -> Result<CallToolResult, McpError> {
         require_scope(&parts, "content:write")?;
-        let (slug, _) = service::normalize_content_path(&params.slug, ContentFormat::Html)
-            .map_err(|e| McpError::invalid_params(format!("路径非法: {e}"), None))?;
+        let slug = Self::normalize_content_slug(&params.slug)?;
         if slug == service::HOME_SLUG {
             return Err(McpError::invalid_params("网站主页不能删除，只能编辑", None));
         }
-        let row: Option<(uuid::Uuid, String)> =
-            sqlx::query_as("SELECT id, slug FROM contents WHERE slug = $1")
-                .bind(&slug)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(tool_error)?;
-        let Some((id, slug)) = row else {
+        let existing = service::find_content_by_slug(&self.pool, &slug)
+            .await
+            .map_err(tool_error)?;
+        let _write_lock = service::lock_content_write(
+            &self.content_lock_pool,
+            existing.as_ref().map(|content| content.id),
+            &[&slug],
+        )
+        .await
+        .map_err(tool_error)?;
+        let id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM contents WHERE slug = $1")
+            .bind(&slug)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(tool_error)?;
+        let Some(id) = id else {
             return Err(McpError::invalid_params(
                 format!("页面不存在: {}", params.slug),
                 None,
             ));
         };
-        sqlx::query("DELETE FROM contents WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
+        let Some(snapshot) = service::delete_content_snapshot(&self.pool, id)
             .await
-            .map_err(tool_error)?;
-        self.run_build(Some(&slug)).await?;
+            .map_err(tool_error)?
+        else {
+            return Err(McpError::invalid_params(
+                format!("页面不存在: {}", params.slug),
+                None,
+            ));
+        };
+        let deleted_slug = snapshot.content.slug.clone();
+        let rollback = service::ContentRollback::Deleted(snapshot);
+        if let Err(error) = self.build_ctl.build_page(&deleted_slug, None).await {
+            return Err(self.compensate_content_build(&rollback, &error).await);
+        }
         Ok(text_result(json!({ "deleted": slug })))
     }
 
@@ -419,7 +480,7 @@ impl KychMcp {
     #[tool(
         name = "写入项目文件",
         title = "写入项目文件",
-        description = "新增或更新项目文件并提交；默认分支的修改会自动触发整站构建。"
+        description = "新增或更新项目文件并提交；默认分支的修改会自动排队整站构建。"
     )]
     async fn write_project_file(
         &self,
@@ -443,7 +504,7 @@ impl KychMcp {
         .await
         .map_err(tool_error)?;
         if branch == p.default_branch {
-            self.run_build(None).await?;
+            self.build_queue.enqueue();
         }
         Ok(text_result(
             json!({ "project": p.slug, "branch": branch, "item": result }),
@@ -453,7 +514,7 @@ impl KychMcp {
     #[tool(
         name = "删除项目文件",
         title = "删除项目文件",
-        description = "删除项目文件并提交；默认分支的修改会自动触发整站构建。"
+        description = "删除项目文件并提交；默认分支的修改会自动排队整站构建。"
     )]
     async fn delete_project_file(
         &self,
@@ -475,7 +536,7 @@ impl KychMcp {
         .await
         .map_err(tool_error)?;
         if branch == p.default_branch {
-            self.run_build(None).await?;
+            self.build_queue.enqueue();
         }
         Ok(text_result(
             json!({ "project": p.slug, "branch": branch, "item": result }),
@@ -648,7 +709,9 @@ struct SaveContentParams {
     published: bool,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct DeleteContentParams {
@@ -704,7 +767,9 @@ struct ProjectDeleteParams {
     message: Option<String>,
 }
 
-fn default_pr_limit() -> i64 { 50 }
+fn default_pr_limit() -> i64 {
+    50
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct PrListParams {
@@ -957,7 +1022,11 @@ fn excerpt(body: &str, needle: &str, context: usize) -> String {
     let end = (char_pos + lower_needle.chars().count() + context).min(total_chars);
     // İ 等字符小写后扩展为多码点，char_pos 可能超过 total_chars，
     // end - start 会下溢； saturating_sub 退化为空摘要而不是 panic。
-    let snippet: String = body.chars().skip(start).take(end.saturating_sub(start)).collect();
+    let snippet: String = body
+        .chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect();
     snippet.replace(['\n', '\r'], " ")
 }
 
@@ -971,6 +1040,7 @@ fn excerpt(body: &str, needle: &str, context: usize) -> String {
 struct McpGuard {
     pool: PgPool,
     trust_proxy_headers: bool,
+    trusted_proxy_cidrs: Vec<crate::rate::TrustedProxyCidr>,
 }
 
 /// 消耗一次限流额度，超额返回还需等待的时间。
@@ -1014,22 +1084,13 @@ async fn mcp_limit(pool: &PgPool, key: &str) -> Option<Duration> {
     (hits > MCP_REQUESTS_PER_MINUTE).then(|| Duration::from_secs_f64(retry_secs))
 }
 
-/// 从请求头推导限流用的客户端 IP，口径与 `api::client_ip` 一致：
-/// 只有显式声明信任代理头时才读 `X-Forwarded-For`，否则用 TCP 对端地址。
-fn guard_ip(trust_proxy_headers: bool, headers: &HeaderMap, peer: std::net::SocketAddr) -> String {
-    if trust_proxy_headers {
-        if let Some(value) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-        {
-            if let Some(first) = value.split(',').next().map(str::trim) {
-                if !first.is_empty() {
-                    return first.to_ascii_lowercase();
-                }
-            }
-        }
-    }
-    peer.ip().to_string()
+fn guard_ip(
+    trust_proxy_headers: bool,
+    trusted_proxy_cidrs: &[crate::rate::TrustedProxyCidr],
+    headers: &HeaderMap,
+    peer: std::net::SocketAddr,
+) -> String {
+    crate::rate::resolve_client_ip(trust_proxy_headers, trusted_proxy_cidrs, headers, peer)
 }
 
 async fn mcp_guard(
@@ -1039,7 +1100,12 @@ async fn mcp_guard(
     next: Next,
 ) -> Response {
     let headers = req.headers().clone();
-    let ip = guard_ip(guard.trust_proxy_headers, &headers, peer);
+    let ip = guard_ip(
+        guard.trust_proxy_headers,
+        &guard.trusted_proxy_cidrs,
+        &headers,
+        peer,
+    );
 
     if let Some(retry_after) = mcp_limit(&guard.pool, &format!("mcp:ip:{ip}")).await {
         tracing::warn!(%ip, retry_after = ?retry_after, "MCP 请求超限");
@@ -1107,7 +1173,12 @@ fn unauthorized() -> Response {
 ///
 /// 返回的 Router 自带鉴权与限流层，应 merge 到主应用 layer 链之后，
 /// 避免沾上会话、CORS、Origin 白名单这些浏览器侧的层。
-pub fn router(state: KychMcp, pool: PgPool, trust_proxy_headers: bool) -> Router {
+pub fn router(
+    state: KychMcp,
+    pool: PgPool,
+    trust_proxy_headers: bool,
+    trusted_proxy_cidrs: Vec<crate::rate::TrustedProxyCidr>,
+) -> Router {
     // Streamable HTTP 是**有状态会话**：`initialize` 返回 Mcp-Session-Id，
     // 后续请求必须带回，`DELETE /mcp` 会终止会话。LocalSessionManager 是
     // 进程内实现，多实例部署需要会话亲和；限流已改成跨实例共享。
@@ -1129,6 +1200,7 @@ pub fn router(state: KychMcp, pool: PgPool, trust_proxy_headers: bool) -> Router
     let guard = McpGuard {
         pool: pool.clone(),
         trust_proxy_headers,
+        trusted_proxy_cidrs,
     };
 
     // 过期计数行定期清理，避免表随历史 IP 无限增长。
@@ -1163,12 +1235,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_page_slugs() {
-        assert_eq!(KychMcp::normalize_slug("xef/index"), "xef/index.html");
-        assert_eq!(KychMcp::normalize_slug("/xef/index"), "xef/index.html");
-        assert_eq!(KychMcp::normalize_slug("xef/index.html"), "xef/index.html");
-        assert_eq!(KychMcp::normalize_slug(" index "), "index.html");
-        assert_eq!(KychMcp::normalize_slug("index.html"), "index.html");
+    fn normalizes_page_slugs_by_actual_content_type() {
+        assert_eq!(
+            KychMcp::normalize_content_slug("xef/index").unwrap(),
+            "xef/index.html"
+        );
+        assert_eq!(
+            KychMcp::normalize_content_slug("/xef/index").unwrap(),
+            "xef/index.html"
+        );
+        assert_eq!(
+            KychMcp::normalize_content_slug("xef/index.html").unwrap(),
+            "xef/index.html"
+        );
+        assert_eq!(
+            KychMcp::normalize_content_slug(" index ").unwrap(),
+            "index.html"
+        );
+        assert_eq!(
+            KychMcp::normalize_content_slug("/css/theme").unwrap(),
+            "css/theme.css"
+        );
+        assert_eq!(
+            KychMcp::normalize_content_slug("/css/theme.css").unwrap(),
+            "css/theme.css"
+        );
+        assert_eq!(
+            KychMcp::normalize_content_slug("/media/logo.svg").unwrap(),
+            "media/logo.svg"
+        );
+        assert!(KychMcp::normalize_content_slug("/other/theme.css").is_err());
     }
 
     #[test]
@@ -1206,7 +1302,10 @@ mod tests {
     fn formats_are_parsed_like_db_strings() {
         // get_page / list_pages 返回的 format 字符串要能映射回枚举，
         // 未识别的值按 HTML 兜底（与 models::Content::format 一致）。
-        assert_eq!(ContentFormat::parse("markdown"), Some(ContentFormat::Markdown));
+        assert_eq!(
+            ContentFormat::parse("markdown"),
+            Some(ContentFormat::Markdown)
+        );
         assert_eq!(ContentFormat::parse("nope"), None);
     }
 
@@ -1224,8 +1323,7 @@ mod tests {
         let err = tool_error(std::io::Error::other("/var/lib/db/secret"));
         assert_eq!(err.message, "内部错误");
         // 被 context 包裹的底层错误同样算内部错误，不能泄漏路径。
-        let wrapped = anyhow::Error::new(std::io::Error::other("/etc/passwd"))
-            .context("写入失败");
+        let wrapped = anyhow::Error::new(std::io::Error::other("/etc/passwd")).context("写入失败");
         let err = tool_error(wrapped);
         assert_eq!(err.message, "内部错误");
     }
@@ -1237,12 +1335,23 @@ mod tests {
     }
 
     #[test]
-    fn guard_ip_only_trusts_forwarded_header_when_configured() {
+    fn guard_ip_only_trusts_forwarded_header_from_trusted_peers() {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", "203.0.113.9, 10.0.0.1".parse().unwrap());
-        let peer: std::net::SocketAddr = "192.0.2.1:1234".parse().unwrap();
-        assert_eq!(guard_ip(true, &headers, peer), "203.0.113.9");
-        assert_eq!(guard_ip(false, &headers, peer), "192.0.2.1");
+        let proxies = [crate::rate::TrustedProxyCidr::parse("127.0.0.0/8").unwrap()];
+        let trusted_peer: std::net::SocketAddr = "127.0.0.1:1234".parse().unwrap();
+        let direct_peer: std::net::SocketAddr = "192.0.2.1:1234".parse().unwrap();
+        assert_eq!(guard_ip(true, &proxies, &headers, trusted_peer), "10.0.0.1");
+        headers.insert("x-forwarded-for", "203.0.113.9, 127.0.0.1".parse().unwrap());
+        assert_eq!(
+            guard_ip(true, &proxies, &headers, trusted_peer),
+            "203.0.113.9"
+        );
+        assert_eq!(
+            guard_ip(false, &proxies, &headers, trusted_peer),
+            "127.0.0.1"
+        );
+        assert_eq!(guard_ip(true, &proxies, &headers, direct_peer), "192.0.2.1");
     }
 
     #[test]
@@ -1278,8 +1387,7 @@ mod tests {
 
     #[test]
     fn input_params_accept_chinese_keys() {
-        let v: GetPageParams =
-            serde_json::from_value(json!({ "页面路径": "xef/index" })).unwrap();
+        let v: GetPageParams = serde_json::from_value(json!({ "页面路径": "xef/index" })).unwrap();
         assert_eq!(v.slug, "xef/index");
 
         let v: SearchParams = serde_json::from_value(json!({ "搜索词": "跨越" })).unwrap();
@@ -1301,8 +1409,7 @@ mod tests {
         assert_eq!(v.project, "跨越晨昏");
         assert_eq!(v.source_branch, "feat/x");
 
-        let v: PrListParams =
-            serde_json::from_value(json!({ "项目": "跨越晨昏" })).unwrap();
+        let v: PrListParams = serde_json::from_value(json!({ "项目": "跨越晨昏" })).unwrap();
         assert_eq!(v.limit, 50);
         assert_eq!(v.offset, 0);
 

@@ -203,6 +203,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   const commitListGen = useRef(0);
   const prListGen = useRef(0);
   const discussionListGen = useRef(0);
+  const compareGen = useRef(0);
+  const compareAbort = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
   // 渲染期同步的最新值，供异步回调判断「发起时的项目是否仍是当前项目」。
   const selectedRef = useRef<Project | null>(null);
   selectedRef.current = selected;
@@ -264,6 +267,22 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   const pendingCount = stagedPaths.length + deletions.length;
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // 统一作废在途响应；切换项目时各业务代际也会分别递增。
+      fileGen.current += 1;
+      treeGen.current += 1;
+      detailGen.current += 1;
+      commitListGen.current += 1;
+      prListGen.current += 1;
+      discussionListGen.current += 1;
+      compareGen.current += 1;
+      compareAbort.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     void refreshProjects();
     // refreshProjects 每次渲染重建,showArchived 变化时重新拉取列表
   }, [showArchived]);
@@ -271,9 +290,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   async function refreshProjects() {
     try {
       const result = await api.projects(showArchived);
-      setProjects(result.items);
+      if (mounted.current) setProjects(result.items);
     } catch (e) {
-      setError((e as Error).message);
+      if (mounted.current) setError((e as Error).message);
     }
   }
 
@@ -301,6 +320,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     commitListGen.current += 1;
     prListGen.current += 1;
     discussionListGen.current += 1;
+    compareGen.current += 1;
+    compareAbort.current?.abort();
+    setCmpBusy(false);
     setCommitDetailError("");
     setPrError("");
     setDiscussionError("");
@@ -372,6 +394,10 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     // 作废仍在途的文件 / 详情 / 列表请求。
     fileGen.current += 1;
     detailGen.current += 1;
+    compareGen.current += 1;
+    compareAbort.current?.abort();
+    setCmpBusy(false);
+    setCmpResult(null);
     setFile(null);
     setDraftPath("");
     setContent("");
@@ -415,13 +441,19 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   async function loadCommits(project: Project, ref: string, append = false) {
     const gen = ++commitListGen.current;
     const offset = append ? commitsOffset : 0;
-    const result = await api.commits(project.id, ref, COMMIT_PAGE, offset);
-    // 项目/分支已切换，或已有更新的加载发起：丢弃这次陈旧响应。
-    if (gen !== commitListGen.current || selectedRef.current?.id !== project.id) return;
-    setCommits((prev) => (append ? [...prev, ...result.items] : result.items));
-    setCommitsOffset(offset + result.items.length);
-    setCommitDetail(null);
-    setSelectedCommit(null);
+    try {
+      const result = await api.commits(project.id, ref, COMMIT_PAGE, offset);
+      // 项目/分支已切换，或已有更新的加载发起：丢弃这次陈旧响应。
+      if (!mounted.current || gen !== commitListGen.current || selectedRef.current?.id !== project.id) return;
+      setCommits((prev) => (append ? [...prev, ...result.items] : result.items));
+      setCommitsOffset(offset + result.items.length);
+      setCommitDetail(null);
+      setSelectedCommit(null);
+    } catch (e) {
+      if (mounted.current && gen === commitListGen.current && selectedRef.current?.id === project.id) {
+        setError((e as Error).message);
+      }
+    }
   }
 
   async function loadMoreCommits() {
@@ -437,16 +469,34 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
 
   async function runCompare() {
     if (!selected || !cmpSource || !cmpTarget) return;
+    const project = selected;
+    const source = cmpSource;
+    const target = cmpTarget;
+    const startedBranch = branch;
+    const gen = ++compareGen.current;
+    const controller = new AbortController();
+    compareAbort.current?.abort();
+    compareAbort.current = controller;
     setCmpBusy(true);
+    setCmpResult(null);
     setError("");
     try {
-      const result = await api.compare(selected.id, cmpSource, cmpTarget);
+      const result = await api.compare(project.id, source, target, controller.signal);
+      if (
+        !mounted.current ||
+        gen !== compareGen.current ||
+        selectedRef.current?.id !== project.id ||
+        branchRef.current !== startedBranch
+      ) return;
       setCmpResult(result.item);
     } catch (e) {
-      setCmpResult(null);
-      setError((e as Error).message);
+      if (
+        gen === compareGen.current &&
+        !controller.signal.aborted &&
+        selectedRef.current?.id === project.id
+      ) setError((e as Error).message);
     } finally {
-      setCmpBusy(false);
+      if (gen === compareGen.current) setCmpBusy(false);
     }
   }
 
@@ -1974,7 +2024,13 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
                       <div className="row">
                         <label>
                           来源（领先方）
-                          <select value={cmpSource} onChange={(e) => setCmpSource(e.target.value)}>
+                          <select value={cmpSource} onChange={(e) => {
+                            compareGen.current += 1;
+                            compareAbort.current?.abort();
+                            setCmpBusy(false);
+                            setCmpResult(null);
+                            setCmpSource(e.target.value);
+                          }}>
                             {branches.map((name) => (
                               <option key={name} value={name}>
                                 {name}
@@ -1984,7 +2040,13 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
                         </label>
                         <label>
                           目标（基准方）
-                          <select value={cmpTarget} onChange={(e) => setCmpTarget(e.target.value)}>
+                          <select value={cmpTarget} onChange={(e) => {
+                            compareGen.current += 1;
+                            compareAbort.current?.abort();
+                            setCmpBusy(false);
+                            setCmpResult(null);
+                            setCmpTarget(e.target.value);
+                          }}>
                             {branches.map((name) => (
                               <option key={name} value={name}>
                                 {name}

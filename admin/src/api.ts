@@ -573,7 +573,7 @@ async function requestBlob(path: string, init?: RequestInit): Promise<Blob> {
 }
 
 export const api = {
-  me: () => request<User | null>("/me"),
+  me: (signal?: AbortSignal) => request<User | null>("/me", { signal }),
   /** 设置头像链接；传空字符串恢复默认头像。 */
   setAvatarUrl: (url: string) =>
     request<User>("/me/avatar-url", { method: "PUT", body: JSON.stringify({ url }) }),
@@ -658,13 +658,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteContent: (id: string) => request<void>(`/contents/${id}`, { method: "DELETE" }),
-  revisions: (id: string) =>
-    request<{ items: ContentRevision[]; current_seq: number }>(`/contents/${id}/revisions`),
-  revisionBody: (id: string, seq: number) =>
-    request<{ seq: number; format: string; body: string }>(`/contents/${id}/revisions/${seq}`),
-  revisionDiff: (id: string, seq: number, against?: number) =>
+  revisions: (id: string, signal?: AbortSignal) =>
+    request<{ items: ContentRevision[]; current_seq: number }>(`/contents/${id}/revisions`, { signal }),
+  revisionBody: (id: string, seq: number, signal?: AbortSignal) =>
+    request<{ seq: number; format: string; body: string }>(`/contents/${id}/revisions/${seq}`, { signal }),
+  revisionDiff: (id: string, seq: number, against?: number, signal?: AbortSignal) =>
     request<{ diff: string }>(
       `/contents/${id}/revisions/${seq}/diff${against ? `?against=${against}` : ""}`,
+      { signal },
     ),
   revertRevision: (id: string, seq: number) =>
     request<{ item: Content }>(`/contents/${id}/revisions/${seq}/revert`, { method: "POST" }),
@@ -689,8 +690,8 @@ export const api = {
       body: JSON.stringify({ disabled }),
     }),
 
-  getSettings: () =>
-    request<{ site: SiteSettings; site_url: string }>("/settings"),
+  getSettings: (signal?: AbortSignal) =>
+    request<{ site: SiteSettings; site_url: string }>("/settings", { signal }),
   saveSettings: (site: SiteSettings) =>
     request<{ site: SiteSettings }>("/settings", {
       method: "PUT",
@@ -808,10 +809,11 @@ export const api = {
     ),
   commitDetail: (id: string, oid: string) =>
     request<{ item: CommitDetail }>(`/projects/${id}/commits/${oid}`),
-  compare: (id: string, source: string, target: string) =>
+  compare: (id: string, source: string, target: string, signal?: AbortSignal) =>
     request<{ item: BranchCompare }>(
       `/projects/${id}/compare?source=${encodeURIComponent(source)}` +
         `&target=${encodeURIComponent(target)}`,
+      { signal },
     ),
   revertCommit: (id: string, payload: { ref: string; commit: string; message?: string }) =>
     request<{ item: { commit: string } }>(`/projects/${id}/revert`, {
@@ -867,15 +869,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  fileHistory: (id: string, ref: string, path: string, limit = 50) =>
+  fileHistory: (id: string, ref: string, path: string, limit = 50, signal?: AbortSignal) =>
     request<{ items: FileHistoryEntry[] }>(
       `/projects/${id}/file-history?ref=${encodeURIComponent(ref)}` +
         `&path=${encodeURIComponent(path)}&limit=${limit}`,
+      { signal },
     ),
-  blame: (id: string, ref: string, path: string) =>
+  blame: (id: string, ref: string, path: string, signal?: AbortSignal) =>
     request<{ item: BlameResult }>(
       `/projects/${id}/blame?ref=${encodeURIComponent(ref)}` +
         `&path=${encodeURIComponent(path)}`,
+      { signal },
     ),
 
   prs: (id: string) => request<{ items: PullRequest[] }>(`/projects/${id}/prs`),

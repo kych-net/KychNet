@@ -356,8 +356,9 @@ async fn claim_one(state: &WorkflowState, executor_id: Uuid) -> Result<Option<Va
     .await
     .map_err(internal)?;
 
-    let workflow_dir =
-        super::resolve_workflow_dir(&state.pool, &project.3).await.map_err(internal)?;
+    let workflow_dir = super::resolve_workflow_dir(&state.pool, &project.3)
+        .await
+        .map_err(internal)?;
     let payload: Value = match row.event_id {
         Some(id) => sqlx::query_scalar("SELECT payload FROM workflow_events WHERE id = $1")
             .bind(id)
@@ -590,7 +591,10 @@ async fn complete(
 ) -> Result<StatusCode, StatusCode> {
     let executor_id = authenticate(&state, &headers).await?;
     let id = parse_run_id(&raw_id)?;
-    guard(&state, id, executor_id, &body).await?;
+    let attempt = body
+        .get("attempt")
+        .and_then(|v| v.as_i64())
+        .ok_or(StatusCode::BAD_REQUEST)?;
     let conclusion = body
         .get("conclusion")
         .and_then(|v| v.as_str())
@@ -598,12 +602,18 @@ async fn complete(
     if !matches!(conclusion, "success" | "failure" | "cancelled") {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let status = if conclusion == "cancelled" { "cancelled" } else { conclusion };
-    sqlx::query(
+    let status = if conclusion == "cancelled" {
+        "cancelled"
+    } else {
+        conclusion
+    };
+    let mut tx = state.pool.begin().await.map_err(internal)?;
+    let updated = sqlx::query(
         r#"UPDATE workflow_runs
               SET status = $2, conclusion = $3, exit_code = $4,
                   finished_at = now(), lease_until = NULL
-            WHERE id = $1"#,
+            WHERE id = $1 AND executor_id = $5 AND attempt = $6::bigint
+              AND status = 'in_progress' AND lease_until > now()"#,
     )
     .bind(id)
     .bind(status)
@@ -613,11 +623,15 @@ async fn complete(
             .and_then(|v| v.as_i64())
             .map(|v| v as i32),
     )
-    .execute(&state.pool)
+    .bind(executor_id)
+    .bind(attempt)
+    .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    if updated.rows_affected() != 1 {
+        return Err(StatusCode::FORBIDDEN);
+    }
 
-    // 把结果回写到该 run 关联的 PR checks（按 commit_oid 绑定来源分支头）。
     sqlx::query(
         r#"UPDATE pr_checks c
               SET conclusion = $2
@@ -626,10 +640,15 @@ async fn complete(
               AND c.conclusion = 'pending'"#,
     )
     .bind(id)
-    .bind(if conclusion == "success" { "success" } else { "failure" })
-    .execute(&state.pool)
+    .bind(if conclusion == "success" {
+        "success"
+    } else {
+        "failure"
+    })
+    .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
 
     Ok(StatusCode::OK)
 }

@@ -447,7 +447,7 @@ export function SettingsView() {
         从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的{" "}
         <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建 Rust 后端、管理端和编辑器。
         {serverBuild?.auto_deploy
-          ? " 编译成功后统一安装并重启服务，健康检查失败时恢复旧版本。"
+          ? " 编译成功后提交 root 批准请求；批准并部署后才会替换线上产物，健康检查失败时恢复旧版本。"
           : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
       </p>
       {serverBuildError && <p className="error" role="alert">{serverBuildError}</p>}
@@ -457,7 +457,7 @@ export function SettingsView() {
       {serverBuild?.available && (
         <p className="hint">
           最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟
-          {serverBuild.auto_deploy && <> · 编译后自动部署</>}
+          {serverBuild.auto_deploy && <> · 编译后提交部署批准</>}
           {<> · 构建源：仓库 {serverBuild.source_repo} · 分支 {serverBuild.source_branch}</>}
           {!serverBuild.step_up_required && (
             <> · 快照目录：<code>{serverBuild.source_dir}</code></>
@@ -480,13 +480,13 @@ export function SettingsView() {
           }
         >
           {serverBuild?.deployment?.state === "queued"
-            ? "等待自动部署…"
+            ? "等待 root 批准…"
             : serverBuild?.running
               ? "编译中…"
               : serverBuildStarting
                 ? "正在启动…"
                 : serverBuild?.auto_deploy
-                  ? "编译前后端并自动部署"
+                  ? "编译前后端并提交部署"
                   : "编译前后端产物"}
         </button>
         {serverBuild?.step_up_required && (
@@ -503,16 +503,16 @@ export function SettingsView() {
       {(serverBuild?.running || serverBuild?.deployment?.state === "queued") && (
         <p>
           {serverBuild.deployment?.state === "queued"
-            ? "编译已完成，正在等待 root 部署器统一安装、重启并检查服务健康状态。"
+            ? "编译已完成，正在等待 root 核对产物并批准部署；批准前不会替换线上程序。"
             : "服务器正在编译前后端，关闭页面不会中断；重新打开页面可继续查看状态。"}
         </p>
       )}
       {serverBuild?.deployment && (
         <div className="settings-panel">
           <p>
-            自动部署：
+            部署状态：
             {serverBuild.deployment.state === "queued"
-              ? "已排队"
+              ? "等待 root 批准"
               : serverBuild.deployment.state === "succeeded"
                 ? "成功"
                 : serverBuild.deployment.state === "rolled_back"

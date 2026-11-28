@@ -199,7 +199,7 @@ export PATH=/usr/local/bin:$PATH            # 通常已默认包含
 - 会话存放于 HttpOnly + Secure + SameSite Cookie,不落地到前端存储;登录或注册成功后会轮换会话 ID,避免会话固定.
 - 会话记录存在 Postgres(schema `tower_sessions`,表 `session`),由 `serve` 启动时自动建表,每 5 分钟清理过期行;`kych-net db migrate` 不涉及它,但数据库角色需要有建 schema 的权限.换成集中存储后,进程重启不再让所有人掉登录,多实例也能共享会话,内存也不再随会话数无上限增长.代价是每个带 Cookie 的请求多一次按主键的会话读.
 - 登录相关接口有限流(按用户名与客户端 IP 双路计数):`login/start` 每用户名 10 次/分钟、`totp/login` 每账号 5 次/15 分钟(成功即清零)、注册每 IP 10 次/分钟,超额返回 429.限流是进程内的,重启清零、多实例各自计数,要跨实例统一得换集中存储.
-- 客户端 IP 默认取 TCP 对端地址;只有确实只经可信 CDN/反代进来时才设 `TRUST_PROXY_HEADERS=1` 改读 `X-Forwarded-For`——这个头任何人都能伪造,信错了等于让攻击者自己挑额度.
+- 客户端 IP 默认取 TCP 对端地址;只有确实只经可信 CDN/反代进来时才设 `TRUST_PROXY_HEADERS=1`,同时用 `TRUSTED_PROXY_CIDRS` 明确列出可信回源网段.应用先验证 TCP 对端属于可信网段,再从 `X-Forwarded-For` 右向左取第一个不可信跳,客户端无法靠伪造最左跳挑选限流额度;CDN 场景应使用其官方公布的回源网段.
 - 绑定 TOTP 时新密钥先进 `pending_secret`,输入正确验证码确认后才替换旧密钥;中途放弃不会把原来能用的 TOTP 打死.
 - `login/start` 与 `totp/login` 的失败响应统一成同一条消息:这两个接口匿名可调,"用户不存在""账号已禁用""没绑定通行密钥"如果是可区分的,就等于在向外枚举用户名和每个人的 2FA 配置.真实原因只进日志.
 - 过期的 `auth_flows` 由 `serve` 内的后台任务每 60 秒清理一次;`login_start` 每次调用都会插一行,不清理就会被匿名请求撑爆.
@@ -501,7 +501,7 @@ cd admin && pnpm install && cp .env.example .env && pnpm dev
 1. [.github/workflows/build.yml](.github/workflows/build.yml) 在 push、PR 和手动触发时运行测试,并编译 Linux 二进制;推送 `v*` 标签时自动创建 Release.
    - `x86_64-unknown-linux-gnu`:依赖系统 glibc,在 Ubuntu 26.04 x86-64 runner 上构建并 strip 符号表.
    - **服务器直接编译**：「站点设置 → 前后端构建与部署」可由管理员在重新验证身份后,从站内 KychNet 仓库最新 `main` 的同一完整提交构建 Rust 后端、admin 和 editor.源码从 Git 对象存储导出到隔离快照,不再读取手工源码目录;后端使用 `cargo build --release --locked --jobs 1 --target <本机平台>`,前端使用 Node 22、pnpm 10 执行 frozen install 与生产构建.`SERVER_BUILD_PROJECT` 指定仓库 slug,`SERVER_BUILD_CARGO` / `SERVER_BUILD_RUSTC` / `SERVER_BUILD_NODE` / `SERVER_BUILD_PNPM` 指定共享工具链;`CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 与 pnpm store 应放在服务账号可访问且不在 `ProtectHome` 范围内的共享路径.`SERVER_BUILD_TIMEOUT_SECS` 控制超时(默认 3600 秒).同一时刻只允许一次构建,失败保留上一次成功产物;构建子进程不继承 `DATABASE_URL` 等业务凭据.由于 Cargo 与前端构建会执行源码中的代码,只应把受信任的仓库开放给此功能.
-   - **编译后自动部署**：安装 `deploy/systemd/` 中的部署器并设置 `SERVER_BUILD_AUTO_DEPLOY=1` 后,构建成功会提交校验请求,由独立 root oneshot 原子发布后端、admin 和 editor,重启服务并轮询 `/api/health`;失败自动恢复旧版本,管理端展示部署结果.回滚失败的请求移入 `deploy-requests/failed/`,保留备份与恢复标记供人工处理,不阻塞后续部署.服务账号没有 sudo/setuid 权限,但开启此功能意味着服务账号与源码被信任为可替换线上产物,详见 [deploy/README.md](deploy/README.md) 的信任边界.
+   - **编译后提交部署批准**：安装 `deploy/systemd/` 中的部署器并设置 `SERVER_BUILD_AUTO_DEPLOY=1` 后,构建成功只会提交请求;root 核对产物并使用 `kych-net deploy approve` 保存批准快照后,独立 root oneshot 才原子发布后端、admin 和 editor,重启服务并轮询 `/api/health`,失败自动恢复旧版本.批准目录由 root 独占,服务账号不能改写批准快照或部署结果;回滚失败时分别保留批准快照和原始请求供人工恢复.详见 [deploy/README.md](deploy/README.md) 的信任边界.
 2. 管理端保存内容后会自动编译当前页(改路径时同时删除旧产物);「站点设置 → 整站重建」或 `kych-net build --out dist` 重建全站.Typst 页面同时产出 `.pdf`.构建会先渲染到内存,全部成功后才清理旧的 `.html/.pdf` 并写入新路径(不再统一放 `posts/`),中途失败不会破坏现有站点.
 3. 内容站产物 `dist/` 与管理端产物由源站 nginx 直接托管:前者在 `https://kych.net/`,后者在 `https://kych.net/管理/`(见 [deploy/README.md](deploy/README.md)).EdgeOne 只做加速回源,不再依赖 Pages.
 4. 服务器 nginx 把 `/api/`、`/git/`、`/mcp` 等后端路径反代到 `127.0.0.1:8080`;主域 `kych.net` 直接接入 EdgeOne,回源 HOST/SNI 均为 `kych.net`,复用主域证书(旧入口 `eo.kych.net` 的 vhost 现仅作 301 兼容跳转).

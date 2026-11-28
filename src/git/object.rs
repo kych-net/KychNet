@@ -166,7 +166,12 @@ pub fn ensure_text(data: &[u8]) -> Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TreeEntry {
+    /// 普通文件（mode `100644`）。
     Blob(Oid),
+    /// 可执行文件（mode `100755`）。
+    Executable(Oid),
+    /// 符号链接（mode `120000`），blob 内容是链接目标路径。
+    Symlink(Oid),
     Dir(Oid),
     /// 子模块 gitlink（mode `160000`）。
     ///
@@ -174,6 +179,42 @@ pub enum TreeEntry {
     /// 任何遍历（clone/GC/模板复制/工作树统计）都必须跳过它，
     /// 否则会把一次普通的 clone 变成「请求的对象不存在」。
     Gitlink(Oid),
+}
+
+impl TreeEntry {
+    /// 条目引用的对象 OID；gitlink 返回外部仓库的提交 OID。
+    pub fn oid(self) -> Oid {
+        match self {
+            Self::Blob(oid)
+            | Self::Executable(oid)
+            | Self::Symlink(oid)
+            | Self::Dir(oid)
+            | Self::Gitlink(oid) => oid,
+        }
+    }
+
+    /// 文件类条目引用的 blob OID；目录与子模块返回 None。
+    pub fn blob_oid(self) -> Option<Oid> {
+        match self {
+            Self::Blob(oid) | Self::Executable(oid) | Self::Symlink(oid) => Some(oid),
+            Self::Dir(_) | Self::Gitlink(_) => None,
+        }
+    }
+
+    pub fn is_dir(self) -> bool {
+        matches!(self, Self::Dir(_))
+    }
+
+    /// tree 编码使用的规范 mode（不含尾随空格）。
+    pub fn mode(self) -> &'static str {
+        match self {
+            Self::Blob(_) => "100644",
+            Self::Executable(_) => "100755",
+            Self::Symlink(_) => "120000",
+            Self::Dir(_) => "40000",
+            Self::Gitlink(_) => "160000",
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -219,14 +260,17 @@ impl Tree {
                 bail!("tree 对象条目被截断");
             }
             let oid = Oid::from_slice(&data[nul + 1..nul + 21])?;
-            let entry = if mode == "40000" || mode == "040000" {
-                TreeEntry::Dir(oid)
-            } else if mode == "160000" {
-                // gitlink：子模块引用。OID 是外部仓库的提交，
-                // 不是本仓库的对象，绝不能当作 blob/dir 展开。
-                TreeEntry::Gitlink(oid)
-            } else {
-                TreeEntry::Blob(oid)
+            let entry = match mode {
+                "40000" | "040000" => TreeEntry::Dir(oid),
+                "100644" => TreeEntry::Blob(oid),
+                "100755" => TreeEntry::Executable(oid),
+                "120000" => TreeEntry::Symlink(oid),
+                "160000" => {
+                    // gitlink：子模块引用。OID 是外部仓库的提交，
+                    // 不是本仓库的对象，绝不能当作 blob/dir 展开。
+                    TreeEntry::Gitlink(oid)
+                }
+                other => bail!("tree 对象包含不支持的 mode: {other}"),
             };
             entries.insert(name, entry);
             cursor = nul + 21;
@@ -238,26 +282,30 @@ impl Tree {
         // Git 的排序规则：目录名按末尾带 `/` 参与比较。
         let mut items: Vec<(&String, &TreeEntry)> = self.entries.iter().collect();
         items.sort_by(|(left_name, left), (right_name, right)| {
-            let left_key = match left {
-                TreeEntry::Dir(_) => format!("{left_name}/"),
-                TreeEntry::Blob(_) | TreeEntry::Gitlink(_) => (*left_name).clone(),
+            let left_key = if left.is_dir() {
+                format!("{left_name}/")
+            } else {
+                (*left_name).clone()
             };
-            let right_key = match right {
-                TreeEntry::Dir(_) => format!("{right_name}/"),
-                TreeEntry::Blob(_) | TreeEntry::Gitlink(_) => (*right_name).clone(),
+            let right_key = if right.is_dir() {
+                format!("{right_name}/")
+            } else {
+                (*right_name).clone()
             };
             left_key.as_bytes().cmp(right_key.as_bytes())
         });
 
         let mut out = Vec::new();
         for (name, entry) in items {
-            let (mode, oid) = match entry {
-                TreeEntry::Blob(oid) => (&b"100644 "[..], oid),
-                // gitlink 原样回写 160000，保持与导入的仓库一致。
-                TreeEntry::Gitlink(oid) => (&b"160000 "[..], oid),
-                TreeEntry::Dir(oid) => (&b"40000 "[..], oid),
+            let oid = match entry {
+                TreeEntry::Blob(oid)
+                | TreeEntry::Executable(oid)
+                | TreeEntry::Symlink(oid)
+                | TreeEntry::Gitlink(oid)
+                | TreeEntry::Dir(oid) => oid,
             };
-            out.extend_from_slice(mode);
+            out.extend_from_slice(entry.mode().as_bytes());
+            out.push(b' ');
             out.extend_from_slice(name.as_bytes());
             out.push(0);
             out.extend_from_slice(oid.as_bytes());
@@ -482,6 +530,36 @@ mod tests {
                 .any(|w| w.starts_with(prefix.as_bytes())),
             "gitlink 应以 160000 模式编码"
         );
+    }
+
+    #[test]
+    fn tree_preserves_executable_and_symlink_modes() {
+        let oid = Oid::from_hex("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391").unwrap();
+        let mut tree = Tree::default();
+        tree.entries
+            .insert("run.sh".into(), TreeEntry::Executable(oid));
+        tree.entries.insert("link".into(), TreeEntry::Symlink(oid));
+        tree.entries.insert("plain".into(), TreeEntry::Blob(oid));
+
+        let encoded = tree.encode();
+        let parsed = Tree::parse(&encoded).unwrap();
+        assert_eq!(parsed.get("run.sh"), Some(TreeEntry::Executable(oid)));
+        assert_eq!(parsed.get("link"), Some(TreeEntry::Symlink(oid)));
+        assert_eq!(parsed.get("plain"), Some(TreeEntry::Blob(oid)));
+        assert_eq!(parsed.encode(), encoded);
+        assert!(encoded
+            .windows(b"100755 run.sh\0".len())
+            .any(|window| window == b"100755 run.sh\0"));
+        assert!(encoded
+            .windows(b"120000 link\0".len())
+            .any(|window| window == b"120000 link\0"));
+    }
+
+    #[test]
+    fn tree_rejects_unknown_modes() {
+        let mut data = format!("100600 file\0").into_bytes();
+        data.extend_from_slice(&[0u8; 20]);
+        assert!(Tree::parse(&data).is_err());
     }
 
     #[test]

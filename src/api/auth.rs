@@ -117,13 +117,17 @@ pub(crate) async fn login_start(
     // 每次发起都会往 auth_flows 插一行，所以必须先限流再查库。
     let ip = client_ip(&state, &headers, peer);
     limited(&state, &format!("login-start:ip:{ip}"), LOGIN_START_PER_IP)?;
+    let Some(user_key) = crate::rate::login_key(&req.username) else {
+        return Err(login_failed("用户名过长"));
+    };
     limited(
         &state,
-        &format!("login-start:user:{}", req.username.to_ascii_lowercase()),
+        &format!("login-start:user:{user_key}"),
         LOGIN_START_PER_USER,
     )?;
 
-    let Some(user) = service::find_user_by_username(&state.pool, &req.username).await? else {
+    let Some(user) = service::find_user_by_username(&state.pool, &req.username.trim()).await?
+    else {
         return Err(login_failed("用户名不存在"));
     };
     if user.disabled {
@@ -184,11 +188,15 @@ pub(crate) async fn totp_login(
     // 只靠 TOTP 登录的账号如果在意这点，把额度放宽到 10 次/15 分钟，
     // 或者按「同一 IP 至少成功过一次」再放宽，都是可以的；这里先取保守值。
     let ip = client_ip(&state, &headers, peer);
-    let user_key = format!("totp:user:{}", req.username.to_ascii_lowercase());
+    let Some(username_key) = crate::rate::login_key(&req.username) else {
+        return Err(login_failed("TOTP 登录：用户名过长"));
+    };
+    let user_key = format!("totp:user:{username_key}");
     limited(&state, &format!("totp:ip:{ip}"), TOTP_LOGIN_PER_IP)?;
     limited(&state, &user_key, TOTP_ATTEMPTS_PER_USER)?;
 
-    let Some(user) = service::find_user_by_username(&state.pool, &req.username).await? else {
+    let Some(user) = service::find_user_by_username(&state.pool, &req.username.trim()).await?
+    else {
         return Err(login_failed("TOTP 登录：用户名不存在"));
     };
     if user.disabled {
@@ -362,6 +370,8 @@ pub(crate) async fn totp_confirm(
     if !ok {
         api_bail!("验证码错误");
     }
-    state.limits.reset(&format!("totp-confirm:user:{}", user.id));
+    state
+        .limits
+        .reset(&format!("totp-confirm:user:{}", user.id));
     Ok(Json(json!({ "ok": true })))
 }

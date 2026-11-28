@@ -17,6 +17,25 @@ use tracing::warn;
 
 use crate::api::BuildCtl;
 
+/// `BuildCtl` 单槽被占用时的类型化错误。调用方必须用 downcast 判断，不能靠
+/// 错误文案猜测——编译输出里出现「已有构建」也可能是普通的构建失败。
+#[derive(Debug, Clone, Copy)]
+pub struct BuildBusy;
+
+impl std::fmt::Display for BuildBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("已有构建在进行，请稍后重试或执行整站重建")
+    }
+}
+
+impl std::error::Error for BuildBusy {}
+
+pub fn is_build_busy(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.downcast_ref::<BuildBusy>().is_some())
+}
+
 /// 发布动作不写进 YAML、不进执行器容器：`kych-net build` 以数据库为唯一事实源，
 /// 不能把 `DATABASE_URL` 交给能 push 分支的人。
 #[derive(Clone)]
@@ -39,10 +58,7 @@ impl BuildQueue {
                 loop {
                     match build_ctl.build_all().await {
                         Ok(()) => break,
-                        Err(error)
-                            if error.to_string().contains("已有构建")
-                                && retries < 120 =>
-                        {
+                        Err(error) if is_build_busy(&error) && retries < 120 => {
                             retries += 1;
                             tokio::time::sleep(Duration::from_millis(500)).await;
                         }
@@ -62,5 +78,22 @@ impl BuildQueue {
         if let Err(error) = self.tx.send(()) {
             warn!("发布队列已关闭：{error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_retry_is_based_on_error_type_not_text() {
+        assert!(is_build_busy(&anyhow::Error::new(BuildBusy)));
+        assert!(is_build_busy(
+            &anyhow::Error::new(BuildBusy).context("构建调用失败")
+        ));
+        assert!(!is_build_busy(&anyhow::anyhow!(
+            "编译输出：已有构建的字面文本"
+        )));
+        assert!(!is_build_busy(&anyhow::anyhow!("其它构建失败")));
     }
 }

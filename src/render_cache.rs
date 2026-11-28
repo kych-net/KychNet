@@ -16,7 +16,16 @@ use crate::render::Rendered;
 
 /// 渲染逻辑或依赖引擎（typst/ftml）行为变化时手动递增，使旧缓存整体失效。
 /// 包版本也参与键计算，常规依赖升级随 Cargo.lock 自动失效。
-const CACHE_VERSION: &str = "5"; // 5: Typst 缓存键改为页面级依赖摘要
+const CACHE_VERSION: &str = "6";
+
+/// 渲染结果依赖的页面身份。slug/title 会进入 Wikidot 的 PageInfo，asset_base
+/// 会进入 Typst 图片 URL；只哈希正文会把同文不同页的错误产物发给其它页面。
+#[derive(Debug, Clone, Copy)]
+pub struct PageIdentity<'a> {
+    pub slug: &'a str,
+    pub title: &'a str,
+    pub asset_base: &'a str,
+}
 
 pub struct RenderCache {
     dir: PathBuf,
@@ -33,24 +42,44 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn hash_identity(h: &mut Sha256, identity: PageIdentity<'_>) {
+    // 每段都加长度前缀，避免 slug/title/asset_base 的不同拼接产生同一字节串。
+    for value in [identity.slug, identity.title, identity.asset_base] {
+        h.update((value.len() as u64).to_le_bytes());
+        h.update(value.as_bytes());
+    }
+}
+
 impl RenderCache {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
     }
 
-    /// Typst 键：正文 + 主文件路径 + 项目文件快照 + 内容目录磁盘快照。
-    pub fn key_typst(
+    /// Typst 身份键：正文 + 主文件路径 + 页面身份 + 项目文件快照 + 磁盘快照。
+    pub fn key_typst_page(
+        &self,
+        identity: PageIdentity<'_>,
+        body: &str,
+        main_path: &str,
+        files_digest: &str,
+        root_snapshot: &str,
+    ) -> String {
+        self.typst_key(body, main_path, files_digest, root_snapshot, identity)
+    }
+
+    fn typst_key(
         &self,
         body: &str,
         main_path: &str,
-        // 项目文件集的内容摘要，由 `render::files_digest` 每个项目算一次。
         files_digest: &str,
         root_snapshot: &str,
+        identity: PageIdentity<'_>,
     ) -> String {
         let mut h = Sha256::new();
         h.update(b"typst\0");
         h.update(CACHE_VERSION.as_bytes());
         h.update(env!("CARGO_PKG_VERSION").as_bytes());
+        hash_identity(&mut h, identity);
         h.update(body.as_bytes());
         h.update(b"\0");
         h.update(main_path.as_bytes());
@@ -60,13 +89,29 @@ impl RenderCache {
         hex(&h.finalize())
     }
 
-    /// Wikidot 键：正文 + 全部 include 页面（ftml 的 [[include]] 在构建期解析）。
-    pub fn key_wikidot(&self, body: &str, includes: &HashMap<String, String>) -> String {
+    /// Wikidot 身份键：正文 + 页面身份 + 全部 include 页面。
+    pub fn key_wikidot_page(
+        &self,
+        identity: PageIdentity<'_>,
+        body: &str,
+        includes: &HashMap<String, String>,
+    ) -> String {
+        self.wikidot_key(body, includes, identity)
+    }
+
+    fn wikidot_key(
+        &self,
+        body: &str,
+        includes: &HashMap<String, String>,
+        identity: PageIdentity<'_>,
+    ) -> String {
         let mut h = Sha256::new();
         h.update(b"wikidot\0");
         h.update(CACHE_VERSION.as_bytes());
         h.update(env!("CARGO_PKG_VERSION").as_bytes());
+        hash_identity(&mut h, identity);
         h.update(body.as_bytes());
+        h.update(b"\0");
         let mut pages: Vec<&String> = includes.keys().collect();
         pages.sort();
         for page in pages {
@@ -153,3 +198,70 @@ pub fn root_snapshot(root: &Path) -> String {
     hex(&h.finalize())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cache() -> RenderCache {
+        RenderCache::new(PathBuf::from("/unused-cache"))
+    }
+
+    #[test]
+    fn typst_cache_key_includes_page_identity() {
+        let cache = cache();
+        let a = PageIdentity {
+            slug: "a/index.html",
+            title: "index.typ",
+            asset_base: "",
+        };
+        let b = PageIdentity {
+            slug: "b/index.html",
+            asset_base: "",
+            ..a
+        };
+        let key = cache.key_typst_page(a, "= 同文", "main.typ", "files", "root");
+        assert_eq!(
+            key,
+            cache.key_typst_page(a, "= 同文", "main.typ", "files", "root")
+        );
+        assert_ne!(
+            key,
+            cache.key_typst_page(b, "= 同文", "main.typ", "files", "root")
+        );
+        let renamed = PageIdentity {
+            title: "renamed.typ",
+            ..a
+        };
+        assert_ne!(
+            key,
+            cache.key_typst_page(renamed, "= 同文", "main.typ", "files", "root")
+        );
+        let other_assets = PageIdentity {
+            asset_base: "/项目/other",
+            ..a
+        };
+        assert_ne!(
+            key,
+            cache.key_typst_page(other_assets, "= 同文", "main.typ", "files", "root")
+        );
+    }
+
+    #[test]
+    fn wikidot_cache_key_includes_slug_and_title() {
+        let cache = cache();
+        let includes = HashMap::new();
+        let a = PageIdentity {
+            slug: "a.html",
+            title: "a.wj",
+            asset_base: "",
+        };
+        let b = PageIdentity {
+            slug: "b.html",
+            title: "b.wj",
+            asset_base: "",
+        };
+        let key = cache.key_wikidot_page(a, "**同文**", &includes);
+        assert_eq!(key, cache.key_wikidot_page(a, "**同文**", &includes));
+        assert_ne!(key, cache.key_wikidot_page(b, "**同文**", &includes));
+    }
+}

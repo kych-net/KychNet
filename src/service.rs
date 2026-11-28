@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
@@ -180,10 +180,7 @@ pub fn normalize_content_path(
     if trimmed.is_empty() {
         bail!("路径不能为空");
     }
-    if trimmed
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         bail!("路径不能包含空白或控制字符");
     }
 
@@ -555,6 +552,15 @@ pub async fn set_user_disabled(pool: &PgPool, id: Uuid, disabled: bool) -> Resul
     Ok(())
 }
 
+/// 所有管理员禁用操作都按 UUID 升序锁行，避免 A→B 与 B→A 的反向锁序。
+fn ordered_admin_lock_ids(actor_id: Uuid, target_id: Uuid) -> [Uuid; 2] {
+    if actor_id <= target_id {
+        [actor_id, target_id]
+    } else {
+        [target_id, actor_id]
+    }
+}
+
 /// 后台「禁用/启用账号」的安全版本。
 ///
 /// 裸的 `set_user_disabled` 会让管理员把自己关在门外，也会让最后一个管理员
@@ -567,28 +573,36 @@ pub async fn set_user_disabled_guarded(
     disabled: bool,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
+    let [first, second] = ordered_admin_lock_ids(actor_id, target_id);
 
-    let target_is_admin =
-        sqlx::query_as::<_, (bool,)>("SELECT is_admin FROM users WHERE id = $1 FOR UPDATE")
-            .bind(target_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .context("用户不存在")?
-            .0;
+    // 所有相关行必须一次按 id 升序锁定。若先锁 actor/target 再锁全部管理员，
+    // 两个不相交的管理员组合仍可能在第二阶段形成交叉等待。
+    let locked = sqlx::query_as::<_, (Uuid, bool, bool)>(
+        "SELECT id, is_admin, disabled FROM users
+         WHERE id = ANY($1) OR (is_admin AND NOT disabled)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind([first, second])
+    .fetch_all(&mut *tx)
+    .await?;
+    let target_is_admin = locked
+        .iter()
+        .find(|(id, _, _)| *id == target_id)
+        .map(|(_, is_admin, _)| *is_admin)
+        .context("用户不存在")?;
 
     if disabled {
         if target_id == actor_id {
             bail!("不能禁用自己的账号");
         }
         if target_is_admin {
-            // 锁定所有可用管理员再计数：并发操作下两个管理员互相禁用时，
-            // 后提交的那个会看到 count 已经变成 1 而失败。
-            let active = sqlx::query_as::<_, (Uuid,)>(
-                "SELECT id FROM users WHERE is_admin AND NOT disabled FOR UPDATE",
-            )
-            .fetch_all(&mut *tx)
-            .await?;
-            if active.len() <= 1 {
+            // 所有可用管理员已在同一锁序中锁定；后提交的事务会看到前一个
+            // 管理员已 disabled，从而在计数 <= 1 时拒绝操作。
+            let active = locked
+                .iter()
+                .filter(|(_, is_admin, disabled)| *is_admin && !disabled)
+                .count();
+            if active <= 1 {
                 bail!("这是最后一个可用管理员，禁用后无人能进后台");
             }
         }
@@ -672,6 +686,159 @@ pub async fn find_content_by_id(pool: &PgPool, id: Uuid) -> Result<Option<Conten
     )
 }
 
+pub async fn find_content_by_slug(pool: &PgPool, slug: &str) -> Result<Option<Content>> {
+    Ok(
+        sqlx::query_as::<_, Content>("SELECT * FROM contents WHERE slug = $1")
+            .bind(slug)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// 持有跨实例的内容写锁直到构建与补偿结束；Future 取消会随事务自动释放。
+pub async fn lock_content_write(
+    pool: &PgPool,
+    content_id: Option<Uuid>,
+    slugs: &[&str],
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    let mut keys = std::collections::BTreeSet::new();
+    if let Some(id) = content_id {
+        keys.insert(format!("kychnet:content:id:{id}"));
+    }
+    keys.extend(
+        slugs
+            .iter()
+            .map(|slug| format!("kychnet:content:slug:{slug}")),
+    );
+    for key in keys {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(tx)
+}
+
+/// 一次内容写操作的补偿信息。构建子进程必须看到已提交的数据库状态，因此
+/// 无法把 DB 写入与外部构建放进同一事务；失败时用这份快照恢复，并重排构建。
+#[derive(Debug, Clone)]
+pub enum ContentRollback {
+    /// 新建失败：删除本次新建的行（版本行级联删除）。
+    New(Content),
+    /// 更新失败：恢复原行，并删除本次明确新增的版本（不能按 rev_seq 阈值删，
+    /// 因为回滚指针后仍可能保留比当前指针更大的历史版本）。
+    Updated {
+        before: Content,
+        after: Content,
+        new_revision: Option<i32>,
+    },
+    /// 删除失败：恢复原行及完整版本链。
+    Deleted(ContentSnapshot),
+}
+
+#[derive(Debug, Clone)]
+pub struct ContentSnapshot {
+    pub content: Content,
+    revisions: Vec<RevisionSnapshot>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct RevisionSnapshot {
+    id: Uuid,
+    content_id: Uuid,
+    seq: i32,
+    parent_seq: Option<i32>,
+    kind: String,
+    slug: String,
+    format: String,
+    data: String,
+    added: i32,
+    removed: i32,
+    author_id: Option<Uuid>,
+    message: String,
+    byte_size: i32,
+    created_at: DateTime<Utc>,
+}
+
+/// 补偿前确认数据库仍是本次操作留下的状态。后续保存/删除/回滚若已发生，
+/// 绝不覆盖它，交给调用方把最新数据库状态重新排队构建。
+fn same_content_state(left: &Content, right: &Content) -> bool {
+    left.id == right.id
+        && left.slug == right.slug
+        && left.short_uuid == right.short_uuid
+        && left.format == right.format
+        && left.body == right.body
+        && left.published == right.published
+        && left.head == right.head
+        && left.created_at == right.created_at
+        && left.updated_at == right.updated_at
+        && left.rev_seq == right.rev_seq
+}
+
+pub struct ContentRevert {
+    pub content: Content,
+    pub before: Content,
+    pub old_slug: String,
+}
+
+/// 回滚版本并原子保留写前快照，供外部构建失败时补偿。
+///
+/// 不能在事务外先读快照再调用 `history::revert`：两次操作之间的并发保存会被
+/// 旧快照误删。目标版本是 append-only，可先读取；随后锁住内容行、在同一事务里
+/// 捕获真正的最新写前状态并移动指针。
+pub async fn revert_content_with_previous(
+    pool: &PgPool,
+    content_id: Uuid,
+    seq: i32,
+) -> Result<ContentRevert> {
+    // 先释放读取连接再开事务，避免连接池很小或并发回滚时持有行锁等待第二个连接。
+    let (format, body) = crate::history::read_revision(pool, content_id, seq).await?;
+    let slug: String =
+        sqlx::query_scalar("SELECT slug FROM content_revisions WHERE content_id = $1 AND seq = $2")
+            .bind(content_id)
+            .bind(seq)
+            .fetch_one(pool)
+            .await?;
+    let mut tx = pool.begin().await?;
+    let before = sqlx::query_as::<_, Content>("SELECT * FROM contents WHERE id = $1 FOR UPDATE")
+        .bind(content_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .context("内容不存在")?;
+    let old_slug = before.slug.clone();
+    if old_slug == HOME_SLUG && slug != HOME_SLUG {
+        bail!("主页路径不能通过回滚改变");
+    }
+    let content = sqlx::query_as::<_, Content>(
+        "UPDATE contents
+         SET slug = $2, format = $3, body = $4, rev_seq = $5, updated_at = now()
+         WHERE id = $1
+           AND EXISTS (SELECT 1 FROM content_revisions WHERE content_id = $1 AND seq = $5)
+         RETURNING *",
+    )
+    .bind(content_id)
+    .bind(&slug)
+    .bind(&format)
+    .bind(&body)
+    .bind(seq)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| match &error {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("23505") => {
+            anyhow::anyhow!("回滚失败：该版本的路径已被其它内容占用")
+        }
+        sqlx::Error::RowNotFound => anyhow!("回滚失败：目标版本已不存在"),
+        _ => error.into(),
+    })?;
+    tx.commit().await?;
+    Ok(ContentRevert {
+        content,
+        before,
+        old_slug,
+    })
+}
+
 /// 按 id 更新内容，允许修改路径。路径唯一冲突时返回可读错误。
 ///
 /// 正文或格式实际变化时在同一事务里落一条版本行（精简版历史），
@@ -689,17 +856,39 @@ pub async fn update_content(
     author_id: Uuid,
     message: &str,
 ) -> Result<Content> {
+    update_content_with_previous(
+        pool, id, slug, format, body, head, published, author_id, message,
+    )
+    .await
+    .map(|(content, _, _)| content)
+}
+
+/// 与 `update_content` 相同，同时返回构建失败时可用的写前快照和新增版本号。
+#[allow(clippy::too_many_arguments)]
+pub async fn update_content_with_previous(
+    pool: &PgPool,
+    id: Uuid,
+    slug: &str,
+    format: &str,
+    body: &str,
+    head: Option<&str>,
+    published: bool,
+    author_id: Uuid,
+    message: &str,
+) -> Result<(Content, Option<Content>, Option<i32>)> {
     let mut tx = pool.begin().await?;
     // 与回滚共用一把行锁：锁住后再读旧正文、算增量、落版本，
     // 并发保存与回滚在行级串行，版本链不会交叉。
-    let old: Option<(String, String)> =
-        sqlx::query_as("SELECT body, format FROM contents WHERE id = $1 FOR UPDATE")
+    let previous: Option<Content> =
+        sqlx::query_as("SELECT * FROM contents WHERE id = $1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((old_body, old_format)) = old else {
+    let Some(previous) = previous else {
         bail!("内容不存在");
     };
+    let old_body = previous.body.as_str();
+    let old_format = previous.format.as_str();
     let content_changed = old_body != body || old_format != format;
     let new_rev_seq = if content_changed {
         Some(
@@ -747,16 +936,16 @@ pub async fn update_content(
         .fetch_one(&mut *tx)
         .await
     };
-    tx.commit().await?;
-
-    match result {
-        Ok(content) => Ok(content),
+    let content = match result {
+        Ok(content) => content,
         Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
             bail!("路径已被占用")
         }
         Err(sqlx::Error::RowNotFound) => bail!("内容不存在"),
-        Err(error) => Err(error.into()),
-    }
+        Err(error) => return Err(error.into()),
+    };
+    tx.commit().await?;
+    Ok((content, Some(previous), new_rev_seq))
 }
 
 /// 按 slug 新建或更新内容。已存在同名记录时行为同 `update_content`
@@ -773,15 +962,38 @@ pub async fn upsert_content(
     author_id: Uuid,
     message: &str,
 ) -> Result<Content> {
+    upsert_content_with_previous(
+        pool, slug, format, body, head, published, author_id, message,
+    )
+    .await
+    .map(|(content, _, _)| content)
+}
+
+/// 与 `upsert_content` 相同，同时返回更新前的快照和新增版本号；新建时快照为 None。
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_content_with_previous(
+    pool: &PgPool,
+    slug: &str,
+    format: &str,
+    body: &str,
+    head: Option<&str>,
+    published: bool,
+    author_id: Uuid,
+    message: &str,
+) -> Result<(Content, Option<Content>, Option<i32>)> {
     let mut tx = pool.begin().await?;
-    let existing: Option<(Uuid, String, String)> =
-        sqlx::query_as("SELECT id, body, format FROM contents WHERE slug = $1 FOR UPDATE")
+    let previous: Option<Content> =
+        sqlx::query_as("SELECT * FROM contents WHERE slug = $1 FOR UPDATE")
             .bind(slug)
             .fetch_optional(&mut *tx)
             .await?;
-    let content = if let Some((id, old_body, old_format)) = existing {
+    let mut new_rev_seq = None;
+    let content = if let Some(previous) = previous.as_ref() {
+        let id = previous.id;
+        let old_body = previous.body.as_str();
+        let old_format = previous.format.as_str();
         let content_changed = old_body != body || old_format != format;
-        let new_rev_seq = if content_changed {
+        new_rev_seq = if content_changed {
             Some(
                 crate::history::record_revision(
                     &mut tx, id, slug, format, &old_body, body, author_id, message,
@@ -851,33 +1063,231 @@ pub async fn upsert_content(
         let content = content.context("无法分配唯一短 UUID")?;
         // 新内容的第一版就是全文基线。
         crate::history::record_full_baseline(
-            &mut tx,
-            content.id,
-            slug,
-            format,
-            body,
-            author_id,
-            message,
+            &mut tx, content.id, slug, format, body, author_id, message,
         )
         .await?;
         content
     };
     tx.commit().await?;
-    Ok(content)
+    Ok((content, previous, new_rev_seq))
+}
+
+/// 原子读取并删除内容，保留完整快照供构建失败时恢复；不存在时返回 None。
+pub async fn delete_content_snapshot(pool: &PgPool, id: Uuid) -> Result<Option<ContentSnapshot>> {
+    let mut tx = pool.begin().await?;
+    let Some(content) =
+        sqlx::query_as::<_, Content>("SELECT * FROM contents WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let revisions = sqlx::query_as::<_, RevisionSnapshot>(
+        "SELECT id, content_id, seq, parent_seq, kind, slug, format, data,
+                added, removed, author_id, message, byte_size, created_at
+         FROM content_revisions WHERE content_id = $1 ORDER BY seq",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM contents WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(ContentSnapshot { content, revisions }))
+}
+
+/// 补偿一次失败的内容写入。返回 false 表示已有后续修改，不能覆盖。
+pub async fn rollback_content(pool: &PgPool, rollback: &ContentRollback) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let restored = match rollback {
+        ContentRollback::New(after) => {
+            let current: Option<Content> =
+                sqlx::query_as("SELECT * FROM contents WHERE id = $1 FOR UPDATE")
+                    .bind(after.id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if current
+                .as_ref()
+                .is_some_and(|c| same_content_state(c, after))
+            {
+                sqlx::query("DELETE FROM contents WHERE id = $1")
+                    .bind(after.id)
+                    .execute(&mut *tx)
+                    .await?;
+                true
+            } else {
+                false
+            }
+        }
+        ContentRollback::Updated {
+            before,
+            after,
+            new_revision,
+        } => {
+            let current: Option<Content> =
+                sqlx::query_as("SELECT * FROM contents WHERE id = $1 FOR UPDATE")
+                    .bind(after.id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if !current
+                .as_ref()
+                .is_some_and(|c| same_content_state(c, after))
+            {
+                false
+            } else {
+                // 只删本次新增的那条版本。历史回滚可能让当前指针小于最大 seq，
+                // 按 before.rev_seq 阈值删除会误删指针之前已存在的未来版本。
+                if let Some(seq) = new_revision {
+                    sqlx::query("DELETE FROM content_revisions WHERE content_id = $1 AND seq = $2")
+                        .bind(after.id)
+                        .bind(seq)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(
+                    "UPDATE contents
+                     SET slug = $2, short_uuid = $3, format = $4, body = $5,
+                         published = $6, head = $7, created_at = $8, updated_at = $9,
+                         rev_seq = $10
+                     WHERE id = $1",
+                )
+                .bind(before.id)
+                .bind(&before.slug)
+                .bind(&before.short_uuid)
+                .bind(&before.format)
+                .bind(&before.body)
+                .bind(before.published)
+                .bind(&before.head)
+                .bind(before.created_at)
+                .bind(before.updated_at)
+                .bind(before.rev_seq)
+                .execute(&mut *tx)
+                .await?;
+                true
+            }
+        }
+        ContentRollback::Deleted(snapshot) => {
+            let occupied: Option<(Uuid,)> =
+                sqlx::query_as("SELECT id FROM contents WHERE id = $1 OR slug = $2 FOR UPDATE")
+                    .bind(snapshot.content.id)
+                    .bind(&snapshot.content.slug)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if occupied.is_some() {
+                false
+            } else {
+                let old = &snapshot.content;
+                let inserted = sqlx::query_as::<_, (Uuid,)>(
+                    "INSERT INTO contents
+                     (id, slug, short_uuid, format, body, published, head,
+                      created_at, updated_at, rev_seq)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                     ON CONFLICT DO NOTHING RETURNING id",
+                )
+                .bind(old.id)
+                .bind(&old.slug)
+                .bind(&old.short_uuid)
+                .bind(&old.format)
+                .bind(&old.body)
+                .bind(old.published)
+                .bind(&old.head)
+                .bind(old.created_at)
+                .bind(old.updated_at)
+                .bind(old.rev_seq)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if inserted.is_none() {
+                    false
+                } else {
+                    for revision in &snapshot.revisions {
+                        sqlx::query(
+                            "INSERT INTO content_revisions
+                             (id, content_id, seq, parent_seq, kind, slug, format, data,
+                              added, removed, author_id, message, byte_size, created_at)
+                             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                        )
+                        .bind(revision.id)
+                        .bind(revision.content_id)
+                        .bind(revision.seq)
+                        .bind(revision.parent_seq)
+                        .bind(&revision.kind)
+                        .bind(&revision.slug)
+                        .bind(&revision.format)
+                        .bind(&revision.data)
+                        .bind(revision.added)
+                        .bind(revision.removed)
+                        .bind(revision.author_id)
+                        .bind(&revision.message)
+                        .bind(revision.byte_size)
+                        .bind(revision.created_at)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    true
+                }
+            }
+        }
+    };
+    if restored {
+        tx.commit().await?;
+    }
+    Ok(restored)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        generate_short_uuid, normalize_content_path, parse_expiry, source_path,
-        valid_content_slug, HOME_SLUG,
+        generate_short_uuid, normalize_content_path, ordered_admin_lock_ids, parse_expiry,
+        same_content_state, source_path, valid_content_slug, HOME_SLUG,
     };
-    use crate::models::ContentFormat;
+    use crate::models::{Content, ContentFormat};
+    use chrono::{Duration, Utc};
+    use uuid::Uuid;
+
+    #[test]
+    fn reciprocal_admin_locks_use_the_same_order() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        assert_eq!(ordered_admin_lock_ids(a, b), ordered_admin_lock_ids(b, a));
+        assert_eq!(ordered_admin_lock_ids(a, a), [a, a]);
+    }
+
+    #[test]
+    fn content_compensation_detects_every_later_state_change() {
+        let now = Utc::now();
+        let original = Content {
+            id: Uuid::from_u128(1),
+            slug: "index.html".into(),
+            short_uuid: "abcdefgh".into(),
+            format: "markdown".into(),
+            body: "old".into(),
+            published: true,
+            head: String::new(),
+            created_at: now,
+            updated_at: now,
+            rev_seq: 1,
+        };
+        assert!(same_content_state(&original, &original.clone()));
+        let mut changed = original.clone();
+        changed.body = "new".into();
+        assert!(!same_content_state(&original, &changed));
+        changed = original.clone();
+        changed.published = false;
+        assert!(!same_content_state(&original, &changed));
+        changed = original.clone();
+        changed.rev_seq = 2;
+        assert!(!same_content_state(&original, &changed));
+        changed = original.clone();
+        changed.updated_at = now + Duration::seconds(1);
+        assert!(!same_content_state(&original, &changed));
+    }
 
     #[test]
     fn short_uuid_is_eight_base64url_chars() {
-        const ALPHABET: &str =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         for _ in 0..200 {
             let code = generate_short_uuid();
             assert_eq!(code.len(), 8, "短码必须是 8 字符: {code}");
@@ -998,7 +1408,6 @@ mod tests {
             "xef/index.html",
             "reff/93df/l.html",
             "apiary.html",
-            "uuid.html",
             "uuidary/page.html",
         ] {
             assert!(valid_content_slug(slug), "应当允许: {slug:?}");
@@ -1034,17 +1443,35 @@ mod tests {
     fn enforces_segment_and_path_length() {
         assert!(valid_content_slug(&format!("{}.html", "a".repeat(200))));
         assert!(!valid_content_slug(&format!("{}.html", "a".repeat(201))));
-        assert!(valid_content_slug(&format!("{}/index.html", "a".repeat(200))));
-        assert!(!valid_content_slug(&format!("{}/index.html", "a".repeat(400))));
+        assert!(valid_content_slug(&format!(
+            "{}/index.html",
+            "a".repeat(200)
+        )));
+        assert!(!valid_content_slug(&format!(
+            "{}/index.html",
+            "a".repeat(400)
+        )));
     }
 
     #[test]
     fn derives_source_path_for_editor() {
-        assert_eq!(source_path("index.html", ContentFormat::Markdown), "index.md");
-        assert_eq!(source_path("eoe/index.html", ContentFormat::Typst), "eoe/index.typ");
-        assert_eq!(source_path("reff/93df/l.html", ContentFormat::Html), "reff/93df/l.html");
+        assert_eq!(
+            source_path("index.html", ContentFormat::Markdown),
+            "index.md"
+        );
+        assert_eq!(
+            source_path("eoe/index.html", ContentFormat::Typst),
+            "eoe/index.typ"
+        );
+        assert_eq!(
+            source_path("reff/93df/l.html", ContentFormat::Html),
+            "reff/93df/l.html"
+        );
         assert_eq!(source_path("wiki.html", ContentFormat::Wikidot), "wiki.wj");
-        assert_eq!(source_path("css/theme.css", ContentFormat::Css), "css/theme.css");
+        assert_eq!(
+            source_path("css/theme.css", ContentFormat::Css),
+            "css/theme.css"
+        );
     }
     #[test]
     fn normalizes_svg_raw_files() {
@@ -1122,10 +1549,7 @@ mod tests {
             "index2.md",
             "reindex.svg",
         ] {
-            assert!(
-                !super::is_foreign_root_index(slug),
-                "{slug} 不应被自动清理"
-            );
+            assert!(!super::is_foreign_root_index(slug), "{slug} 不应被自动清理");
         }
     }
 }

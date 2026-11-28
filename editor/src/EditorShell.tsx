@@ -7,7 +7,7 @@ import { Toolbar } from "./Toolbar";
 import { Preview } from "./Preview";
 import { Modal } from "./Modal";
 import { useConfirm } from "./confirm";
-import { useAutosave, useMediaQuery, type SaveStatus } from "./hooks";
+import { MAX_DRAFT_BYTES, useAutosave, useMediaQuery, type SaveStatus } from "./hooks";
 
 const FORMATS: ContentFormat[] = ["markdown", "html", "typst", "wikidot", "css", "svg"];
 const STATUS_TEXT: Record<SaveStatus, string> = {
@@ -18,8 +18,52 @@ const STATUS_TEXT: Record<SaveStatus, string> = {
   error: "保存失败",
 };
 
-function draftKeyFor(page: Content): string | null {
-  return page.id ? `kychnet-editor-draft:${page.id}` : null;
+type NewDraft = {
+  slug: string;
+  format: ContentFormat;
+  published: boolean;
+  body: string;
+};
+
+function draftKeyFor(page: Content, userId: string): string | null {
+  return `kychnet-editor-draft:${userId}:${page.id || "new"}`;
+}
+
+function readNewDraft(page: Content, key: string): NewDraft & { restored: boolean; error: string } {
+  const fallback: NewDraft = {
+    slug: page.slug,
+    format: page.format,
+    published: page.published,
+    body: page.body,
+  };
+  if (page.id) return { ...fallback, restored: false, error: "" };
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return { ...fallback, restored: false, error: "" };
+    if (new TextEncoder().encode(raw).byteLength > MAX_DRAFT_BYTES) {
+      return { ...fallback, restored: false, error: "本机草稿超过大小限制，未恢复" };
+    }
+    const value = JSON.parse(raw) as Partial<NewDraft>;
+    if (
+      typeof value.slug !== "string" ||
+      typeof value.body !== "string" ||
+      typeof value.published !== "boolean" ||
+      !FORMATS.includes(value.format as ContentFormat)
+    ) {
+      localStorage.removeItem(key);
+      return { ...fallback, restored: false, error: "本机草稿格式无效，已清除" };
+    }
+    return {
+      slug: value.slug,
+      format: value.format as ContentFormat,
+      published: value.published,
+      body: value.body,
+      restored: true,
+      error: "",
+    };
+  } catch {
+    return { ...fallback, restored: false, error: "无法读取本机草稿" };
+  }
 }
 
 /**
@@ -34,6 +78,7 @@ export function EditorShell({
   pages,
   onBack,
   onSaved,
+  userId,
   theme,
   onToggleTheme,
 }: {
@@ -41,34 +86,44 @@ export function EditorShell({
   pages: PageLink[];
   onBack: () => void;
   onSaved: (item: Content) => void;
+  userId: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
 }) {
   const isDesktop = useMediaQuery("(min-width: 900px)");
-  const draftKey = draftKeyFor(page);
+  const draftKey = draftKeyFor(page, userId);
 
-  // 首次挂载时读一次本地草稿：与服务端内容相同就当没有草稿（顺手清掉），
-  // 不同才恢复并提示。
-  const [initial] = useState(() => {
-    if (!draftKey) return { body: page.body, restored: false };
+  // 首次挂载时读一次本地草稿。已有页兼容旧的纯正文格式；新页保存完整设置。
+  const [initial] = useState<NewDraft & { restored: boolean; error: string }>(() => {
+    if (!page.id) return readNewDraft(page, draftKey!);
+    const fallback: NewDraft = {
+      slug: page.slug,
+      format: page.format,
+      published: page.published,
+      body: page.body,
+    };
     try {
-      const raw = localStorage.getItem(draftKey);
-      if (raw === null) return { body: page.body, restored: false };
-      if (raw === page.body) {
-        localStorage.removeItem(draftKey);
-        return { body: page.body, restored: false };
+      const raw = localStorage.getItem(draftKey!);
+      if (raw === null) return { ...fallback, restored: false, error: "" };
+      if (new TextEncoder().encode(raw).byteLength > MAX_DRAFT_BYTES) {
+        return { ...fallback, restored: false, error: "本机草稿超过大小限制，未恢复" };
       }
-      return { body: raw, restored: true };
+      if (raw === page.body) {
+        localStorage.removeItem(draftKey!);
+        return { ...fallback, restored: false, error: "" };
+      }
+      return { ...fallback, body: raw, restored: true, error: "" };
     } catch {
-      return { body: page.body, restored: false };
+      return { ...fallback, restored: false, error: "无法读取本机草稿" };
     }
   });
 
   const [body, setBody] = useState(initial.body);
-  const [format, setFormat] = useState<ContentFormat>(page.format);
-  const [slug, setSlug] = useState(page.slug);
-  const [published, setPublished] = useState(page.published);
+  const [format, setFormat] = useState<ContentFormat>(initial.format ?? page.format);
+  const [slug, setSlug] = useState(initial.slug ?? page.slug);
+  const [published, setPublished] = useState(initial.published ?? page.published);
   const [restored, setRestored] = useState(initial.restored);
+  const [initialDraftError, setInitialDraftError] = useState(initial.error);
   const [view, setView] = useState<EditorView | null>(null);
   const [previewOn, setPreviewOn] = useState(isDesktop);
   const [focus, setFocus] = useState(false);
@@ -104,9 +159,50 @@ export function EditorShell({
     setSavedSignature(sent);
     setRestored(false);
     onSaved(res.item);
+    return sent;
   }, [page.id, page.head, slug, format, body, published, signature, onSaved]);
 
-  const { status, error, flush } = useAutosave(save, draftKey, body, dirty);
+  const newDraftData = page.id
+    ? undefined
+    : JSON.stringify({ slug, format, published, body } satisfies NewDraft);
+  const { status, error, draftError, flush, persistDraft, clearDraftError } = useAutosave(
+    save,
+    draftKey,
+    body,
+    dirty,
+    newDraftData,
+    signature,
+  );
+  const storageError = initialDraftError || draftError;
+
+  const clearDraft = useCallback(async () => {
+    if (status === "saving") return;
+    const ok = await confirm({
+      title: "清除本地草稿？",
+      body: "将放弃本机保存的改动并恢复为服务端内容，此操作不可撤销。",
+      confirmText: "清除草稿",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      if (draftKey) localStorage.removeItem(draftKey);
+      setBody(page.body);
+      setSlug(page.slug);
+      setFormat(page.format);
+      setPublished(page.published);
+      setSavedSignature(JSON.stringify({
+        slug: page.slug,
+        format: page.format,
+        published: page.published,
+        body: page.body,
+      }));
+      setRestored(false);
+      setInitialDraftError("");
+      clearDraftError();
+    } catch {
+      setInitialDraftError("无法清除本机草稿，请检查浏览器存储设置");
+    }
+  }, [status, confirm, draftKey, page, clearDraftError]);
 
   // 新的保存失败重新弹出横幅（用户手动关掉过也要再提示）。
   useEffect(() => {
@@ -129,25 +225,28 @@ export function EditorShell({
   useEffect(() => {
     if (!unsaved) return;
     const handler = (event: BeforeUnloadEvent) => {
+      persistDraft();
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, [unsaved]);
+  }, [unsaved, persistDraft]);
 
   const requestBack = useCallback(async () => {
     if (dirty || status === "saving") {
       const ok = await confirm({
         title: "离开编辑器？",
-        body: "还有未保存的改动。本地草稿会保留在本机，下次打开这一页可以恢复。",
+        body: storageError
+          ? "还有未保存的改动，且本机草稿保存失败。离开可能丢失改动，请先重试保存。"
+          : "还有未保存的改动。本地草稿会保留在本机，下次打开这一页可以恢复。",
         confirmText: "离开",
         danger: true,
       });
       if (!ok) return;
     }
     onBack();
-  }, [dirty, status, confirm, onBack]);
+  }, [dirty, status, storageError, confirm, onBack]);
 
   const split = previewOn && isDesktop;
   const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
@@ -284,7 +383,7 @@ export function EditorShell({
       {(error || status === "error") && !errorHidden && (
         <div className="save-error" role="alert">
           <span className="save-error-text">
-            保存失败{error ? `：${error}` : ""}。改动仍在本机草稿里，可重试。
+            保存失败{error ? `：${error}` : ""}。{storageError ? "本机草稿也未保存，请立即重试。" : "改动仍在本机草稿里，可重试。"}
           </span>
           <button type="button" className="btn btn-accent save-error-retry" onClick={() => void flush()}>
             重试保存
@@ -300,13 +399,24 @@ export function EditorShell({
         </div>
       )}
 
+      {storageError && (
+        <div className="save-error" role="alert">
+          <span className="save-error-text">{storageError}。请及时保存到服务器。</span>
+        </div>
+      )}
+
       {focus && (
         <button type="button" className="focus-exit" onClick={() => setFocus(false)}>退出专注 ✕</button>
       )}
 
       <div className="workarea">
         <div className="editor-col">
-          {restored && <div className="restore-note">已恢复本地草稿，保存后清除</div>}
+          {restored && (
+            <div className="restore-note">
+              已恢复本地草稿，保存后清除
+              <button type="button" className="btn" disabled={status === "saving"} onClick={() => void clearDraft()}>清除草稿</button>
+            </div>
+          )}
           <CodeEditor
             value={body}
             format={format}

@@ -1,4 +1,5 @@
-use anyhow::{Context, Result};
+use crate::rate::TrustedProxyCidr;
+use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -6,6 +7,7 @@ pub struct ServerBuildConfig {
     pub project_slug: String,
     pub work_dir: PathBuf,
     pub out_dir: PathBuf,
+    pub deploy_result_dir: Option<PathBuf>,
     pub timeout_secs: u64,
     pub cargo: Option<PathBuf>,
     pub rustc: Option<PathBuf>,
@@ -22,6 +24,7 @@ impl Default for ServerBuildConfig {
             project_slug: "KychNet".to_string(),
             work_dir: PathBuf::from("server-build-worktrees"),
             out_dir: PathBuf::from("server-builds"),
+            deploy_result_dir: None,
             timeout_secs: 3600,
             cargo: None,
             rustc: None,
@@ -52,10 +55,11 @@ pub struct Config {
     /// 站点产物输出目录，`build` 子命令与管理端触发的重建共用这个路径。
     /// serve 进程需要知道它，才能把重建请求落在对的地方。
     pub build_out_dir: PathBuf,
-    /// 管理端触发的前后端构建与自动部署配置。
+    /// 管理端触发的前后端构建与部署批准配置。
     pub server_build: ServerBuildConfig,
-    /// 是否信任 `X-Forwarded-For`。只有当服务确实只经由可信 CDN/反代进来时才开。
+    /// 是否信任代理头。开启时必须同时配置可信代理网段。
     pub trust_proxy_headers: bool,
+    pub trusted_proxy_cidrs: Vec<TrustedProxyCidr>,
     /// Git LFS 二进制对象的落盘根目录。
     pub lfs_root: PathBuf,
     /// S3 磁盘 Git 对象的根目录（packfile + `.idx`）。只有
@@ -67,6 +71,10 @@ pub struct Config {
     /// 自动把冷历史导出磁盘 pack 并删除 PG 冷行，PG 只留默认分支 tip 热缓存。
     /// 0 表示禁用。仅在 GIT_OBJECT_BACKEND=disk 时生效。
     pub git_offload_min_objects: usize,
+    /// pack 数达到该值时也合并，避免小对象仓库积累大量增量 pack。
+    pub git_offload_min_packs: usize,
+    /// 完整 pack 总字节数达到该值时也合并；0 表示禁用大小门槛。
+    pub git_offload_min_pack_bytes: u64,
     /// 自动 offload 扫描间隔（秒）。
     pub git_offload_interval_secs: u64,
     /// Git over SSH 服务监听地址（如 `0.0.0.0:2222`）；未设置则不启动 SSH 服务。
@@ -94,7 +102,9 @@ fn env_num<T: std::str::FromStr>(key: &str, default: T) -> T {
 /// 攻击者改个请求头就能绕过所有限制，所以默认必须是不信任。
 fn env_flag(key: &str) -> bool {
     matches!(
-        std::env::var(key).map(|value| value.to_ascii_lowercase()).as_deref(),
+        std::env::var(key)
+            .map(|value| value.to_ascii_lowercase())
+            .as_deref(),
         Ok("1") | Ok("true") | Ok("yes")
     )
 }
@@ -118,6 +128,18 @@ impl Config {
             "ADMIN_URL",
             &format!("{}/管理/", admin_origin.trim_end_matches('/')),
         );
+        let trust_proxy_headers = env_flag("TRUST_PROXY_HEADERS");
+        let trusted_proxy_cidrs = std::env::var("TRUSTED_PROXY_CIDRS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| TrustedProxyCidr::parse(value).map_err(anyhow::Error::msg))
+            .collect::<Result<Vec<_>>>()
+            .context("TRUSTED_PROXY_CIDRS 配置无效")?;
+        if trust_proxy_headers && trusted_proxy_cidrs.is_empty() {
+            bail!("TRUST_PROXY_HEADERS=1 时必须配置 TRUSTED_PROXY_CIDRS");
+        }
         Ok(Self {
             bind: env_or("BIND", "127.0.0.1:8080"),
             database_url: std::env::var("DATABASE_URL").context("DATABASE_URL 未设置")?,
@@ -136,6 +158,10 @@ impl Config {
                 project_slug: env_or("SERVER_BUILD_PROJECT", "KychNet"),
                 work_dir: PathBuf::from(env_or("SERVER_BUILD_WORK_DIR", "server-build-worktrees")),
                 out_dir: PathBuf::from(env_or("SERVER_BUILD_OUT_DIR", "server-builds")),
+                deploy_result_dir: Some(PathBuf::from(env_or(
+                    "SERVER_BUILD_RESULT_DIR",
+                    "/opt/kych-net/deploy-results",
+                ))),
                 timeout_secs: env_num("SERVER_BUILD_TIMEOUT_SECS", 3600).clamp(60, 86_400),
                 cargo: env_path("SERVER_BUILD_CARGO"),
                 rustc: env_path("SERVER_BUILD_RUSTC"),
@@ -149,15 +175,20 @@ impl Config {
                 deploy_timeout_secs: env_num("SERVER_BUILD_DEPLOY_TIMEOUT_SECS", 180)
                     .clamp(60, 900),
             },
-            trust_proxy_headers: env_flag("TRUST_PROXY_HEADERS"),
+            trust_proxy_headers,
+            trusted_proxy_cidrs,
             lfs_root: PathBuf::from(env_or("LFS_ROOT", "lfs")),
             git_root: PathBuf::from(env_or("GIT_ROOT", "git-objects")),
             git_object_backend: env_or("GIT_OBJECT_BACKEND", "pg"),
             // 默认 5000 行起步：小仓库 offload 收益抵不过复杂度，大仓库才值得。
             git_offload_min_objects: env_num("GIT_OFFLOAD_MIN_OBJECTS", 5000),
+            git_offload_min_packs: env_num("GIT_OFFLOAD_MIN_PACKS", 32),
+            git_offload_min_pack_bytes: env_num("GIT_OFFLOAD_MIN_PACK_BYTES", 256 * 1024 * 1024),
             git_offload_interval_secs: env_num("GIT_OFFLOAD_INTERVAL_SECS", 3600),
             // SSH 不设默认值：不显式开启就不监听，行为与升级前完全一致。
-            ssh_bind: std::env::var("SSH_BIND").ok().filter(|value| !value.trim().is_empty()),
+            ssh_bind: std::env::var("SSH_BIND")
+                .ok()
+                .filter(|value| !value.trim().is_empty()),
             ssh_host_key: PathBuf::from(env_or("SSH_HOST_KEY", "ssh_host_ed25519_key")),
             git_http_base: env_or("GIT_HTTP_BASE_URL", "https://kych.net"),
         })

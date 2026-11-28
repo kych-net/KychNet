@@ -17,6 +17,28 @@ pub(crate) struct BuildStatus {
     last: Option<BuildRecord>,
 }
 
+pub(crate) struct BuildRunning {
+    flag: Arc<AtomicBool>,
+}
+
+impl BuildRunning {
+    pub(crate) fn acquire(
+        flag: Arc<AtomicBool>,
+    ) -> Result<Self, crate::workflow::queue::BuildBusy> {
+        if flag.swap(true, Ordering::SeqCst) {
+            Err(crate::workflow::queue::BuildBusy)
+        } else {
+            Ok(Self { flag })
+        }
+    }
+}
+
+impl Drop for BuildRunning {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
 /// 管理端触发的整站重建。
 ///
 /// serve 进程不直接调 `build::run`，而是用「当前二进制 + build 子命令」拉起
@@ -26,7 +48,7 @@ pub(crate) struct BuildStatus {
 pub(crate) struct BuildCtl {
     /// 同一时刻只允许一个构建。用原子量而不是锁，避免排队语义——
     /// 并发触发直接 409，让前端提示「已在构建」。
-    running: AtomicBool,
+    running: Arc<AtomicBool>,
     last: tokio::sync::Mutex<Option<BuildRecord>>,
     out_dir: PathBuf,
     exe: PathBuf,
@@ -38,7 +60,7 @@ pub(crate) const BUILD_TAIL_BYTES: usize = 4096;
 impl BuildCtl {
     pub(crate) fn new(out_dir: PathBuf) -> Self {
         Self {
-            running: AtomicBool::new(false),
+            running: Arc::new(AtomicBool::new(false)),
             last: tokio::sync::Mutex::new(None),
             out_dir,
             // 兜底名与二进制名一致：拿不到自身路径时，重建子进程仍能起得来。
@@ -56,9 +78,7 @@ impl BuildCtl {
     /// 仍走独立子进程，避免 Typst 渲染污染常驻进程；`old` 是改路径前的旧 slug，
     /// 子进程会顺手删掉旧产物。返回失败时内容已经落库，前端会提示重新整站构建。
     pub(crate) async fn build_page(&self, slug: &str, old: Option<&str>) -> Result<()> {
-        if self.running.swap(true, Ordering::SeqCst) {
-            bail!("已有构建在进行，请稍后重试或执行整站重建");
-        }
+        let _running = BuildRunning::acquire(Arc::clone(&self.running))?;
 
         let mut command = tokio::process::Command::new(&self.exe);
         command
@@ -69,7 +89,8 @@ impl BuildCtl {
             .arg(slug)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         if let Some(old) = old {
             if old != slug {
                 command.arg("--remove").arg(old);
@@ -104,19 +125,23 @@ impl BuildCtl {
                 tail: tail.clone(),
             });
         }
-        self.running.store(false, Ordering::SeqCst);
 
         if exit_code != Some(0) {
-            bail!("{}", if tail.is_empty() { "自动编译失败".to_string() } else { tail });
+            bail!(
+                "{}",
+                if tail.is_empty() {
+                    "自动编译失败".to_string()
+                } else {
+                    tail
+                }
+            );
         }
         Ok(())
     }
 
     /// 项目文件可能影响多个页面（目录树、项目索引），保存后直接整站重建。
     pub(crate) async fn build_all(&self) -> Result<()> {
-        if self.running.swap(true, Ordering::SeqCst) {
-            bail!("已有构建在进行，请稍后重试或执行整站重建");
-        }
+        let _running = BuildRunning::acquire(Arc::clone(&self.running))?;
 
         let output = tokio::process::Command::new(&self.exe)
             .arg("build")
@@ -125,6 +150,7 @@ impl BuildCtl {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .output()
             .await;
 
@@ -155,10 +181,16 @@ impl BuildCtl {
                 tail: tail.clone(),
             });
         }
-        self.running.store(false, Ordering::SeqCst);
 
         if exit_code != Some(0) {
-            bail!("{}", if tail.is_empty() { "自动编译失败".to_string() } else { tail });
+            bail!(
+                "{}",
+                if tail.is_empty() {
+                    "自动编译失败".to_string()
+                } else {
+                    tail
+                }
+            );
         }
         Ok(())
     }
@@ -172,12 +204,9 @@ pub(crate) async fn rebuild_site(
     current_admin(&state, &session).await?;
     require_step_up(&session).await?;
     let ctl = &state.build_ctl;
-    if ctl.running.swap(true, Ordering::SeqCst) {
-        return Err(ApiError::with_status(
-            StatusCode::CONFLICT,
-            "已有一次构建在进行，请等待其结束",
-        ));
-    }
+    let running = BuildRunning::acquire(Arc::clone(&ctl.running)).map_err(|_| {
+        ApiError::with_status(StatusCode::CONFLICT, "已有一次构建在进行，请等待其结束")
+    })?;
     let record = BuildRecord {
         started_at: Utc::now().timestamp(),
         finished_at: None,
@@ -188,6 +217,7 @@ pub(crate) async fn rebuild_site(
 
     let ctl = Arc::clone(&state.build_ctl);
     tokio::spawn(async move {
+        let _running = running;
         let output = tokio::process::Command::new(ctl.exe.clone())
             .arg("build")
             .arg("--out")
@@ -195,6 +225,7 @@ pub(crate) async fn rebuild_site(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .output()
             .await;
         let (exit_code, tail) = match output {
@@ -222,7 +253,6 @@ pub(crate) async fn rebuild_site(
             rec.tail = tail;
         }
         drop(last);
-        ctl.running.store(false, Ordering::SeqCst);
     });
 
     let last = state.build_ctl.last.lock().await.clone();
@@ -245,4 +275,20 @@ pub(crate) async fn build_status(
         running: state.build_ctl.running.load(Ordering::SeqCst),
         last: state.build_ctl.last.lock().await.clone(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_build_releases_its_slot() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let running = BuildRunning::acquire(Arc::clone(&flag)).unwrap();
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(BuildRunning::acquire(Arc::clone(&flag)).is_err());
+        drop(running);
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(BuildRunning::acquire(flag).is_ok());
+    }
 }

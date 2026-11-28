@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -56,12 +56,16 @@ pub async fn read_files(
             }
             match entry {
                 TreeEntry::Dir(oid) => stack.push((path, oid)),
-                TreeEntry::Blob(oid) => {
-                    let object = require_object(conn, project_id, oid).await?;
-                    files.insert(path, object.data);
-                }
                 // 子模块占位：不参与归档/快照内容。
                 TreeEntry::Gitlink(_) => {}
+                entry => {
+                    let oid = entry.blob_oid().context("文件条目缺少 blob OID")?;
+                    let object = require_object(conn, project_id, oid).await?;
+                    if object.kind != super::object::ObjectKind::Blob {
+                        bail!("{oid} 不是 blob 对象");
+                    }
+                    files.insert(path, object.data);
+                }
             }
         }
     }
@@ -84,7 +88,9 @@ pub async fn list_dir(
             };
             match entry {
                 TreeEntry::Dir(oid) => current = oid,
-                TreeEntry::Blob(_) => bail!("{dir} 不是目录"),
+                TreeEntry::Blob(_) | TreeEntry::Executable(_) | TreeEntry::Symlink(_) => {
+                    bail!("{dir} 不是目录")
+                }
                 TreeEntry::Gitlink(_) => bail!("{dir} 是子模块，站内不托管其内容"),
             }
         }
@@ -96,10 +102,7 @@ pub async fn list_dir(
     let blob_oids: Vec<Oid> = tree
         .entries
         .values()
-        .filter_map(|entry| match entry {
-            TreeEntry::Blob(oid) => Some(*oid),
-            _ => None,
-        })
+        .filter_map(|entry| entry.blob_oid())
         .collect();
     let sizes = super::store::get_object_sizes(conn, project_id, &blob_oids).await?;
 
@@ -118,7 +121,7 @@ pub async fn list_dir(
                 size: 0,
                 oid: oid.to_hex(),
             }),
-            TreeEntry::Blob(oid) => {
+            TreeEntry::Blob(oid) | TreeEntry::Executable(oid) | TreeEntry::Symlink(oid) => {
                 let size = match sizes.get(&oid) {
                     Some(size) => *size,
                     // 磁盘后端里的对象不在 PG：这里只能完整读一次。
@@ -186,15 +189,19 @@ pub async fn find_file(
         if index + 1 == parts.len() {
             return match entry {
                 TreeEntry::Dir(_) | TreeEntry::Gitlink(_) => Ok(None),
-                TreeEntry::Blob(oid) => {
+                entry => {
+                    let oid = entry.blob_oid().context("文件条目缺少 blob OID")?;
                     let object = require_object(conn, project_id, oid).await?;
+                    if object.kind != super::object::ObjectKind::Blob {
+                        bail!("{oid} 不是 blob 对象");
+                    }
                     Ok(Some((oid, object.data)))
                 }
             };
         }
         match entry {
             TreeEntry::Dir(oid) => current = oid,
-            TreeEntry::Blob(_) | TreeEntry::Gitlink(_) => return Ok(None),
+            _ => return Ok(None),
         }
     }
     Ok(None)
@@ -222,13 +229,13 @@ pub async fn find_blob_oid(
         };
         if index + 1 == parts.len() {
             return Ok(match entry {
-                TreeEntry::Blob(oid) => Some(oid),
                 TreeEntry::Dir(_) | TreeEntry::Gitlink(_) => None,
+                entry => entry.blob_oid(),
             });
         }
         match entry {
             TreeEntry::Dir(oid) => current = oid,
-            TreeEntry::Blob(_) | TreeEntry::Gitlink(_) => return Ok(None),
+            _ => return Ok(None),
         }
     }
     Ok(None)
@@ -256,7 +263,7 @@ pub async fn list_paths(
             };
             match entry {
                 TreeEntry::Dir(oid) => stack.push((path, oid)),
-                TreeEntry::Blob(_) => {
+                TreeEntry::Blob(_) | TreeEntry::Executable(_) | TreeEntry::Symlink(_) => {
                     paths.insert(path);
                 }
                 TreeEntry::Gitlink(_) => {}
@@ -266,7 +273,7 @@ pub async fn list_paths(
     Ok(paths)
 }
 
-/// 在已有 tree 上增删一个路径，只重建沿途节点。
+/// 在已有 tree 上增删一个普通文件路径，只重建沿途节点。
 ///
 /// `blob` 为 None 表示删除。返回新的根 tree OID。
 pub async fn update_path(
@@ -275,6 +282,19 @@ pub async fn update_path(
     root: Option<Oid>,
     path: &str,
     blob: Option<Oid>,
+) -> Result<Oid> {
+    update_entry(conn, project_id, root, path, blob.map(TreeEntry::Blob)).await
+}
+
+/// 在已有 tree 上增删一个条目，保留执行位、symlink 与 gitlink 等真实 mode。
+///
+/// `entry` 为 None 表示删除。返回新的根 tree OID。
+pub async fn update_entry(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    root: Option<Oid>,
+    path: &str,
+    entry: Option<TreeEntry>,
 ) -> Result<Oid> {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
@@ -294,7 +314,12 @@ pub async fn update_path(
                 parents.push(current.clone());
                 current = read_tree(conn, project_id, oid).await?;
             }
-            Some(TreeEntry::Blob(_)) | Some(TreeEntry::Gitlink(_)) => {
+            Some(
+                TreeEntry::Blob(_)
+                | TreeEntry::Executable(_)
+                | TreeEntry::Symlink(_)
+                | TreeEntry::Gitlink(_),
+            ) => {
                 bail!("路径 {path} 的中间段是文件")
             }
             None => {
@@ -305,11 +330,26 @@ pub async fn update_path(
     }
 
     let leaf = parts[parts.len() - 1];
-    match blob {
-        Some(oid) => {
-            current
-                .entries
-                .insert(leaf.to_string(), TreeEntry::Blob(oid));
+    match entry {
+        Some(TreeEntry::Blob(oid)) => match current.get(leaf) {
+            Some(TreeEntry::Executable(_)) => {
+                current
+                    .entries
+                    .insert(leaf.to_string(), TreeEntry::Executable(oid));
+            }
+            Some(TreeEntry::Symlink(_)) => {
+                current
+                    .entries
+                    .insert(leaf.to_string(), TreeEntry::Symlink(oid));
+            }
+            _ => {
+                current
+                    .entries
+                    .insert(leaf.to_string(), TreeEntry::Blob(oid));
+            }
+        },
+        Some(entry) => {
+            current.entries.insert(leaf.to_string(), entry);
         }
         None => {
             current.entries.remove(leaf);

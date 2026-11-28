@@ -2,6 +2,10 @@ use anyhow::{bail, Context, Result};
 use askama::Template;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -330,14 +334,21 @@ fn project_style_href(base: &str, token: &str) -> Result<String> {
     let raw = if token.starts_with('/') {
         token.trim_start_matches('/').to_string()
     } else {
-        format!("{}/{}", base.trim_end_matches('/'), token.trim_start_matches('/'))
+        format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            token.trim_start_matches('/')
+        )
     };
     let mut parts = Vec::new();
     for segment in raw.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
             bail!("CSS 路径不能包含空段、. 或 ..");
         }
-        if segment.chars().any(|ch| ch.is_control() || ch == '\\' || ch == '\0') {
+        if segment
+            .chars()
+            .any(|ch| ch.is_control() || ch == '\\' || ch == '\0')
+        {
             bail!("CSS 路径包含非法字符");
         }
         parts.push(segment);
@@ -355,11 +366,21 @@ fn project_page_slug(project_slug: &str, path: &str) -> String {
         Some((stem, _)) => stem,
         None => path,
     };
-    format!("{}/{}/{}.html", crate::project::PROJECT_NAMESPACE, project_slug, stem)
+    format!(
+        "{}/{}/{}.html",
+        crate::project::PROJECT_NAMESPACE,
+        project_slug,
+        stem
+    )
 }
 
 fn project_asset_slug(project_slug: &str, path: &str) -> String {
-    format!("{}/{}/{}", crate::project::PROJECT_NAMESPACE, project_slug, path)
+    format!(
+        "{}/{}/{}",
+        crate::project::PROJECT_NAMESPACE,
+        project_slug,
+        path
+    )
 }
 
 fn project_home_slug(project_slug: &str, files: &BTreeMap<String, Vec<u8>>) -> Option<String> {
@@ -405,8 +426,6 @@ fn project_icon_href(slug: &str, icons: &HashMap<String, String>) -> String {
 const STATIC_FILES: &[(&str, &[u8])] = &[
     ("robots.txt", include_bytes!("../static/robots.txt")),
     ("404.html", include_bytes!("../static/404.html")),
-
-
     ("favicon.ico", include_bytes!("../static/favicon.ico")),
     ("favicon.svg", include_bytes!("../static/favicon.svg")),
     (
@@ -971,7 +990,7 @@ fn remove_appledouble(out: &Path) -> Result<()> {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("._"))
             {
-                let _ = std::fs::remove_file(&path);
+                std::fs::remove_file(&path)?;
             }
         }
         Ok(())
@@ -980,13 +999,217 @@ fn remove_appledouble(out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 同目录临时文件写盘并 rename，单个产物不会以半截内容暴露给 nginx。
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path.parent().context("输出文件缺少父目录")?;
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        Uuid::new_v4()
+    ));
+    let result = (|| -> Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o644);
+        }
+        let mut file = options
+            .open(&temp)
+            .with_context(|| format!("创建临时产物失败: {}", temp.display()))?;
+        file.write_all(data)
+            .with_context(|| format!("写入临时产物失败: {}", temp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("同步临时产物失败: {}", temp.display()))?;
+        drop(file);
+        match std::fs::rename(&temp, path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                #[cfg(not(unix))]
+                if path.exists() {
+                    std::fs::remove_file(path)?;
+                    if std::fs::rename(&temp, path).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Err(error).with_context(|| format!("发布产物失败: {}", path.display()))
+            }
+        }
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn copy_dir_contents(source: &Path, target: &Path) -> Result<()> {
+    std::fs::create_dir_all(target)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_contents(&from, &to)?;
+        } else if file_type.is_symlink() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                symlink(std::fs::read_link(&from)?, &to)?;
+            }
+            #[cfg(not(unix))]
+            return Err(anyhow::anyhow!(
+                "暂不支持复制符号链接产物: {}",
+                from.display()
+            ));
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Unix 上交换两个目录：成功后 staging 路径指向旧产物，out 一步切换到新产物。
+#[cfg(target_os = "linux")]
+fn exchange_directories(left: &Path, right: &Path) -> Result<()> {
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            left.as_os_str().as_bytes().as_ptr().cast(),
+            libc::AT_FDCWD,
+            right.as_os_str().as_bytes().as_ptr().cast(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error()).context("原子切换站点目录失败")
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn exchange_directories(left: &Path, right: &Path) -> Result<()> {
+    let result = unsafe {
+        libc::renamex_np(
+            left.as_os_str().as_bytes().as_ptr().cast(),
+            right.as_os_str().as_bytes().as_ptr().cast(),
+            libc::RENAME_SWAP,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error()).context("原子切换站点目录失败")
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
+fn exchange_directories(_left: &Path, _right: &Path) -> Result<()> {
+    bail!("当前 Unix 平台不支持原子交换站点目录")
+}
+
+/// 整站构建暂存区。构造失败或 Drop 都会清理，只有 publish 成功后才触碰旧目录。
+struct BuildStage {
+    out: PathBuf,
+    staging: PathBuf,
+    active: bool,
+}
+
+impl BuildStage {
+    fn new(out: &Path) -> Result<Self> {
+        let name = out
+            .file_name()
+            .context("站点输出路径缺少目录名")?
+            .to_string_lossy();
+        let parent = out
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let staging = parent.join(format!(
+            ".{name}.build-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        match std::fs::symlink_metadata(out) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => bail!("站点输出路径不是目录: {}", out.display()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("检查站点输出目录失败"),
+        }
+        let stage = Self {
+            out: out.to_path_buf(),
+            staging,
+            active: true,
+        };
+        if out.exists() {
+            copy_dir_contents(out, &stage.staging)?;
+        } else {
+            std::fs::create_dir_all(&stage.staging)?;
+        }
+        make_public(&stage.staging, true)?;
+        Ok(stage)
+    }
+
+    fn publish(mut self) -> Result<()> {
+        make_public(&self.staging, true)?;
+        let had_out = self.out.exists();
+        #[cfg(unix)]
+        {
+            if had_out {
+                exchange_directories(&self.staging, &self.out)?;
+            } else {
+                std::fs::rename(&self.staging, &self.out).context("发布站点目录失败")?;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let backup = self.out.with_extension(format!("old-{}", Uuid::new_v4()));
+            if had_out {
+                std::fs::rename(&self.out, &backup)?;
+            }
+            if let Err(error) = std::fs::rename(&self.staging, &self.out) {
+                if had_out {
+                    std::fs::rename(&backup, &self.out).context("恢复旧站点目录失败")?;
+                }
+                return Err(error).context("发布站点目录失败");
+            }
+            if had_out {
+                std::fs::remove_dir_all(&backup)?;
+            }
+        }
+        self.active = false;
+        if had_out {
+            // exchange 后 staging 就是旧目录；显式清理，失败只留下隐藏目录。
+            if let Err(error) = std::fs::remove_dir_all(&self.staging) {
+                tracing::warn!(path = %self.staging.display(), %error, "清理旧站点暂存目录失败");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BuildStage {
+    fn drop(&mut self) {
+        if self.active {
+            if let Err(error) = std::fs::remove_dir_all(&self.staging) {
+                tracing::warn!(path = %self.staging.display(), %error, "清理未发布站点暂存目录失败");
+            }
+        }
+    }
+}
+
 fn write_raw(out: &Path, slug: &str, data: &[u8]) -> Result<()> {
     let target = safe_output_path(out, slug)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
         make_parent_dirs_public(out, parent)?;
     }
-    std::fs::write(&target, data)?;
+    write_atomic(&target, data)?;
     make_public(&target, false)?;
     Ok(())
 }
@@ -1000,7 +1223,7 @@ fn write_style(out: &Path, content: &Content) -> Result<()> {
         std::fs::create_dir_all(parent)?;
         make_parent_dirs_public(out, parent)?;
     }
-    std::fs::write(&target, &content.body)?;
+    write_atomic(&target, content.body.as_bytes())?;
     make_public(&target, false)?;
     Ok(())
 }
@@ -1033,7 +1256,11 @@ fn clean_styles(root: &Path) -> Result<()> {
                     empty = false;
                 }
             } else if file_type.is_file() {
-                if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("css")) {
+                if path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
+                {
                     std::fs::remove_file(&path)?;
                 } else {
                     empty = false;
@@ -1135,7 +1362,10 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                 );
                 continue;
             }
-            let extension = path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or_default();
+            let extension = path
+                .rsplit_once('.')
+                .map(|(_, ext)| ext)
+                .unwrap_or_default();
             match ContentFormat::from_extension(extension) {
                 Some(ContentFormat::Css) => {
                     project_styles.push((
@@ -1178,7 +1408,8 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                         rev_seq: 0,
                     });
                     if format == ContentFormat::Typst {
-                        project_typst.insert(slug, (std::sync::Arc::clone(&files_map), path.clone()));
+                        project_typst
+                            .insert(slug, (std::sync::Arc::clone(&files_map), path.clone()));
                     }
                 }
                 None => {
@@ -1239,13 +1470,8 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             .unwrap_or(&content.slug)
             .replace('/', ":");
         let base = project_style_base(&content.slug);
-        let (styles, body) = match parse_page_styles_with_base(&content.body, base) {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(slug = %content.slug, %error, "页面 CSS 声明非法，跳过该页");
-                continue;
-            }
-        };
+        let (styles, body) = parse_page_styles_with_base(&content.body, base)
+            .with_context(|| format!("页面 CSS 声明非法: {}", content.slug))?;
         let filename = source_filename(&content.slug, content.format());
         let permit = semaphore.clone().acquire_owned().await?;
         let content = content.clone();
@@ -1263,7 +1489,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             content_url(&content.slug)
         );
         let tree_html = tree_html.clone();
-        handles.push(tokio::task::spawn_blocking(move || {
+        handles.push(tokio::task::spawn_blocking(move || -> Result<Option<_>> {
             let _permit = permit;
             let ctx = render::DocContext {
                 page: &page_name,
@@ -1271,9 +1497,15 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                 includes: &includes,
             };
             let project = project_typst.get(&content.slug);
+            let identity = crate::render_cache::PageIdentity {
+                slug: &content.slug,
+                title: &filename,
+                asset_base: &project_asset_base(&content.slug),
+            };
             let cache_key = match content.format() {
                 ContentFormat::Typst => match project {
-                    Some((files, main_path)) => Some(cache.key_typst(
+                    Some((files, main_path)) => Some(cache.key_typst_page(
+                        identity,
                         &body,
                         main_path,
                         // 只按本页实际引用的文件算摘要：改一张没被引用的图，
@@ -1281,14 +1513,15 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                         &render::page_files_digest(&body, files),
                         &root_hash,
                     )),
-                    None => Some(cache.key_typst(
+                    None => Some(cache.key_typst_page(
+                        identity,
                         &body,
                         "main.typ",
                         &render::files_digest(&std::sync::Arc::new(HashMap::new())),
                         &root_hash,
                     )),
                 },
-                ContentFormat::Wikidot => Some(cache.key_wikidot(&body, &includes)),
+                ContentFormat::Wikidot => Some(cache.key_wikidot_page(identity, &body, &includes)),
                 _ => None,
             };
             let rendered = match cache_key.as_deref().and_then(|key| cache.get(key)) {
@@ -1306,18 +1539,12 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                         ),
                         None => render::render_doc(content.format(), &body, &root, &ctx),
                     };
-                    match result {
-                        Ok(value) => {
-                            if let Some(key) = &cache_key {
-                                cache.put(key, &value);
-                            }
-                            value
-                        }
-                        Err(error) => {
-                            tracing::warn!(slug = %content.slug, %error, "页面渲染失败，跳过该页");
-                            return None;
-                        }
+                    let value =
+                        result.with_context(|| format!("页面渲染失败: {}", content.slug))?;
+                    if let Some(key) = &cache_key {
+                        cache.put(key, &value);
                     }
+                    value
                 }
             };
 
@@ -1346,14 +1573,10 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                 icon,
                 head: content.head.clone(),
             };
-            let html = match template.render() {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(slug = %content.slug, %error, "页面模板渲染失败，跳过该页");
-                    return None;
-                }
-            };
-            Some((
+            let html = template
+                .render()
+                .with_context(|| format!("页面模板渲染失败: {}", content.slug))?;
+            Ok(Some((
                 idx,
                 BuiltPage {
                     slug: content.slug.clone(),
@@ -1363,13 +1586,13 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                     pdf: rendered.pdf,
                 },
                 cache_key,
-            ))
+            )))
         }));
     }
     let mut ordered = Vec::new();
     let mut used_keys = std::collections::HashSet::new();
     for handle in handles {
-        if let Some((idx, page, key)) = handle.await? {
+        if let Some((idx, page, key)) = handle.await.context("页面构建任务异常退出")?? {
             ordered.push((idx, page));
             if let Some(key) = key {
                 used_keys.insert(key);
@@ -1378,7 +1601,6 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
     }
     ordered.sort_by_key(|(idx, _)| *idx);
     let mut pages: Vec<BuiltPage> = ordered.into_iter().map(|(_, page)| page).collect();
-    cache.sweep(&used_keys);
 
     // 短 UUID 覆盖成功渲染的普通页面，以及随本次构建输出的 CSS/SVG 资源。
     let rendered: HashSet<String> = pages
@@ -1395,24 +1617,28 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
         if !seen_slugs.insert(index_slug.clone()) {
             tracing::warn!(slug = %index_slug, "项目索引与普通内容路径冲突，跳过项目索引");
         } else {
-        let html = IndexTemplate {
-            site: settings.clone(),
-            admin_url: cfg.admin_url.clone(),
-            canonical: format!("{}{}", cfg.site_url.trim_end_matches('/'), content_url(&index_slug)),
-            posts: project_links,
-            tree: tree_html.clone(),
-            styles: Vec::new(),
-            icon: settings.icon_url.clone(),
-            head: String::new(),
-        }
-        .render()?;
-        pages.push(BuiltPage {
-            slug: index_slug,
-            title: "项目".to_string(),
-            date: String::new(),
-            html,
-            pdf: None,
-        });
+            let html = IndexTemplate {
+                site: settings.clone(),
+                admin_url: cfg.admin_url.clone(),
+                canonical: format!(
+                    "{}{}",
+                    cfg.site_url.trim_end_matches('/'),
+                    content_url(&index_slug)
+                ),
+                posts: project_links,
+                tree: tree_html.clone(),
+                styles: Vec::new(),
+                icon: settings.icon_url.clone(),
+                head: String::new(),
+            }
+            .render()?;
+            pages.push(BuiltPage {
+                slug: index_slug,
+                title: "项目".to_string(),
+                date: String::new(),
+                html,
+                pdf: None,
+            });
         }
     }
 
@@ -1482,41 +1708,41 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
         }
     }
 
-    // 全部渲染成功后才清理旧产物：删除内容、改路径后，旧 .html / .pdf 不再残留。
-    // 只删除本程序生成的文件，保留目录里可能存在的其它资源。
-    std::fs::create_dir_all(out)?;
-    make_public(out, true)?;
-    clean_generated(out)?;
-    clean_styles(out)?;
-    clean_project_output(out)?;
+    // 所有渲染与路径校验成功后，在旧目录的隐藏副本里清理和写入。任何失败
+    // 都只丢弃暂存区，旧站点保持完整；Unix 最后用目录 exchange 一步切换。
+    let stage = BuildStage::new(out)?;
+    let staged = stage.staging.as_path();
+    clean_generated(staged)?;
+    clean_styles(staged)?;
+    clean_project_output(staged)?;
 
     for style in &styles {
-        write_style(out, style)?;
+        write_style(staged, style)?;
     }
     for (slug, data) in &project_styles {
-        write_raw(out, slug, data)?;
+        write_raw(staged, slug, data)?;
     }
 
     for page in &pages {
-        let target = safe_output_path(out, &page.slug)?;
+        let target = safe_output_path(staged, &page.slug)?;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
-            make_parent_dirs_public(out, parent)?;
+            make_parent_dirs_public(staged, parent)?;
         }
-        std::fs::write(&target, &page.html)?;
+        write_atomic(&target, page.html.as_bytes())?;
         make_public(&target, false)?;
         if let Some(pdf) = &page.pdf {
-            let pdf_target = safe_output_path(out, &pdf_path(&page.slug))?;
+            let pdf_target = safe_output_path(staged, &pdf_path(&page.slug))?;
             if let Some(parent) = pdf_target.parent() {
                 std::fs::create_dir_all(parent)?;
-                make_parent_dirs_public(out, parent)?;
+                make_parent_dirs_public(staged, parent)?;
             }
-            std::fs::write(&pdf_target, pdf)?;
+            write_atomic(&pdf_target, pdf)?;
             make_public(&pdf_target, false)?;
         }
     }
     for (slug, html) in &uuid_output {
-        write_raw(out, slug, html.as_bytes())?;
+        write_raw(staged, slug, html.as_bytes())?;
     }
     // 项目资产（SVG/未知扩展名文件）按原路径输出，可能撞上页面产物：
     // 仓库里的 x.pdf 会覆盖 x.typ 编译出的 PDF。页面产物优先，冲突资产跳过。
@@ -1535,19 +1761,22 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             tracing::warn!(slug = %slug, "项目资产与页面产物路径冲突，跳过该资产");
             continue;
         }
-        write_raw(out, slug, data)?;
+        write_raw(staged, slug, data)?;
     }
     for asset in &raw_assets {
-        write_raw(out, &asset.slug, asset.body.as_bytes())?;
+        write_raw(staged, &asset.slug, asset.body.as_bytes())?;
     }
     if let Some(index_html) = index_html {
-        let index_path = safe_output_path(out, service::HOME_SLUG)?;
-        std::fs::write(&index_path, index_html)?;
+        let index_path = safe_output_path(staged, service::HOME_SLUG)?;
+        write_atomic(&index_path, index_html.as_bytes())?;
         make_public(&index_path, false)?;
     }
-    install_static(out)?;
-    write_sitemap(out, cfg, &pages)?;
-    remove_appledouble(out)?;
+    install_static(staged)?;
+    write_sitemap(staged, cfg, &pages)?;
+    remove_appledouble(staged)?;
+    stage.publish()?;
+    // 只有新目录发布后才清理缓存，失败构建不能误删上一版仍在使用的缓存。
+    cache.sweep(&used_keys);
     Ok(())
 }
 
@@ -1589,29 +1818,33 @@ pub async fn run_one(
     }
     styles.sort_by(|a, b| a.slug.cmp(&b.slug));
 
+    let stage = BuildStage::new(out)?;
+    let staged = stage.staging.as_path();
     if service::valid_svg_slug(only) {
         if let Some(asset) = raw_assets.iter().find(|asset| asset.slug == only) {
-            write_raw(out, only, asset.body.as_bytes())?;
+            write_raw(staged, only, asset.body.as_bytes())?;
         } else {
-            remove_output(out, only)?;
+            remove_output(staged, only)?;
         }
         if let Some(old) = remove.filter(|old| *old != only) {
-            remove_output(out, old)?;
+            remove_output(staged, old)?;
         }
-        sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
+        sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+        stage.publish()?;
         return Ok(());
     }
 
     if service::valid_style_slug(only) {
         if let Some(style) = styles.iter().find(|style| style.slug == only) {
-            write_style(out, style)?;
+            write_style(staged, style)?;
         } else {
-            remove_output(out, only)?;
+            remove_output(staged, only)?;
         }
         if let Some(old) = remove.filter(|old| *old != only) {
-            remove_output(out, old)?;
+            remove_output(staged, old)?;
         }
-        sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
+        sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+        stage.publish()?;
         return Ok(());
     }
 
@@ -1634,8 +1867,9 @@ pub async fn run_one(
         if only == service::HOME_SLUG {
             bail!("主页不能被删除或取消发布");
         }
-        remove_output(out, only)?;
-        sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
+        remove_output(staged, only)?;
+        sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+        stage.publish()?;
         return Ok(());
     };
 
@@ -1653,18 +1887,24 @@ pub async fn run_one(
     };
     // 与整站构建共用渲染缓存：保存未变化格式/正文的页面时直接命中。
     let cache = crate::render_cache::RenderCache::new(crate::render_cache::cache_dir(out));
+    let identity = crate::render_cache::PageIdentity {
+        slug: &content.slug,
+        title: &filename,
+        asset_base: &project_asset_base(&content.slug),
+    };
     let cache_key = match content.format() {
         ContentFormat::Typst => {
             let root_hash = crate::render_cache::root_snapshot(&cfg.content_root);
             // 单页构建不加载项目文件，摘要按空集合算。
-            Some(cache.key_typst(
+            Some(cache.key_typst_page(
+                identity,
                 &body,
                 "main.typ",
                 &render::files_digest(&std::sync::Arc::new(HashMap::new())),
                 &root_hash,
             ))
         }
-        ContentFormat::Wikidot => Some(cache.key_wikidot(&body, &wikidot_includes)),
+        ContentFormat::Wikidot => Some(cache.key_wikidot_page(identity, &body, &wikidot_includes)),
         _ => None,
     };
     let rendered = match cache_key.as_deref().and_then(|key| cache.get(key)) {
@@ -1686,7 +1926,11 @@ pub async fn run_one(
     let html = PageTemplate {
         site: settings.clone(),
         admin_url: cfg.admin_url.clone(),
-        canonical: format!("{}{}", cfg.site_url.trim_end_matches('/'), content_url(&content.slug)),
+        canonical: format!(
+            "{}{}",
+            cfg.site_url.trim_end_matches('/'),
+            content_url(&content.slug)
+        ),
         filename,
         content: rendered.html,
         pdf_url,
@@ -1704,29 +1948,36 @@ pub async fn run_one(
                 || service::valid_style_slug(old)
                 || service::valid_svg_slug(old))
         {
-            remove_output(out, old)?;
+            remove_output(staged, old)?;
         }
     }
 
-    std::fs::create_dir_all(out)?;
-    make_public(out, true)?;
-    let target = safe_output_path(out, &content.slug)?;
+    make_public(staged, true)?;
+    let target = safe_output_path(staged, &content.slug)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
-        make_parent_dirs_public(out, parent)?;
+        make_parent_dirs_public(staged, parent)?;
     }
-    std::fs::write(&target, &html)?;
+    write_atomic(&target, html.as_bytes())?;
     make_public(&target, false)?;
     if let Some(pdf) = rendered.pdf {
-        let pdf_target = safe_output_path(out, &pdf_path(&content.slug))?;
+        let pdf_target = safe_output_path(staged, &pdf_path(&content.slug))?;
         if let Some(parent) = pdf_target.parent() {
             std::fs::create_dir_all(parent)?;
-            make_parent_dirs_public(out, parent)?;
+            make_parent_dirs_public(staged, parent)?;
         }
-        std::fs::write(&pdf_target, pdf)?;
+        write_atomic(&pdf_target, &pdf)?;
         make_public(&pdf_target, false)?;
+    } else {
+        let pdf_target = safe_output_path(staged, &pdf_path(&content.slug))?;
+        match std::fs::remove_file(&pdf_target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
-    sync_uuid_pages(out, &contents, &styles, &raw_assets)?;
+    sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+    stage.publish()?;
     Ok(())
 }
 
@@ -2077,6 +2328,59 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
     }
 
+    #[test]
+    fn staged_build_failure_preserves_previous_output_and_publish_switches_directory() {
+        let base = std::env::temp_dir().join(format!(
+            "kych-net-stage-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        let out = base.join("dist");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("index.html"), "previous").unwrap();
+        std::fs::write(out.join("asset.png"), "keep").unwrap();
+
+        let stage = BuildStage::new(&out).unwrap();
+        let staging = stage.staging.clone();
+        write_raw(&staging, "index.html", b"unfinished").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("index.html")).unwrap(),
+            "previous"
+        );
+        drop(stage);
+        assert!(!staging.exists());
+        assert_eq!(
+            std::fs::read_to_string(out.join("index.html")).unwrap(),
+            "previous"
+        );
+
+        let stage = BuildStage::new(&out).unwrap();
+        write_raw(&stage.staging, "index.html", b"published").unwrap();
+        write_raw(&stage.staging, "new/page.html", b"new").unwrap();
+        stage.publish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("index.html")).unwrap(),
+            "published"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("new/page.html")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("asset.png")).unwrap(),
+            "keep"
+        );
+        assert!(!base
+            .read_dir()
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".dist.build-")));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn safe_output_path_rejects_escape() {
@@ -2113,8 +2417,22 @@ mod tests {
             .unwrap();
         make_parent_dirs_public(&base, &base.join("nested")).unwrap();
         make_public(&base.join("nested/page.html"), false).unwrap();
-        assert_eq!(std::fs::metadata(base.join("nested")).unwrap().permissions().mode() & 0o777, 0o755);
-        assert_eq!(std::fs::metadata(base.join("nested/page.html")).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(
+            std::fs::metadata(base.join("nested"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::metadata(base.join("nested/page.html"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
