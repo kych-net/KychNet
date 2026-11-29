@@ -32,6 +32,7 @@ export function SettingsView() {
   const [description, setDescription] = useState("");
   const [logoUrl, setLogoUrl] = useState("");
   const [iconUrl, setIconUrl] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [icpBeian, setIcpBeian] = useState("");
   const [policeBeian, setPoliceBeian] = useState("");
   const [policeBeianCode, setPoliceBeianCode] = useState("");
@@ -60,6 +61,7 @@ export function SettingsView() {
         setDescription(result.site.description);
         setLogoUrl(result.site.logo_url);
         setIconUrl(result.site.icon_url ?? "");
+        setSourceUrl(result.site.source_url ?? "");
         setIcpBeian(result.site.icp_beian ?? "");
         setPoliceBeian(result.site.police_beian ?? "");
         setPoliceBeianCode(result.site.police_beian_code ?? "");
@@ -273,6 +275,7 @@ export function SettingsView() {
           description,
           logo_url: logoUrl,
           icon_url: iconUrl,
+          source_url: sourceUrl,
           nav,
           icp_beian: icpBeian,
           police_beian: policeBeian,
@@ -280,7 +283,7 @@ export function SettingsView() {
           source_repo: sourceRepo,
           source_branch: sourceBranch,
         });
-        setNotice("站点设置已保存；源代码仓库将在下次前后端编译时生效");
+        setNotice("站点设置已保存；构建源代码将在下次编译时生效，页脚地址将在下次重建站点后生效");
       } catch (e) {
         setError((e as Error).message);
       }
@@ -326,7 +329,7 @@ export function SettingsView() {
           />
         </label>
 
-        <h3>源代码仓库</h3>
+        <h3>前后端构建源代码</h3>
         <p className="hint">
           选择站内源代码仓库和分支，用于编译 Rust 后端、管理端和编辑器。留空时使用服务器默认仓库与
           <code>main</code>；保存后在下一次前后端编译时生效。
@@ -357,6 +360,22 @@ export function SettingsView() {
             </datalist>
           </label>
         </div>
+
+        <h3>页脚源代码地址</h3>
+        <label>
+          源代码仓库地址
+          <input
+            type="url"
+            value={sourceUrl}
+            onChange={(e) => setSourceUrl(e.target.value)}
+            maxLength={512}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="例如：https://github.com/用户名/仓库名"
+          />
+        </label>
+        <p className="hint">填写不含账号密码的 http(s) 绝对地址；留空则页脚不显示「源代码仓库」，保存后需重建站点生效。</p>
 
         <h3>备案信息</h3>
         <p className="hint">

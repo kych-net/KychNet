@@ -2280,6 +2280,29 @@ mod tests {
     }
 
     #[test]
+    fn source_footer_renders_without_beian_and_escapes_url_attributes() {
+        let mut site = settings();
+        site.source_url = "https://example.com/repo?tab=readme&x=\"y\"".into();
+        let index = IndexTemplate {
+            site,
+            admin_url: "https://kych.net/管理/".into(),
+            canonical: "https://kych.net/".into(),
+            posts: Vec::new(),
+            tree: "<ul class=\"dir-tree\"></ul>".into(),
+            styles: Vec::new(),
+            icon: String::new(),
+            head: String::new(),
+        };
+        let html = index.render().unwrap();
+        assert!(html.contains("<footer class=\"site-footer\">"));
+        assert!(html.contains("源代码仓库</a>"));
+        assert!(html.contains(
+            "href=\"https://example.com/repo?tab=readme&amp;x=&quot;y&quot;\" target=\"_blank\" rel=\"noopener noreferrer\""
+        ));
+        assert!(!html.contains("beian.miit.gov.cn"));
+    }
+
+    #[test]
     fn encodes_unicode_segments_for_url() {
         assert_eq!(content_url("你好.html"), "/%E4%BD%A0%E5%A5%BD.html");
         assert_eq!(content_url("café.html"), "/caf%C3%A9.html");

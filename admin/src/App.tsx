@@ -15,6 +15,7 @@ const defaultSite: SiteSettings = {
   description: "",
   logo_url: "",
   icon_url: "",
+  source_url: "",
   nav: [],
   icp_beian: "",
   police_beian: "",

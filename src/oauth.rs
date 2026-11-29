@@ -33,6 +33,42 @@ const OAUTH_LOGIN_PER_IP: (u32, u64) = (10, 60);
 const OAUTH_LOGIN_PER_USER: (u32, u64) = (5, 900);
 const OAUTH_REGISTER_PER_IP: (u32, u64) = (10, 60);
 
+/// 校验并规范化 scope：缺省授予全部权限，去重但保留客户端申请顺序。
+fn normalize_scope(raw: &str) -> Result<String, String> {
+    let supported: Vec<&str> = SCOPES.split_whitespace().collect();
+    let mut scopes: Vec<&str> = Vec::new();
+    for scope in raw.split_whitespace() {
+        if !supported.contains(&scope) {
+            return Err(format!("不支持的 OAuth 权限: {scope}"));
+        }
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    if scopes.is_empty() {
+        scopes = supported;
+    }
+    Ok(scopes.join(" "))
+}
+
+fn scope_descriptions(scope: &str) -> Vec<(&str, &'static str)> {
+    scope
+        .split_whitespace()
+        .filter_map(|scope| {
+            let description = match scope {
+                "content:read" => "读取站点内容与版本历史",
+                "content:write" => "写入/删除站点内容与回滚版本",
+                "project:read" => "读取项目文件、Git 历史、分支与讨论",
+                "project:write" => "写入项目文件、创建分支与管理讨论",
+                "pr:read" => "读取拉取请求（PR）",
+                "pr:write" => "创建/评论/合并/关闭拉取请求（PR）",
+                _ => return None,
+            };
+            Some((scope, description))
+        })
+        .collect()
+}
+
 fn random_token(bytes: usize) -> String {
     let mut raw = vec![0u8; bytes];
     OsRng.fill_bytes(&mut raw);
@@ -82,6 +118,7 @@ struct ConsentView<'a> {
     fields: &'a OAuthFields,
     username: &'a str,
     csrf: &'a str,
+    scopes: Vec<(&'a str, &'static str)>,
 }
 
 #[derive(askama::Template)]
@@ -120,12 +157,13 @@ fn login_page(f: &OAuthFields, error: Option<&str>, admin_url: &str) -> Html<Str
     )
 }
 
-fn consent_page(f: &OAuthFields, csrf: &str, username: &str) -> Html<String> {
+fn consent_page(f: &OAuthFields, csrf: &str, username: &str, scope: &str) -> Html<String> {
     Html(
         ConsentView {
             fields: f,
             username,
             csrf,
+            scopes: scope_descriptions(scope),
         }
         .render()
         .unwrap_or_else(|_| "授权页渲染失败".to_string()),
@@ -252,6 +290,7 @@ async fn validate_authorize(state: &AppState, f: &OAuthFields) -> Result<(), Str
     if f.code_challenge_method != "S256" || f.code_challenge.len() < 43 {
         return Err("必须使用 PKCE S256".into());
     }
+    normalize_scope(&f.scope)?;
     let row: Option<(String,)> =
         sqlx::query_as("SELECT redirect_uris::text FROM oauth_clients WHERE client_id = $1")
             .bind(&f.client_id)
@@ -301,7 +340,8 @@ pub async fn authorize(
             if session.insert("oauth_csrf", csrf.clone()).await.is_err() {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "会话写入失败").into_response();
             }
-            consent_page(&fields, &csrf, &user.username).into_response()
+            let scope = normalize_scope(&fields.scope).expect("validate_authorize 已校验 scope");
+            consent_page(&fields, &csrf, &user.username, &scope).into_response()
         }
     }
 }
@@ -417,11 +457,7 @@ pub async fn approve(
         return (StatusCode::FORBIDDEN, "CSRF 校验失败").into_response();
     }
     let code = random_token(32);
-    let scope = if fields.scope.trim().is_empty() {
-        SCOPES.to_string()
-    } else {
-        fields.scope.clone()
-    };
+    let scope = normalize_scope(&fields.scope).expect("validate_authorize 已校验 scope");
     let result = sqlx::query(
         "INSERT INTO oauth_codes
          (code_hash, client_id, user_id, redirect_uri, scope, resource, code_challenge, expires_at)
@@ -822,8 +858,13 @@ pub async fn gc(pool: &PgPool) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{auth_timestamp, pkce_challenge, valid_redirect_uri};
+    use askama::Template;
     use chrono::Utc;
+
+    use super::{
+        auth_timestamp, normalize_scope, pkce_challenge, scope_descriptions, valid_redirect_uri,
+        ConsentView, OAuthFields, SCOPES,
+    };
 
     #[test]
     fn oauth_auth_at_is_a_unix_timestamp() {
@@ -852,5 +893,66 @@ mod tests {
         assert!(!valid_redirect_uri("http://evil.com/cb"));
         assert!(!valid_redirect_uri("https://evil.com/cb#fragment"));
         assert!(!valid_redirect_uri("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn empty_scope_defaults_to_all_supported_scopes() {
+        assert_eq!(normalize_scope("").unwrap(), SCOPES);
+        assert_eq!(normalize_scope(" \t\n ").unwrap(), SCOPES);
+    }
+
+    #[test]
+    fn scope_deduplicates_and_preserves_request_order() {
+        assert_eq!(
+            normalize_scope(" pr:read\tcontent:read  pr:read\nproject:write ").unwrap(),
+            "pr:read content:read project:write"
+        );
+    }
+
+    #[test]
+    fn unknown_scope_is_rejected() {
+        let error = normalize_scope("content:read admin:all").unwrap_err();
+        assert!(error.contains("admin:all"));
+        assert!(error.contains("不支持"));
+    }
+
+    #[test]
+    fn consent_lists_only_requested_scopes_with_descriptions() {
+        let scope = normalize_scope("project:write pr:read project:write").unwrap();
+        let scopes = scope_descriptions(&scope);
+        assert_eq!(
+            scopes,
+            vec![
+                ("project:write", "写入项目文件、创建分支与管理讨论"),
+                ("pr:read", "读取拉取请求（PR）"),
+            ]
+        );
+
+        let fields = OAuthFields {
+            client_id: "client".into(),
+            redirect_uri: "https://example.com/callback".into(),
+            state: String::new(),
+            scope: scope.clone(),
+            code_challenge: "challenge".into(),
+            code_challenge_method: "S256".into(),
+            resource: String::new(),
+        };
+        let html = ConsentView {
+            fields: &fields,
+            username: "user",
+            csrf: "csrf",
+            scopes,
+        }
+        .render()
+        .unwrap();
+        assert_eq!(html.matches("<li>").count(), 2);
+        assert!(html.contains("project:write"));
+        assert!(html.contains("写入项目文件、创建分支与管理讨论"));
+        assert!(html.contains("pr:read"));
+        assert!(html.contains("读取拉取请求（PR）"));
+        assert!(!html.contains("content:read"));
+        assert!(!html.contains("content:write"));
+        assert!(!html.contains("project:read"));
+        assert!(!html.contains("pr:write"));
     }
 }

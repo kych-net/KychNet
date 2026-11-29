@@ -31,6 +31,9 @@ pub struct SiteSettings {
     /// 项目页若有自己的 icon.svg，仍以项目图标优先。
     #[serde(default)]
     pub icon_url: String,
+    /// 源代码仓库地址；留空则页脚不展示「源代码」链接。
+    #[serde(default)]
+    pub source_url: String,
     pub nav: Vec<NavLink>,
     /// ICP 备案号，如「京ICP备12345678号-1」；留空则页脚不显示备案信息。
     #[serde(default)]
@@ -55,6 +58,11 @@ impl SiteSettings {
     /// 页脚是否需要展示备案信息。
     pub fn has_beian(&self) -> bool {
         !self.icp_beian.trim().is_empty() || !self.police_beian.trim().is_empty()
+    }
+
+    /// 是否配置了源代码仓库地址。
+    pub fn has_source(&self) -> bool {
+        !self.source_url.trim().is_empty()
     }
 
     /// 公安备案查询链接。编号只取数字，避免把任意文本拼进 URL。
@@ -104,6 +112,7 @@ impl Default for SiteSettings {
                 .into(),
             logo_url: String::new(),
             icon_url: String::new(),
+            source_url: String::new(),
             nav: vec![
                 NavLink {
                     label: "文章".into(),
@@ -322,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn source_link_hidden_when_not_configured() {
+        let mut site = SiteSettings::default();
+        assert!(!site.has_source());
+        site.source_url = "  ".into();
+        assert!(!site.has_source());
+        site.source_url = "https://github.com/kych-net/KychNet".into();
+        assert!(site.has_source());
+    }
+
+    #[test]
     fn police_href_prefers_explicit_numeric_code() {
         let site = beian("", "京公网安备 11010802012345号", "11010802012345");
         assert_eq!(
@@ -353,11 +372,12 @@ mod tests {
 
     #[test]
     fn site_settings_deserialize_legacy_json_without_beian() {
-        // 升级前存进 site_settings 的 JSON 没有这三个字段，必须能读出来。
+        // 升级前存进 site_settings 的 JSON 没有这些新字段，必须能读出来。
         let old = r#"{"site_name":"KychNet","description":"站点","logo_url":"","nav":[]}"#;
         let site: SiteSettings = serde_json::from_str(old).unwrap();
         assert_eq!(site.site_name, "KychNet");
         assert!(!site.has_beian());
+        assert!(!site.has_source());
         assert!(site.icp_beian.is_empty());
         assert!(site.source_repo.is_empty());
         assert!(site.source_branch.is_empty());
