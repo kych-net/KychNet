@@ -101,6 +101,7 @@ install -d -m 755 -o root -g root /opt/kych-admin /opt/kych-editor
 install -d -m 1777 -o root -g root /opt/kych-releases
 install -d -m 755 /usr/local/libexec
 install -m 755 deploy/publish-static.py /usr/local/libexec/kychnet-publish-static.py
+install -m 755 deploy/publish-static-wrapper.sh /usr/local/sbin/kychnet-publish-static
 install -m 440 deploy/sudoers-kychnet-static /etc/sudoers.d/kychnet-static
 visudo -cf /etc/sudoers.d/kychnet-static
 # 把 CI 公钥写入 authorized_keys（chmod 600）
@@ -478,8 +479,8 @@ cd admin && VITE_API_BASE_URL=https://kych.net pnpm build
 release=/opt/kych-releases/admin-manual-$(date -u +%Y%m%dT%H%M%SZ)
 rsync -az --delete admin/dist/ deploy-admin@<源站IP>:"$release"/ \
   -e "ssh -i ~/.ssh/kych-deploy"
-ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
-  "sudo -n /usr/bin/python3 /usr/local/libexec/kychnet-publish-static.py /opt/kych-admin '$release'"
+printf '%s\n' /opt/kych-admin "$release" | ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
+  "sudo -n /usr/local/sbin/kychnet-publish-static"
 ```
 
 编辑器（复用 admin 源码，本地两个工程的依赖都需已安装）：
@@ -489,8 +490,8 @@ cd editor && VITE_API_BASE_URL=https://kych.net pnpm build
 release=/opt/kych-releases/editor-manual-$(date -u +%Y%m%dT%H%M%SZ)
 rsync -az --delete editor/dist/ deploy-admin@<源站IP>:"$release"/ \
   -e "ssh -i ~/.ssh/kych-deploy"
-ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
-  "sudo -n /usr/bin/python3 /usr/local/libexec/kychnet-publish-static.py /opt/kych-editor '$release'"
+printf '%s\n' /opt/kych-editor "$release" | ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
+  "sudo -n /usr/local/sbin/kychnet-publish-static"
 ```
 
 发版后如果浏览器仍看到旧页面，检查 EO 是否开了「强制缓存」：`/管理/`、`/编辑器/`

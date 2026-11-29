@@ -124,6 +124,7 @@ paths=(
     etc/nftables.d
     etc/sudoers.d/kychnet-static
     usr/local/libexec/kychnet-publish-static.py
+    usr/local/sbin/kychnet-publish-static
     etc/apt/apt.conf.d/50unattended-upgrades
 )
 archive_paths=()
