@@ -117,6 +117,13 @@ paths=(
     etc/systemd/system/kych-net-deploy.path
     etc/systemd/system/kychnet-backup.service
     etc/systemd/system/kychnet-backup.timer
+    etc/systemd/system/kychnet-firewall.service
+    etc/systemd/journald.conf.d/kychnet.conf
+    etc/ssh/sshd_config
+    etc/ssh/sshd_config.d
+    etc/nftables.d
+    etc/sudoers.d/kychnet-static
+    usr/local/libexec/kychnet-publish-static.py
     etc/apt/apt.conf.d/50unattended-upgrades
 )
 archive_paths=()
