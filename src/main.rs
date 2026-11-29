@@ -12,6 +12,8 @@ mod mcp;
 mod models;
 mod oauth;
 mod project;
+#[cfg(target_os = "linux")]
+mod publish_static;
 mod rate;
 mod render;
 mod render_cache;
@@ -82,6 +84,18 @@ enum Command {
     Deploy {
         #[command(subcommand)]
         command: DeployCommand,
+    },
+    /// 原子发布管理端或编辑器静态目录（root）
+    #[cfg(target_os = "linux")]
+    PublishStatic,
+    /// 从 stdin 原子写入 root 独占备份文件
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    BackupWrite {
+        #[arg(long)]
+        directory: PathBuf,
+        #[arg(long)]
+        filename: String,
     },
 }
 
@@ -307,6 +321,23 @@ async fn main() -> Result<()> {
         };
     }
 
+    #[cfg(target_os = "linux")]
+    if matches!(&cli.command, Command::PublishStatic) {
+        return publish_static::publish();
+    }
+
+    #[cfg(target_os = "linux")]
+    if matches!(&cli.command, Command::BackupWrite { .. }) {
+        let Command::BackupWrite {
+            directory,
+            filename,
+        } = cli.command
+        else {
+            unreachable!();
+        };
+        return publish_static::write_backup(directory, filename);
+    }
+
     let cfg = Config::from_env()?;
     // 磁盘对象存储是显式开关：不设置时全局 OnceLock 为空，所有读写路径
     // 都与升级前完全一致，线上可以随时回退到纯 PG。
@@ -490,6 +521,10 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Deploy { .. } => unreachable!("部署命令已在加载业务配置前处理"),
+        #[cfg(target_os = "linux")]
+        Command::PublishStatic | Command::BackupWrite { .. } => {
+            unreachable!("静态发布命令已在加载业务配置前处理")
+        }
     }
 }
 

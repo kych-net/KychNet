@@ -7,16 +7,14 @@ on:
     branches: [main]
     paths:
       - 'admin/**'
-      # 发布脚本与 workflow 自身也要算进触发路径。
-      - 'deploy/publish-static.py'
-      - 'deploy/publish-static-wrapper.sh'
+      # Rust 发布器与 sudo 授权变更也要重新校验。
+      - 'src/publish_static.rs'
       - 'deploy/sudoers-kychnet-static'
       - '.github/workflows/deploy-admin.yml'
   pull_request:
     paths:
       - 'admin/**'
-      - 'deploy/publish-static.py'
-      - 'deploy/publish-static-wrapper.sh'
+      - 'src/publish_static.rs'
       - 'deploy/sudoers-kychnet-static'
   workflow_dispatch:
 
@@ -108,7 +106,7 @@ jobs:
           ssh "${ssh_options[@]}" "$destination" "install -d -m 755 '$release'"
           rsync -az --delete -e "ssh ${ssh_options[*]}" dist/ "$destination:$release/"
           printf '%s\n' "$target" "$release" | ssh "${ssh_options[@]}" "$destination" \
-            "sudo -n /usr/local/sbin/kychnet-publish-static"
+            "sudo -n /opt/kych-net/kych-net publish-static"
           local_index=$(sha256sum dist/index.html)
           remote_index=$(ssh "${ssh_options[@]}" "$destination" "sha256sum '$target/index.html'")
           [[ ${local_index%% *} == "${remote_index%% *}" ]] || {

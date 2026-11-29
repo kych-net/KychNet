@@ -93,17 +93,15 @@ printf 'GET / HTTP/1.1\r\nHost: kych.net\r\nConnection: close\r\n\r\n' \
 ## 服务器侧一次性准备
 
 ```bash
-# 部署专用账号：仅允许通过受限 sudo 调用原子发布脚本
+# 部署专用账号：仅允许通过受限 sudo 调用 Rust 原子发布器
 useradd -m -s /bin/bash deploy-admin
 install -d -m 700 -o deploy-admin -g deploy-admin /home/deploy-admin/.ssh
 install -d -m 755 -o root -g root /opt/kych-admin /opt/kych-editor
 # sticky 暂存区允许部署账号创建本次运行目录，但不能替换或删除他人的目录
 install -d -m 1777 -o root -g root /opt/kych-releases
-install -d -m 755 /usr/local/libexec
-install -m 755 deploy/publish-static.py /usr/local/libexec/kychnet-publish-static.py
-install -m 755 deploy/publish-static-wrapper.sh /usr/local/sbin/kychnet-publish-static
 install -m 440 deploy/sudoers-kychnet-static /etc/sudoers.d/kychnet-static
 visudo -cf /etc/sudoers.d/kychnet-static
+# 先安装支持 publish-static 与 backup-write 的 /opt/kych-net/kych-net，再使用上述授权。
 # 把 CI 公钥写入 authorized_keys（chmod 600）
 
 # nginx（先装统一安全头 snippet，再装本目录 kychnet.conf）
@@ -367,7 +365,8 @@ unattended-upgrade --dry-run --debug
 custom dump，并备份 `.env`、当前
 后端二进制、SSH host keys、内容站、Git 对象、LFS、Typst 包、工作流数据、nginx、
 Let's Encrypt、systemd 与自动更新配置。明文只存在于 root 独占临时目录，归档通过
-GPG AES-256 对称加密后才写入目标；目标文件权限为 `0600`，并输出 SHA-256。
+GPG AES-256 对称加密后才写入目标；最终原子写入由 `/opt/kych-net/kych-net backup-write`
+完成，不调用 Python。目标文件权限为 `0600`，并输出 SHA-256。
 
 ```bash
 # 1. 将异地存储先挂载到 /mnt/kychnet-backup；目标必须由 root 所有。
@@ -480,7 +479,7 @@ release=/opt/kych-releases/admin-manual-$(date -u +%Y%m%dT%H%M%SZ)
 rsync -az --delete admin/dist/ deploy-admin@<源站IP>:"$release"/ \
   -e "ssh -i ~/.ssh/kych-deploy"
 printf '%s\n' /opt/kych-admin "$release" | ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
-  "sudo -n /usr/local/sbin/kychnet-publish-static"
+  "sudo -n /opt/kych-net/kych-net publish-static"
 ```
 
 编辑器（复用 admin 源码，本地两个工程的依赖都需已安装）：
@@ -491,7 +490,7 @@ release=/opt/kych-releases/editor-manual-$(date -u +%Y%m%dT%H%M%SZ)
 rsync -az --delete editor/dist/ deploy-admin@<源站IP>:"$release"/ \
   -e "ssh -i ~/.ssh/kych-deploy"
 printf '%s\n' /opt/kych-editor "$release" | ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
-  "sudo -n /usr/local/sbin/kychnet-publish-static"
+  "sudo -n /opt/kych-net/kych-net publish-static"
 ```
 
 发版后如果浏览器仍看到旧页面，检查 EO 是否开了「强制缓存」：`/管理/`、`/编辑器/`

@@ -197,7 +197,18 @@ fn match_command(line: &str) -> Option<(&'static Cmd, usize)> {
 }
 
 pub(crate) fn is_english_command(s: &str) -> bool {
-    matches!(s, "serve" | "build" | "db" | "invite" | "user" | "passkey" | "deploy")
+    matches!(
+        s,
+        "serve"
+            | "build"
+            | "db"
+            | "invite"
+            | "user"
+            | "passkey"
+            | "deploy"
+            | "publish-static"
+            | "backup-write"
+    )
 }
 
 /// 参数里出现非 ASCII 字符就当作中文命令处理。
@@ -729,6 +740,11 @@ mod tests {
     fn 英文命令透传() {
         assert_eq!(ok(&["user", "enable", "bob"]), words(&["user", "enable", "bob"]));
         assert_eq!(ok(&["invite", "list"]), words(&["invite", "list"]));
+        assert_eq!(ok(&["publish-static"]), words(&["publish-static"]));
+        assert_eq!(
+            ok(&["backup-write", "--directory", "/tmp", "--filename", "backup"]),
+            words(&["backup-write", "--directory", "/tmp", "--filename", "backup"])
+        );
     }
 
     #[test]

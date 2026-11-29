@@ -1,1 +1,1 @@
-deploy-admin ALL=(root) NOPASSWD: /usr/local/sbin/kychnet-publish-static
+deploy-admin ALL=(root) NOPASSWD: /opt/kych-net/kych-net publish-static

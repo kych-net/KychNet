@@ -80,12 +80,16 @@ source "${env_file}"
 set +a
 : "${DATABASE_URL:?${env_file} 中缺少 DATABASE_URL}"
 
-for program in pg_dump tar gpg sha256sum python3; do
+for program in pg_dump tar gpg sha256sum; do
     command -v "${program}" >/dev/null || {
         echo "缺少命令：${program}" >&2
         exit 1
     }
 done
+[[ -x /opt/kych-net/kych-net ]] || {
+    echo "缺少可执行的 /opt/kych-net/kych-net" >&2
+    exit 1
+}
 
 work=$(mktemp -d /opt/kych-net/backup-tmp.XXXXXX)
 cleanup() {
@@ -123,8 +127,6 @@ paths=(
     etc/ssh/sshd_config.d
     etc/nftables.d
     etc/sudoers.d/kychnet-static
-    usr/local/libexec/kychnet-publish-static.py
-    usr/local/sbin/kychnet-publish-static
     etc/apt/apt.conf.d/50unattended-upgrades
 )
 archive_paths=()
@@ -136,39 +138,13 @@ done
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 filename="kychnet-${stamp}.tar.gz.gpg"
+encrypted="${work}/backup.tar.gz.gpg"
 tar -C / -czf - "${archive_paths[@]}" -C "${work}" database.dump |
     gpg --batch --yes --pinentry-mode loopback --symmetric \
         --cipher-algo AES256 --compress-algo none \
-        --passphrase-file "${passphrase_file}" --output - |
-    python3 -c '
-import os
-import sys
-
-directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-name = sys.argv[2].encode()
-temporary = b"." + name + b"." + os.urandom(8).hex().encode() + b".part"
-try:
-    descriptor = os.open(
-        temporary,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-        0o600,
-        dir_fd=directory,
-    )
-    with os.fdopen(descriptor, "wb") as output:
-        while chunk := sys.stdin.buffer.read(1024 * 1024):
-            output.write(chunk)
-        output.flush()
-        os.fsync(output.fileno())
-    os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-    os.unlink(temporary, dir_fd=directory)
-    os.fsync(directory)
-finally:
-    try:
-        os.unlink(temporary, dir_fd=directory)
-    except FileNotFoundError:
-        pass
-    os.close(directory)
-' "${backup_dest}" "${filename}"
+        --passphrase-file "${passphrase_file}" --output "${encrypted}"
+/opt/kych-net/kych-net backup-write \
+    --directory "${backup_dest}" --filename "${filename}" < "${encrypted}"
 
 find "${backup_dest}" -maxdepth 1 -type f -name 'kychnet-*.tar.gz.gpg' \
     -mtime "+${retention_days}" -delete
