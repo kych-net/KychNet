@@ -1075,12 +1075,16 @@ fn copy_dir_contents(source: &Path, target: &Path) -> Result<()> {
 /// Unix 上交换两个目录：成功后 staging 路径指向旧产物，out 一步切换到新产物。
 #[cfg(target_os = "linux")]
 fn exchange_directories(left: &Path, right: &Path) -> Result<()> {
+    use std::ffi::CString;
+
+    let left = CString::new(left.as_os_str().as_bytes()).context("站点路径包含 NUL 字节")?;
+    let right = CString::new(right.as_os_str().as_bytes()).context("站点路径包含 NUL 字节")?;
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
-            left.as_os_str().as_bytes().as_ptr().cast(),
+            left.as_ptr(),
             libc::AT_FDCWD,
-            right.as_os_str().as_bytes().as_ptr().cast(),
+            right.as_ptr(),
             libc::RENAME_EXCHANGE,
         )
     };
@@ -1093,13 +1097,11 @@ fn exchange_directories(left: &Path, right: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn exchange_directories(left: &Path, right: &Path) -> Result<()> {
-    let result = unsafe {
-        libc::renamex_np(
-            left.as_os_str().as_bytes().as_ptr().cast(),
-            right.as_os_str().as_bytes().as_ptr().cast(),
-            libc::RENAME_SWAP,
-        )
-    };
+    use std::ffi::CString;
+
+    let left = CString::new(left.as_os_str().as_bytes()).context("站点路径包含 NUL 字节")?;
+    let right = CString::new(right.as_os_str().as_bytes()).context("站点路径包含 NUL 字节")?;
+    let result = unsafe { libc::renamex_np(left.as_ptr(), right.as_ptr(), libc::RENAME_SWAP) };
     if result == 0 {
         Ok(())
     } else {

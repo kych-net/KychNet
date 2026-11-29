@@ -11,14 +11,14 @@ User=kych-net
 Group=kych-net
 WorkingDirectory=/opt/kych-net
 EnvironmentFile=/opt/kych-net/.env
-ExecStart=/opt/kych-net/kych-net serve
+ExecStart=/usr/bin/env BUILD_OUT_DIR=/opt/kych-net/content/dist /opt/kych-net/kych-net serve
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/kych-net/git-objects /opt/kych-net/ssh-host-keys /opt/kych-net/typst-packages /opt/kych-net/workflow-logs /opt/kych-net/workflow-cache /opt/kych-net/content /opt/kych-net/dist /opt/kych-net/lfs /opt/kych-net/server-builds /opt/kych-net/server-build-worktrees /opt/kych-net/rust/cargo /opt/kych-net/rust/target /opt/kych-node/pnpm-store
+ReadWritePaths=/opt/kych-net/git-objects /opt/kych-net/ssh-host-keys /opt/kych-net/typst-packages /opt/kych-net/workflow-logs /opt/kych-net/workflow-cache /opt/kych-net/content /opt/kych-net/lfs /opt/kych-net/server-builds /opt/kych-net/server-build-worktrees /opt/kych-net/rust/cargo /opt/kych-net/rust/target /opt/kych-node/pnpm-store
 UMask=0077
 LimitNOFILE=65536
 CPUQuota=200%

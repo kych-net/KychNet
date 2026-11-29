@@ -18,11 +18,11 @@
 | 地址 | 用途 |
 | --- | --- |
 | `kych.net` | 统一入口,EdgeOne 加速回源源站 nginx:`/` 内容站、`/管理/` 管理端 SPA、`/编辑器/` 独立编辑器 SPA、`/api/*`、`/git/*`、`/mcp` 后端接口 |
-| `www.kych.net` | 直连源站,301 到 `https://kych.net/` |
+| `git.kych.net:2222` | Git over SSH,不经过 EdgeOne;HTTPS Git 仍使用 `https://kych.net/git/` |
 
-`eo.kych.net` / `c.kych.net` / `m.kych.net` 为历史入口,DNS 记录已删除
-(2026-11-13 实测 NXDOMAIN)。主域直接接入 EdgeOne 后,回源 HOST/SNI 应为
-`kych.net`(以 EO 控制台回源配置为准),不再需要为子域单独签证书。
+`eo.kych.net` / `c.kych.net` / `m.kych.net` / `api.kych.net` / `www.kych.net`
+为历史入口,DNS 记录已删除(2026-11-13 实测 NXDOMAIN)。主域直接接入 EdgeOne 后,
+回源 HOST/SNI 应为 `kych.net`(以 EO 控制台回源配置为准),不再需要为子域单独签证书。
 
 管理端与 API 同域,生产构建的 `VITE_API_BASE_URL` 由 CI 固定注入 `https://kych.net`。
 
@@ -37,6 +37,7 @@
 | typst | typst 编译为 HTML,并同时输出 PDF 供下载 |
 | wikidot | ftml 解析 Wikidot 语法并渲染 HTML,支持 `[[include]]`;项目因此按 AGPL-3.0 分发 |
 | css | 原样写入 `/css/*.css`,供页面显式引用 |
+| svg | 校验后原样写入 `/图片/*.svg` 等路径,供页面显式引用 |
 
 这些格式均不做内容限制,内容作者均为邀请注册的可信用户,因此允许存储型 XSS 是项目明确的取舍.
 
@@ -115,7 +116,7 @@
 │   └── git/             # PostgreSQL Git、LFS、smart HTTP
 ├── plugins/             # 内置 MCP 客户端插件（dsh-mcp-kychnet）
 ├── templates/           # Askama 模板(layout / index / page)
-├── migrations/          # SQLx 迁移(当前 0001–0020)
+├── migrations/          # SQLx 迁移(当前 0001–0025)
 ├── admin/               # 管理前端(独立 Vite 工程)
 └── editor/              # 独立编辑器 SPA(/编辑器/,移动优先)
     └── src/project/     # 项目工作区:文件树、草稿、差异、历史、分支/标签/PR
@@ -141,6 +142,13 @@ kych-net user enable <user>
 kych-net passkey reset <user>
 
 kych-net gc --project <项目名>   # 清理不可达 Git 对象与孤立 LFS 文件
+
+# Linux 受限发布与 root 备份写入
+kych-net publish-static              # 从 stdin 读取发布请求,原子替换 admin/editor
+kych-net backup-write --directory /opt/kych-net/backups --filename kychnet-backup.tar.gz.gpg
+kych-net deploy approve --artifact-dir /opt/kych-net/server-builds \
+  --request-dir /opt/kych-net/server-builds/deploy-requests \
+  --approval-dir /opt/kych-net/deploy-approvals <request-id>
 ```
 
 ## 中文命令行
@@ -499,11 +507,11 @@ cd admin && pnpm install && cp .env.example .env && pnpm dev
 ## 构建与部署
 
 1. [.github/workflows/build.yml](.github/workflows/build.yml) 在 push、PR 和手动触发时运行测试,并编译 Linux 二进制;推送 `v*` 标签时自动创建 Release.
-   - `x86_64-unknown-linux-gnu`:依赖系统 glibc,在 Ubuntu 26.04 x86-64 runner 上构建并 strip 符号表.
+   - `x86_64-unknown-linux-gnu`:依赖系统 glibc,在 Ubuntu 26.04 x86-64 runner 上构建并打包发布.
    - **服务器直接编译**：「站点设置 → 前后端构建与部署」可由管理员在重新验证身份后,从站内 KychNet 仓库最新 `main` 的同一完整提交构建 Rust 后端、admin 和 editor.源码从 Git 对象存储导出到隔离快照,不再读取手工源码目录;后端使用 `cargo build --release --locked --jobs 1 --target <本机平台>`,前端使用 Node 22、pnpm 10 执行 frozen install 与生产构建.`SERVER_BUILD_PROJECT` 指定仓库 slug,`SERVER_BUILD_CARGO` / `SERVER_BUILD_RUSTC` / `SERVER_BUILD_NODE` / `SERVER_BUILD_PNPM` 指定共享工具链;`CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 与 pnpm store 应放在服务账号可访问且不在 `ProtectHome` 范围内的共享路径.`SERVER_BUILD_TIMEOUT_SECS` 控制超时(默认 3600 秒).同一时刻只允许一次构建,失败保留上一次成功产物;构建子进程不继承 `DATABASE_URL` 等业务凭据.由于 Cargo 与前端构建会执行源码中的代码,只应把受信任的仓库开放给此功能.
    - **编译后提交部署批准**：安装 `deploy/systemd/` 中的部署器并设置 `SERVER_BUILD_AUTO_DEPLOY=1` 后,构建成功只会提交请求;root 核对产物并使用 `kych-net deploy approve` 保存批准快照后,独立 root oneshot 才原子发布后端、admin 和 editor,重启服务并轮询 `/api/health`,失败自动恢复旧版本.批准目录由 root 独占,服务账号不能改写批准快照或部署结果;回滚失败时分别保留批准快照和原始请求供人工恢复.详见 [deploy/README.md](deploy/README.md) 的信任边界.
-2. 管理端保存内容后会自动编译当前页(改路径时同时删除旧产物);「站点设置 → 整站重建」或 `kych-net build --out dist` 重建全站.Typst 页面同时产出 `.pdf`.构建会先渲染到内存,全部成功后才清理旧的 `.html/.pdf` 并写入新路径(不再统一放 `posts/`),中途失败不会破坏现有站点.
-3. 内容站产物 `dist/` 与管理端产物由源站 nginx 直接托管:前者在 `https://kych.net/`,后者在 `https://kych.net/管理/`(见 [deploy/README.md](deploy/README.md)).EdgeOne 只做加速回源,不再依赖 Pages.
+2. 管理端保存内容后会自动编译当前页(改路径时同时删除旧产物);「站点设置 → 整站重建」或 `kych-net build --out dist` 重建全站.Typst 页面同时产出 `.pdf`.构建先在输出目录的同级暂存目录复制旧产物、渲染并写入新文件,全部成功后才原子发布;失败会丢弃暂存目录并保留上一份完整站点.暂存目录的父目录必须对服务账号可写.
+3. 内容站产物与管理端产物由源站 nginx 直接托管:生产环境内容站为 `/opt/kych-net/content/dist/`,管理端为 `/opt/kych-admin/`(见 [deploy/README.md](deploy/README.md)).EdgeOne 只做加速回源,不再依赖 Pages.管理端和编辑器通过 Rust `publish-static` 从可信 stdin 请求读取目标目录与暂存目录,校验路径、所有权和符号链接后原子替换目录,不再由 shell 调用 Python.
 4. 服务器 nginx 把 `/api/`、`/git/`、`/mcp` 等后端路径反代到 `127.0.0.1:8080`;主域 `kych.net` 直接接入 EdgeOne,回源 HOST/SNI 均为 `kych.net`,复用主域证书(旧入口 `eo.kych.net` 的 vhost 现仅作 301 兼容跳转).
 5. 项目 Git 对象存 PostgreSQL,LFS 文件存 `LFS_ROOT`;systemd 需要该目录的写权限.对象内容按 zlib 压缩后入库(不足 256 字节或压不动的存原样),`size` 列记原始长度;历史对象用 `kych-net db compress` 补齐压缩,可重复执行.迁移 `0020` 把 `git_objects.data` 设为 `STORAGE EXTERNAL`:保留行外存储,关掉 PostgreSQL 对已压缩 bytea 的 pglz 二次压缩;只影响新写入或被重写的行,需要一次性重写可执行 `VACUUM FULL git_objects`.push、导入与模板复制都把 pack 解析/组装、delta 还原与压缩挪到写事务外(CPU 密集部分走 `spawn_blocking`),事务内只做一次批量 INSERT,持锁时间不再随对象数线性增长.`kych-net db compress` 同样按 `(project_id, oid)` 游标分页、每批 500 行一次 `unnest` 批量 UPDATE,并在 SQL 层滤掉不足 256 字节的行,重复执行不再反复扫描小对象;批量 UPDATE 会留下 TOAST 死元组,需在运维窗口执行 `VACUUM FULL git_objects` 才能回收磁盘空间(会锁表),命令输出会给出提示.
 6. upload-pack 按 512 个对象一批增量组包:`PackBuilder` 直接把库里已压缩的 zlib 字节写进 pack,blob 不再解压 / 二次压缩,commit、tree、tag 的解析与组包放到 `spawn_blocking`;内存从「全部对象 + 完整 pack」降到「一批对象 + 完整 pack」.祖先快进校验与 REF_DELTA 基准查询也由逐条 SELECT 改为批量取.

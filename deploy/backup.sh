@@ -107,7 +107,6 @@ paths=(
     opt/kych-net/kych-net
     opt/kych-net/ssh-host-keys
     opt/kych-net/content
-    opt/kych-net/dist
     opt/kych-net/git-objects
     opt/kych-net/lfs
     opt/kych-net/typst-packages

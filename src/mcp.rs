@@ -297,7 +297,7 @@ impl KychMcp {
     #[tool(
         name = "保存站点内容",
         title = "保存站点内容",
-        description = "新增或更新一篇内容并自动编译该页。「格式」支持 markdown/html/typst/wikidot/css；「页面路径」使用 /xef/index、/reff/93df/l.html 或 /css/theme 形式。"
+        description = "新增或更新一篇内容并自动编译该页。「格式」支持 markdown/html/typst/wikidot/css/svg；「页面路径」使用 /xef/index、/reff/93df/l.html 或 /css/theme 形式。"
     )]
     async fn save_content(
         &self,

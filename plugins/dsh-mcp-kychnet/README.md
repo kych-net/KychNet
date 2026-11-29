@@ -82,8 +82,8 @@ profile。站点侧撤销全部授权见仓库 README 的「撤销授权」一�
         scope: content:read project:read
 ```
 
-注意 `resourceUrl` 必须是站点 README 里给出的公网地址 `https://kych.net/mcp`；
-`api.kych.net` 只是回源 Host，不是客户端地址。
+注意 `resourceUrl` 必须是客户端访问的站点地址 `https://kych.net/mcp`；
+`kych.net` 同时是 EdgeOne 回源 HOST/SNI，`api.kych.net` 已停用。
 
 ## 故障排查
 

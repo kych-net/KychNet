@@ -3,7 +3,7 @@
 内容站、管理端与后端接口合并在**主域 `kych.net`** 下，由 EdgeOne 加速、源站 nginx 直接托管：
 
 ```
-https://kych.net/        → /opt/kych-net/dist   内容站（后端 build 产出）
+https://kych.net/        → /opt/kych-net/content/dist   内容站（后端 build 产出）
 https://kych.net/管理/   → /opt/kych-admin      管理端 SPA（全栈构建或 GitHub Actions 发布）
 https://kych.net/编辑器/ → /opt/kych-editor     独立编辑器 SPA（全栈构建或 GitHub Actions 发布）
 https://kych.net/api/…   → 127.0.0.1:8080      后端接口（同源，不再是独立子域）
@@ -135,6 +135,7 @@ Origin 白名单的等值比较基准，写成已停用的域名会让管理端�
 | 变量 | 值 | 说明 |
 | --- | --- | --- |
 | `SITE_URL` | `https://kych.net` | 内容站的对外地址，决定 canonical 与「前往内容端」链接 |
+| `BUILD_OUT_DIR` | `/opt/kych-net/content/dist` | 生产内容站输出目录；必须位于服务账号可写的父目录内 |
 | `ADMIN_ORIGIN` | `https://kych.net` | 管理端的 **origin**。CORS 与写接口的 Origin 白名单拿它做等值比较，**必须纯 scheme://host，不能带路径** |
 | `ADMIN_URL` | `https://kych.net/管理/`（可省略） | 页面里「管理端」按钮的地址，允许带子路径；缺省由 `ADMIN_ORIGIN` 拼出 `/管理/` |
 | `WEBAUTHN_ORIGIN` | `https://kych.net` | WebAuthn 校验的 origin |
@@ -168,6 +169,34 @@ Origin 白名单的等值比较基准，写成已停用的域名会让管理端�
 > `WEBAUTHN_ORIGIN` 默认值均已同步为 `https://kych.net`；生产环境仍应在 `.env`
 > 中显式配置，避免后续默认值变化影响部署。
 
+## 内容站构建目录
+
+生产环境固定使用 `/opt/kych-net/content/dist`，nginx 的 `root` 与后端
+`BUILD_OUT_DIR` 必须一致。不能把输出目录放在 `/opt/kych-net/dist`：构建会在输出
+目录的**父目录**创建 `.dist.build-*` 暂存目录，而 `ProtectSystem=strict` 下
+`/opt/kych-net` 根目录不可写；`/opt/kych-net/content` 已在 `ReadWritePaths` 中且由
+服务账号所有。`deploy/systemd/kych-net.service` 已固定该环境变量，新安装无需再写
+drop-in；已有服务可通过 `/etc/systemd/system/kych-net.service.d/build-output.conf`
+覆盖：
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/env BUILD_OUT_DIR=/opt/kych-net/content/dist /opt/kych-net/kych-net serve
+```
+
+`EnvironmentFile=` 的值会覆盖普通 `Environment=`，因此必须重置 `ExecStart` 并由
+`/usr/bin/env` 在进程启动前覆盖 `BUILD_OUT_DIR`；只写 drop-in 的 `Environment=` 不足以
+修正已有 `.env` 中的旧路径。
+
+从旧目录迁移时，先备份配置和旧产物，记录文件数量与 SHA-256，再完整复制到新目录
+并逐项校验；确认 nginx 与后端都指向新目录后，旧 `/opt/kych-net/dist` 可留作回滚
+副本，不要直接删除。手工构建也必须显式指定输出目录：
+
+```bash
+sudo -u kych-net /opt/kych-net/kych-net build --out /opt/kych-net/content/dist
+```
+
 服务启动时会建立两个 PostgreSQL 连接池：业务查询池最多 10 个连接，内容写锁池
 最多 8 个连接。锁连接会跨越页面构建与失败补偿，因此必须与业务池分离，避免并发
 内容保存耗尽业务连接。多实例部署时按实例数预留数据库连接，并确保 PostgreSQL
@@ -199,7 +228,7 @@ ssh root@<源站IP> '
 '
 
 # 4. 模板或 SITE_URL 有变动时重建内容站
-ssh root@<源站IP> "sudo -u kych-net bash -c 'cd /opt/kych-net && ./kych-net build'"
+ssh root@<源站IP> "sudo -u kych-net /opt/kych-net/kych-net build --out /opt/kych-net/content/dist"
 ```
 
 替换二进制不会动 `.env`；若本次改了配置项，需同步修改 `/opt/kych-net/.env` 并重启。
