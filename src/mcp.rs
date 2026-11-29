@@ -102,6 +102,13 @@ impl KychMcp {
         result.map_err(|error| McpError::internal_error(format!("编译失败: {error}"), None))
     }
 
+    async fn run_page_build(&self, slug: &str, remove: Option<&str>) -> Result<(), McpError> {
+        self.build_ctl
+            .build_page(slug, remove)
+            .await
+            .map_err(|error| McpError::internal_error(format!("编译失败: {error}"), None))
+    }
+
     async fn find_project(&self, slug: &str) -> Result<project::Project, McpError> {
         let p = project::find_project_by_slug(&self.pool, slug)
             .await
@@ -128,6 +135,35 @@ impl KychMcp {
             trimmed.to_string()
         } else {
             format!("{trimmed}.html")
+        }
+    }
+
+    fn content_lookup_slug(input: &str) -> String {
+        let raw = input.trim().trim_start_matches('/');
+        if raw.ends_with(".css") || raw.ends_with(".svg") {
+            raw.to_string()
+        } else {
+            Self::normalize_slug(input)
+        }
+    }
+
+    async fn find_content(
+        &self,
+        input: &str,
+        published_only: bool,
+    ) -> Result<crate::models::Content, McpError> {
+        let content: Option<crate::models::Content> =
+            sqlx::query_as("SELECT * FROM contents WHERE slug = $1")
+                .bind(Self::content_lookup_slug(input))
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(tool_error)?;
+        match content {
+            Some(content) if !published_only || content.published => Ok(content),
+            _ => Err(McpError::invalid_params(
+                format!("页面不存在或未发布: {input}"),
+                None,
+            )),
         }
     }
 
@@ -162,7 +198,7 @@ impl KychMcp {
     #[tool(
         name = "读取站点页面",
         title = "读取站点页面",
-        description = "按路径读取一篇已发布页面的源内容。路径参数接受 xef/index、/xef/index 或 xef/index.html 三种写法。返回源文件名、格式（markdown/html/typst/wikidot）与正文源码。",
+        description = "按路径读取已发布内容。页面路径接受 xef/index、/xef/index 或 xef/index.html；CSS/SVG 使用完整路径并带扩展名。返回源文件名、格式与正文源码。",
         annotations(read_only_hint = true)
     )]
     async fn get_page(
@@ -171,15 +207,7 @@ impl KychMcp {
         Parameters(GetPageParams { slug }): Parameters<GetPageParams>,
     ) -> Result<CallToolResult, McpError> {
         require_scope(&parts, "content:read")?;
-        let normalized = Self::normalize_slug(&slug);
-        let page = sqlx::query_as::<_, crate::models::Content>(
-            "SELECT * FROM contents WHERE slug = $1 AND published = TRUE",
-        )
-        .bind(&normalized)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(tool_error)?
-        .ok_or_else(|| McpError::invalid_params(format!("页面不存在或未发布: {slug}"), None))?;
+        let page = self.find_content(&slug, true).await?;
 
         Ok(text_result(json!({
             "slug": page.slug,
@@ -273,7 +301,7 @@ impl KychMcp {
     #[tool(
         name = "保存站点内容",
         title = "保存站点内容",
-        description = "新增或更新一篇内容并自动编译该页。「格式」支持 markdown/html/typst/wikidot/css；「页面路径」使用 /xef/index、/reff/93df/l.html 或 /css/theme 形式。"
+        description = "新增或更新一篇内容并自动编译该页。「格式」支持 markdown/html/typst/wikidot/css/svg；「页面路径」使用 /xef/index、/reff/93df/l.html、/css/theme 或 /media/logo.svg 形式。「修订说明」可选。"
     )]
     async fn save_content(
         &self,
@@ -307,7 +335,7 @@ impl KychMcp {
             None,
             params.published,
             author_id,
-            "",
+            params.message.trim(),
         )
         .await
         .map_err(tool_error)?;
@@ -318,7 +346,7 @@ impl KychMcp {
     #[tool(
         name = "删除站点内容",
         title = "删除站点内容",
-        description = "删除一篇内容并清理静态产物；网站主页 index.html 不允许删除。"
+        description = "删除一篇内容并清理静态产物；网站主页 index.html 不允许删除。CSS 或 SVG 需把「格式」设为 css 或 svg。"
     )]
     async fn delete_content(
         &self,
@@ -326,7 +354,13 @@ impl KychMcp {
         Parameters(params): Parameters<DeleteContentParams>,
     ) -> Result<CallToolResult, McpError> {
         require_scope(&parts, "content:write")?;
-        let (slug, _) = service::normalize_content_path(&params.slug, ContentFormat::Html)
+        let format = ContentFormat::parse(params.format.trim()).ok_or_else(|| {
+            McpError::invalid_params(
+                "格式只能是 markdown、html、typst、wikidot、css 或 svg",
+                None,
+            )
+        })?;
+        let (slug, _) = service::normalize_content_path(&params.slug, format)
             .map_err(|e| McpError::invalid_params(format!("路径非法: {e}"), None))?;
         if slug == service::HOME_SLUG {
             return Err(McpError::invalid_params("网站主页不能删除，只能编辑", None));
@@ -611,12 +645,356 @@ impl KychMcp {
             .map_err(tool_error)?;
         Ok(text_result(json!({ "project": p.slug, "item": item })))
     }
+
+    #[tool(
+        name = "列出项目分支",
+        title = "列出项目分支",
+        description = "列出项目全部分支名称，并标明默认分支。",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_project_branches(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectOnlyParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let branches = project::list_branches(&self.pool, p.id)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "project": p.slug,
+            "default_branch": p.default_branch,
+            "branches": branches,
+        })))
+    }
+
+    #[tool(
+        name = "创建项目分支",
+        title = "创建项目分支",
+        description = "从分支、标签或提交 OID 创建新分支；「来源引用」省略时使用默认分支。"
+    )]
+    async fn create_project_branch(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectBranchCreateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:write")?;
+        let p = self.find_project(&params.project).await?;
+        let from = params.from.as_deref().unwrap_or(&p.default_branch);
+        project::create_branch(&self.pool, p.id, &params.branch, from)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "project": p.slug,
+            "branch": params.branch,
+            "from": from,
+        })))
+    }
+
+    #[tool(
+        name = "列出项目提交",
+        title = "列出项目提交",
+        description = "按引用列出提交历史，支持分支、标签和提交 OID；「引用」省略时使用默认分支。「每页条数」默认 50，最大 200。",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_project_commits(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectCommitListParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let reference = params.reference.as_deref().unwrap_or(&p.default_branch);
+        let items = project::list_commits(
+            &self.pool,
+            p.id,
+            Some(reference),
+            params.limit,
+            params.offset,
+        )
+        .await
+        .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "project": p.slug,
+            "reference": reference,
+            "items": items,
+        })))
+    }
+
+    #[tool(
+        name = "查看项目提交",
+        title = "查看项目提交",
+        description = "查看提交详情，包括作者、提交说明、父提交和相对首个父提交的文件差异。「提交编号」为 40 位十六进制 OID。",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_project_commit(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectCommitParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let item = project::commit_detail(&self.pool, p.id, &params.oid)
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| McpError::invalid_params("提交不存在", None))?;
+        Ok(text_result(json!({ "project": p.slug, "item": item })))
+    }
+
+    #[tool(
+        name = "比较项目分支",
+        title = "比较项目分支",
+        description = "比较来源引用相对目标引用的领先提交和文件差异；两者均支持分支、标签和提交 OID。",
+        annotations(read_only_hint = true)
+    )]
+    async fn compare_project_branches(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectCompareParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let item = project::compare_branches(&self.pool, p.id, &params.source, &params.target)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({ "project": p.slug, "item": item })))
+    }
+
+    #[tool(
+        name = "查看项目文件历史",
+        title = "查看项目文件历史",
+        description = "按第一父链查看文件的新增、修改和删除记录；「引用」省略时使用默认分支，「每页条数」最大 200。",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_project_file_history(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectFileHistoryParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let reference = params.reference.as_deref().unwrap_or(&p.default_branch);
+        let items = project::file_history(&self.pool, p.id, reference, &params.path, params.limit)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "project": p.slug,
+            "reference": reference,
+            "path": params.path,
+            "items": items,
+        })))
+    }
+
+    #[tool(
+        name = "列出项目讨论",
+        title = "列出项目讨论",
+        description = "列出项目讨论，按创建时间倒序；「每页条数」默认 50，最大 500。",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_project_discussions(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectPaginationParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let items = crate::collab::list_discussions(&self.pool, p.id, params.limit, params.offset)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({ "project": p.slug, "items": items })))
+    }
+
+    #[tool(
+        name = "查看项目讨论",
+        title = "查看项目讨论",
+        description = "查看讨论详情与全部评论。",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_project_discussion(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectDiscussionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:read")?;
+        let p = self.find_project(&params.project).await?;
+        let discussion_id = parse_discussion_id(&params.discussion_id)?;
+        let item = crate::collab::discussion_detail(&self.pool, p.id, discussion_id)
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| McpError::invalid_params("讨论不存在", None))?;
+        Ok(text_result(json!({ "project": p.slug, "item": item })))
+    }
+
+    #[tool(
+        name = "创建项目讨论",
+        title = "创建项目讨论",
+        description = "创建项目讨论；提交身份取当前 MCP 登录用户。"
+    )]
+    async fn create_project_discussion(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectDiscussionCreateParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:write")?;
+        let actor = mcp_actor(&parts)?;
+        let p = self.find_project(&params.project).await?;
+        let item =
+            crate::collab::create_discussion(&self.pool, actor, p.id, &params.title, &params.body)
+                .await
+                .map_err(tool_error)?;
+        Ok(text_result(json!({ "project": p.slug, "item": item })))
+    }
+
+    #[tool(
+        name = "评论项目讨论",
+        title = "评论项目讨论",
+        description = "给开放的项目讨论添加评论。"
+    )]
+    async fn comment_project_discussion(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectDiscussionCommentParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:write")?;
+        let actor = mcp_actor(&parts)?;
+        let p = self.find_project(&params.project).await?;
+        let discussion_id = parse_discussion_id(&params.discussion_id)?;
+        let item = crate::collab::add_discussion_comment(
+            &self.pool,
+            actor,
+            p.id,
+            discussion_id,
+            &params.body,
+        )
+        .await
+        .map_err(tool_error)?;
+        Ok(text_result(json!({ "project": p.slug, "item": item })))
+    }
+
+    #[tool(
+        name = "关闭项目讨论",
+        title = "关闭项目讨论",
+        description = "关闭项目讨论；已关闭的讨论不能重复关闭或继续评论。"
+    )]
+    async fn close_project_discussion(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ProjectDiscussionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "project:write")?;
+        let p = self.find_project(&params.project).await?;
+        let discussion_id = parse_discussion_id(&params.discussion_id)?;
+        let item = crate::collab::close_discussion(&self.pool, p.id, discussion_id)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({ "project": p.slug, "item": item })))
+    }
+
+    #[tool(
+        name = "列出内容修订",
+        title = "列出内容修订",
+        description = "按页面路径列出修订记录，包含修订序号、作者、说明、增删行数和当前指针；不返回大正文。仅可读取已发布内容。",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_content_revisions(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ContentRevisionListParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "content:read")?;
+        let content = self.find_content(&params.slug, true).await?;
+        let items =
+            crate::history::list_revisions(&self.pool, content.id, params.limit, params.offset)
+                .await
+                .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "slug": content.slug,
+            "current_seq": content.rev_seq,
+            "items": items,
+        })))
+    }
+
+    #[tool(
+        name = "读取内容修订",
+        title = "读取内容修订",
+        description = "读取页面某个修订的完整源正文和格式。「修订序号」来自「列出内容修订」。仅可读取已发布内容。",
+        annotations(read_only_hint = true)
+    )]
+    async fn read_content_revision(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ContentRevisionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "content:read")?;
+        validate_revision_seq(params.seq)?;
+        let content = self.find_content(&params.slug, true).await?;
+        let (format, body) = crate::history::read_revision(&self.pool, content.id, params.seq)
+            .await
+            .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "slug": content.slug,
+            "seq": params.seq,
+            "format": format,
+            "body": body,
+        })))
+    }
+
+    #[tool(
+        name = "比较内容修订",
+        title = "比较内容修订",
+        description = "返回两个内容修订之间的 unified diff；「对比序号」省略时与当前指针版本比较。仅可读取已发布内容。",
+        annotations(read_only_hint = true)
+    )]
+    async fn diff_content_revisions(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ContentRevisionDiffParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "content:read")?;
+        validate_revision_seq(params.seq)?;
+        if let Some(against) = params.against {
+            validate_revision_seq(against)?;
+        }
+        let content = self.find_content(&params.slug, true).await?;
+        let diff =
+            crate::history::diff_revisions(&self.pool, content.id, params.seq, params.against)
+                .await
+                .map_err(tool_error)?;
+        Ok(text_result(json!({
+            "slug": content.slug,
+            "seq": params.seq,
+            "against": params.against.unwrap_or(content.rev_seq),
+            "diff": diff,
+        })))
+    }
+
+    #[tool(
+        name = "回滚内容修订",
+        title = "回滚内容修订",
+        description = "把页面指针回滚到指定修订并重新构建；不会产生新修订，路径变化时清理旧产物。主页路径不能通过回滚改变。"
+    )]
+    async fn revert_content_revision(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<ContentRevisionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        require_scope(&parts, "content:write")?;
+        validate_revision_seq(params.seq)?;
+        let content = self.find_content(&params.slug, false).await?;
+        let (content, old_slug) = crate::history::revert(&self.pool, content.id, params.seq)
+            .await
+            .map_err(tool_error)?;
+        let remove = (old_slug != content.slug).then_some(old_slug.as_str());
+        self.run_page_build(&content.slug, remove).await?;
+        Ok(text_result(json!({ "item": content, "built": true })))
+    }
 }
 
 #[tool_handler(
     name = "kych-net",
     version = "0.4.0",
-    instructions = "KychNet 中文 MCP。所有工具名、说明以及输入/输出 JSON 字段均为中文；填参数请用中文字段名，如「项目」「标题」「来源分支」「正文」「页面路径」。查询内容用「列出站点页面」「读取站点页面」「搜索站点内容」「站点信息」；写内容用「保存站点内容」「删除站点内容」；项目读写用「列出项目」「列出项目文件」「读取项目文件」「写入项目文件」「删除项目文件」；PR 协作用「列出拉取请求」「查看拉取请求」「创建拉取请求」「评论拉取请求」「合并拉取请求」「关闭拉取请求」。"
+    instructions = "KychNet 中文 MCP。所有工具名、说明以及输入/输出 JSON 字段均为中文；填参数请用中文字段名，如「项目」「标题」「来源引用」「正文」「页面路径」。查询内容用「列出站点页面」「读取站点页面」「搜索站点内容」「站点信息」；内容版本用「列出内容修订」「读取内容修订」「比较内容修订」「回滚内容修订」；写内容用「保存站点内容」「删除站点内容」。项目文件用「列出项目」「列出项目文件」「读取项目文件」「写入项目文件」「删除项目文件」；Git 审查用「列出项目分支」「列出项目提交」「查看项目提交」「比较项目分支」「查看项目文件历史」，写分支用「创建项目分支」。项目讨论用「列出项目讨论」「查看项目讨论」「创建项目讨论」「评论项目讨论」「关闭项目讨论」。PR 协作用「列出拉取请求」「查看拉取请求」「创建拉取请求」「评论拉取请求」「合并拉取请求」「关闭拉取请求」。写操作会使用当前授权账号身份；合并或回滚前先读取详情和差异。"
 )]
 impl ServerHandler for KychMcp {}
 
@@ -647,6 +1025,8 @@ struct SaveContentParams {
     body: String,
     #[serde(rename = "已发布", alias = "published", default = "default_true")]
     published: bool,
+    #[serde(rename = "修订说明", alias = "message", default)]
+    message: String,
 }
 
 fn default_true() -> bool { true }
@@ -655,6 +1035,12 @@ fn default_true() -> bool { true }
 struct DeleteContentParams {
     #[serde(rename = "页面路径", alias = "slug")]
     slug: String,
+    #[serde(rename = "格式", alias = "format", default = "default_html_format")]
+    format: String,
+}
+
+fn default_html_format() -> String {
+    "html".to_string()
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -762,6 +1148,160 @@ struct PrCommentParams {
     body: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectOnlyParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+}
+
+fn default_content_limit() -> i64 {
+    50
+}
+fn default_commit_limit() -> i64 {
+    50
+}
+fn default_file_history_limit() -> i64 {
+    50
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ContentRevisionListParams {
+    #[serde(rename = "页面路径", alias = "slug")]
+    slug: String,
+    #[serde(
+        rename = "每页条数",
+        alias = "limit",
+        default = "default_content_limit"
+    )]
+    limit: i64,
+    #[serde(rename = "偏移量", alias = "offset", default)]
+    offset: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ContentRevisionParams {
+    #[serde(rename = "页面路径", alias = "slug")]
+    slug: String,
+    #[serde(rename = "修订序号", alias = "seq")]
+    seq: i32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ContentRevisionDiffParams {
+    #[serde(rename = "页面路径", alias = "slug")]
+    slug: String,
+    #[serde(rename = "修订序号", alias = "seq")]
+    seq: i32,
+    #[serde(rename = "对比序号", alias = "against")]
+    against: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectBranchCreateParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "分支", alias = "branch")]
+    branch: String,
+    #[serde(rename = "来源引用", alias = "from")]
+    from: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectCommitListParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "引用", alias = "reference")]
+    reference: Option<String>,
+    #[serde(rename = "每页条数", alias = "limit", default = "default_commit_limit")]
+    limit: i64,
+    #[serde(rename = "偏移量", alias = "offset", default)]
+    offset: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectCommitParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "提交编号", alias = "oid")]
+    oid: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectCompareParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "来源引用", alias = "source")]
+    source: String,
+    #[serde(rename = "目标引用", alias = "target")]
+    target: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectFileHistoryParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "路径", alias = "path")]
+    path: String,
+    #[serde(rename = "引用", alias = "reference")]
+    reference: Option<String>,
+    #[serde(
+        rename = "每页条数",
+        alias = "limit",
+        default = "default_file_history_limit"
+    )]
+    limit: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectPaginationParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "每页条数", alias = "limit", default = "default_pr_limit")]
+    limit: i64,
+    #[serde(rename = "偏移量", alias = "offset", default)]
+    offset: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectDiscussionParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "讨论编号", alias = "discussion_id")]
+    discussion_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectDiscussionCreateParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "标题", alias = "title")]
+    title: String,
+    #[serde(rename = "正文", alias = "body")]
+    body: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ProjectDiscussionCommentParams {
+    #[serde(rename = "项目", alias = "project")]
+    project: String,
+    #[serde(rename = "讨论编号", alias = "discussion_id")]
+    discussion_id: String,
+    #[serde(rename = "正文", alias = "body")]
+    body: String,
+}
+
+fn parse_discussion_id(value: &str) -> Result<Uuid, McpError> {
+    Uuid::parse_str(value).map_err(|_| McpError::invalid_params("讨论编号必须是有效 UUID", None))
+}
+
+fn validate_revision_seq(seq: i32) -> Result<(), McpError> {
+    if seq > 0 {
+        Ok(())
+    } else {
+        Err(McpError::invalid_params("修订序号必须为正整数", None))
+    }
+}
+
 fn mcp_actor(parts: &Parts) -> Result<&User, McpError> {
     parts
         .extensions
@@ -794,6 +1334,7 @@ fn mcp_filename(slug: &str, format: &str) -> String {
         "typst" => ".typ",
         "wikidot" => ".wj",
         "css" => ".css",
+        "svg" => ".svg",
         _ => ".html",
     };
     match name.strip_suffix(".html") {
@@ -831,9 +1372,37 @@ const MCP_KEY_MAP: &[(&str, &str)] = &[
     ("body", "正文"),
     ("excerpt", "摘要"),
     ("id", "编号"),
+    ("content_id", "内容编号"),
     ("published", "已发布"),
     ("head", "头部代码"),
     ("rev_seq", "修订序号"),
+    ("seq", "修订序号"),
+    ("against", "对比序号"),
+    ("current_seq", "当前修订序号"),
+    ("parent_seq", "父修订序号"),
+    ("added", "新增行数"),
+    ("removed", "删除行数"),
+    ("author_id", "作者编号"),
+    ("message", "提交信息"),
+    ("byte_size", "正文字节数"),
+    ("short_uuid", "短码"),
+    ("diff", "差异"),
+    ("source_url", "源代码仓库地址"),
+    ("icon_url", "网站图标地址"),
+    ("icp_beian", "ICP备案号"),
+    ("police_beian", "公安备案号"),
+    ("police_beian_code", "公安备案编号"),
+    ("branches", "分支列表"),
+    ("reference", "引用"),
+    ("from", "来源引用"),
+    ("commits", "提交列表"),
+    ("discussion", "讨论"),
+    ("discussion_id", "讨论编号"),
+    ("parent_oid", "父提交编号"),
+    ("second_parent_oid", "第二父提交编号"),
+    ("tree_oid", "树对象编号"),
+    ("committed_at", "提交时间"),
+    ("change", "变更类型"),
     // 站点信息
     ("site_name", "站点名称"),
     ("logo_url", "图标地址"),
@@ -1170,6 +1739,85 @@ mod tests {
         assert_eq!(KychMcp::normalize_slug("xef/index.html"), "xef/index.html");
         assert_eq!(KychMcp::normalize_slug(" index "), "index.html");
         assert_eq!(KychMcp::normalize_slug("index.html"), "index.html");
+        assert_eq!(
+            KychMcp::content_lookup_slug("/css/theme.css"),
+            "css/theme.css"
+        );
+        assert_eq!(
+            KychMcp::content_lookup_slug("media/logo.svg"),
+            "media/logo.svg"
+        );
+        assert_eq!(
+            KychMcp::content_lookup_slug("media/logo"),
+            "media/logo.html"
+        );
+    }
+
+    #[test]
+    fn registers_all_tools_with_chinese_schemas() {
+        let router = KychMcp::tool_router();
+        let tools = router.list_all();
+        let expected = [
+            "列出站点页面",
+            "读取站点页面",
+            "搜索站点内容",
+            "站点信息",
+            "保存站点内容",
+            "删除站点内容",
+            "列出项目",
+            "列出项目文件",
+            "读取项目文件",
+            "写入项目文件",
+            "删除项目文件",
+            "列出拉取请求",
+            "查看拉取请求",
+            "创建拉取请求",
+            "评论拉取请求",
+            "合并拉取请求",
+            "关闭拉取请求",
+            "列出项目分支",
+            "创建项目分支",
+            "列出项目提交",
+            "查看项目提交",
+            "比较项目分支",
+            "查看项目文件历史",
+            "列出项目讨论",
+            "查看项目讨论",
+            "创建项目讨论",
+            "评论项目讨论",
+            "关闭项目讨论",
+            "列出内容修订",
+            "读取内容修订",
+            "比较内容修订",
+            "回滚内容修订",
+        ];
+        assert_eq!(tools.len(), expected.len());
+        for name in expected {
+            let tool = router
+                .get(name)
+                .unwrap_or_else(|| panic!("未注册工具: {name}"));
+            assert_eq!(tool.title.as_deref(), Some(name));
+            assert!(tool
+                .description
+                .as_deref()
+                .is_some_and(|value| !value.is_empty()));
+            assert_eq!(tool.input_schema.get("type"), Some(&json!("object")));
+            let properties = tool.input_schema["properties"].as_object().unwrap();
+            for key in properties.keys() {
+                assert!(
+                    key.chars().any(|ch| !ch.is_ascii()),
+                    "参数名未中文化: {name}.{key}"
+                );
+            }
+        }
+        let delete = router.get("删除站点内容").unwrap();
+        assert!(delete.input_schema["properties"].get("格式").is_some());
+        assert!(!delete.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("格式")));
+        let save = router.get("保存站点内容").unwrap();
+        assert!(save.input_schema["properties"].get("修订说明").is_some());
     }
 
     #[test]
@@ -1321,5 +1969,153 @@ mod tests {
         assert_eq!(v.project, "跨越晨昏");
         assert_eq!(v.title, "t");
         assert_eq!(v.body, "");
+    }
+
+    #[test]
+    fn content_revision_params_accept_aliases_and_defaults() {
+        let v: ContentRevisionListParams = serde_json::from_value(json!({
+            "页面路径": "index", "偏移量": 10
+        }))
+        .unwrap();
+        assert_eq!(v.limit, 50);
+        assert_eq!(v.offset, 10);
+
+        let v: ContentRevisionDiffParams = serde_json::from_value(json!({
+            "slug": "index", "seq": 2, "against": 1
+        }))
+        .unwrap();
+        assert_eq!(v.seq, 2);
+        assert_eq!(v.against, Some(1));
+
+        let v: SaveContentParams = serde_json::from_value(json!({
+            "slug": "index", "format": "markdown", "body": "正文", "message": "修订说明"
+        }))
+        .unwrap();
+        assert_eq!(v.message, "修订说明");
+
+        let v: DeleteContentParams =
+            serde_json::from_value(json!({ "页面路径": "index" })).unwrap();
+        assert_eq!(v.format, "html");
+        let v: DeleteContentParams =
+            serde_json::from_value(json!({ "slug": "media/logo.svg", "format": "svg" })).unwrap();
+        assert_eq!(v.format, "svg");
+    }
+
+    #[test]
+    fn project_history_and_discussion_params_accept_aliases() {
+        let v: ProjectBranchCreateParams = serde_json::from_value(json!({
+            "project": "repo", "branch": "feat/mcp", "from": "v1"
+        }))
+        .unwrap();
+        assert_eq!(v.from.as_deref(), Some("v1"));
+
+        let v: ProjectCommitListParams = serde_json::from_value(json!({ "项目": "repo" })).unwrap();
+        assert_eq!(v.limit, 50);
+        assert_eq!(v.offset, 0);
+        assert!(v.reference.is_none());
+
+        let v: ProjectCompareParams = serde_json::from_value(json!({
+            "project": "repo", "source": "feat/mcp", "target": "main"
+        }))
+        .unwrap();
+        assert_eq!(v.source, "feat/mcp");
+        assert_eq!(v.target, "main");
+
+        let v: ProjectFileHistoryParams = serde_json::from_value(json!({
+            "project": "repo", "path": "README.md", "limit": 20
+        }))
+        .unwrap();
+        assert_eq!(v.limit, 20);
+
+        let id = Uuid::new_v4();
+        let v: ProjectDiscussionParams = serde_json::from_value(json!({
+            "project": "repo", "discussion_id": id.to_string()
+        }))
+        .unwrap();
+        assert_eq!(parse_discussion_id(&v.discussion_id).unwrap(), id);
+    }
+
+    #[test]
+    fn validates_revision_sequences_and_discussion_ids() {
+        assert!(validate_revision_seq(1).is_ok());
+        for seq in [0, -1, i32::MIN] {
+            assert!(validate_revision_seq(seq).is_err());
+        }
+        for value in ["", "not-a-uuid", "00000000-0000-0000-0000"] {
+            assert!(parse_discussion_id(value).is_err());
+        }
+    }
+
+    #[test]
+    fn maps_source_filenames_for_all_content_formats() {
+        for (format, expected) in [
+            ("markdown", "index.md"),
+            ("html", "index.html"),
+            ("typst", "index.typ"),
+            ("wikidot", "index.wj"),
+            ("css", "index.css"),
+            ("svg", "index.svg"),
+        ] {
+            assert_eq!(mcp_filename("index.html", format), expected);
+        }
+        assert_eq!(mcp_filename("media/logo.svg", "svg"), "logo.svg");
+        assert_eq!(mcp_filename("css/theme.css", "css"), "theme.css");
+    }
+
+    #[test]
+    fn localizes_extended_tool_results() {
+        let out = localize_keys(json!({
+            "source_url": "https://example.com/repo",
+            "current_seq": 3,
+            "items": [{
+                "seq": 2,
+                "parent_seq": 1,
+                "byte_size": 42,
+                "short_uuid": "abc12345",
+                "committed_at": "2026-01-01T00:00:00Z",
+                "tree_oid": "tree",
+                "discussion_id": "discussion",
+                "closed_at": null,
+                "diff": "@@ -1 +1 @@"
+            }]
+        }));
+        assert_eq!(out["源代码仓库地址"], "https://example.com/repo");
+        assert_eq!(out["当前修订序号"], 3);
+        let item = &out["列表项"][0];
+        for key in [
+            "修订序号",
+            "父修订序号",
+            "正文字节数",
+            "短码",
+            "提交时间",
+            "树对象编号",
+            "讨论编号",
+            "关闭时间",
+            "差异",
+        ] {
+            assert!(item.get(key).is_some(), "缺少 {key}: {item}");
+        }
+    }
+
+    #[test]
+    fn scope_checks_require_exact_tool_permission() {
+        let user = User {
+            id: Uuid::new_v4(),
+            username: "mcp-test".into(),
+            disabled: false,
+            is_admin: false,
+            created_at: chrono::Utc::now(),
+            avatar_url: String::new(),
+        };
+        let request = axum::http::Request::builder().uri("/mcp").body(()).unwrap();
+        let (mut parts, ()) = request.into_parts();
+        parts.extensions.insert(McpUser {
+            user,
+            scope: "content:read project:write".into(),
+        });
+        assert!(require_scope(&parts, "content:read").is_ok());
+        assert!(require_scope(&parts, "project:write").is_ok());
+        assert!(require_scope(&parts, "content:write").is_err());
+        assert!(require_scope(&parts, "pr:write").is_err());
     }
 }

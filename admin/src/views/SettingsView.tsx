@@ -299,13 +299,17 @@ export function SettingsView() {
         <label>
           源代码仓库地址
           <input
+            type="url"
             value={sourceUrl}
             onChange={(e) => setSourceUrl(e.target.value)}
             maxLength={512}
-            placeholder="例如：https://github.com/kych-net/KychNet"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="例如：https://github.com/用户名/仓库名"
           />
         </label>
-        <p className="hint">留空则页脚不显示「源代码仓库」；保存后需重建站点生效。</p>
+        <p className="hint">填写不含账号密码的 http(s) 绝对地址；留空则页脚不显示「源代码仓库」，保存后需重建站点生效。</p>
 
         <h3>备案信息</h3>
         <p className="hint">

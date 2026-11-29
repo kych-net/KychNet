@@ -84,7 +84,7 @@ pub fn valid_content_slug(slug: &str) -> bool {
     !segments[0].eq_ignore_ascii_case("api")
         && !segments[0].eq_ignore_ascii_case("css")
         && segments[0] != "管理"
-        && !segments[0].eq_ignore_ascii_case(UUID_NAMESPACE)
+        && !(segments.len() > 1 && segments[0].eq_ignore_ascii_case(UUID_NAMESPACE))
 }
 
 /// 校验原始 SVG 路径（数据库里的输出路径，例如 `media/logo.svg`）。
@@ -100,7 +100,7 @@ pub fn valid_svg_slug(slug: &str) -> bool {
         && segments.iter().all(|segment| valid_segment(segment))
         && !segments[0].eq_ignore_ascii_case("api")
         && !segments[0].eq_ignore_ascii_case("css")
-        && !segments[0].eq_ignore_ascii_case(UUID_NAMESPACE)
+        && !(segments.len() > 1 && segments[0].eq_ignore_ascii_case(UUID_NAMESPACE))
 }
 
 /// 校验 `/css/...css` 路径（数据库里的输出路径，例如 `css/theme.css`）。
@@ -870,7 +870,7 @@ pub async fn upsert_content(
 mod tests {
     use super::{
         generate_short_uuid, normalize_content_path, parse_expiry, source_path,
-        valid_content_slug, HOME_SLUG,
+        valid_content_slug, valid_svg_slug, HOME_SLUG,
     };
     use crate::models::ContentFormat;
 
@@ -1003,6 +1003,8 @@ mod tests {
         ] {
             assert!(valid_content_slug(slug), "应当允许: {slug:?}");
         }
+        assert!(valid_svg_slug("uuid.svg"));
+        assert!(!valid_svg_slug("uuid/logo.svg"));
     }
 
     #[test]

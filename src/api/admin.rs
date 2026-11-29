@@ -88,6 +88,25 @@ pub(crate) async fn patch_user(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn normalize_source_url(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    if value.chars().count() > 512 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some(url.to_string())
+}
+
 pub(crate) async fn get_settings(
     State(state): State<AppState>,
 ) -> ApiResult<Json<serde_json::Value>> {
@@ -98,7 +117,7 @@ pub(crate) async fn get_settings(
 pub(crate) async fn put_settings(
     State(state): State<AppState>,
     session: Session,
-    Json(site): Json<SiteSettings>,
+    Json(mut site): Json<SiteSettings>,
 ) -> ApiResult<Json<serde_json::Value>> {
     current_admin(&state, &session).await?;
     if site.site_name.trim().is_empty() || site.site_name.chars().count() > 64 {
@@ -120,9 +139,10 @@ pub(crate) async fn put_settings(
     if !safe_url(&site.logo_url) || site.nav.iter().any(|link| !safe_url(&link.href)) {
         api_bail!("站点图标与导航链接不能是脚本或数据协议");
     }
-    if site.source_url.chars().count() > 512 || !safe_url(&site.source_url) {
-        api_bail!("源代码仓库地址最多 512 个字符，且不能是脚本或数据协议");
-    }
+    let Some(source_url) = normalize_source_url(&site.source_url) else {
+        api_bail!("源代码仓库地址须为不含账号密码的 http(s) 绝对地址，最多 512 个字符");
+    };
+    site.source_url = source_url;
     if site.icp_beian.chars().count() > 64 || site.police_beian.chars().count() > 64 {
         api_bail!("备案号最多 64 个字符");
     }
@@ -159,8 +179,57 @@ pub(crate) async fn set_avatar_url(
         if !allowed {
             api_bail!("头像链接必须是 http(s) 地址，或以 / 开头的站内路径");
         }
-
     }
+
     let user = service::update_avatar_url(&state.pool, user.id, url).await?;
     Ok(Json(user))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_url_normalizes_absolute_http_urls() {
+        assert_eq!(normalize_source_url("").as_deref(), Some(""));
+        assert_eq!(normalize_source_url("  \t ").as_deref(), Some(""));
+        assert_eq!(
+            normalize_source_url("  https://github.com/kych-net/跨越晨昏  ").as_deref(),
+            Some("https://github.com/kych-net/%E8%B7%A8%E8%B6%8A%E6%99%A8%E6%98%8F")
+        );
+        assert_eq!(
+            normalize_source_url("http://git.example.com/repo.git?tab=readme#readme").as_deref(),
+            Some("http://git.example.com/repo.git?tab=readme#readme")
+        );
+    }
+
+    #[test]
+    fn source_url_rejects_relative_and_non_http_urls() {
+        for value in [
+            "github.com/example/repo",
+            "/git/example.git",
+            "//git.example.com/repo.git",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ftp://example.com/repo.git",
+            "https://",
+        ] {
+            assert!(normalize_source_url(value).is_none(), "不应接受 {value}");
+        }
+    }
+
+    #[test]
+    fn source_url_rejects_credentials_control_characters_and_oversized_values() {
+        for value in [
+            "https://user:token@example.com/repo.git",
+            "https://user@example.com/repo.git",
+            "https://example.com/rea\tdir",
+            "https://example.com/rea\ndir",
+        ] {
+            assert!(normalize_source_url(value).is_none(), "不应接受 {value}");
+        }
+        assert!(
+            normalize_source_url(&format!("https://example.com/{}", "a".repeat(512))).is_none()
+        );
+    }
 }

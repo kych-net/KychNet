@@ -15,6 +15,6 @@
         transport: streamable-http
         resourceUrl: https://kych.net/mcp
         authType: oauth
-        # 与站点 OAuth 授权页展示的四项权限一致；全部申请，便于读写内容与项目。
-        scope: content:read content:write project:read project:write
+        # 默认申请完整内容、项目与 PR 协作能力；只读场景可在配置中收窄。
+        scope: content:read content:write project:read project:write pr:read pr:write
         toolCallTimeoutMs: 60000
