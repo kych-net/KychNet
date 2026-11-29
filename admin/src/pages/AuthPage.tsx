@@ -128,10 +128,13 @@ export function AuthPage({ onLogin }: Props) {
     try {
       const started = await api.register(invite, username);
       const options = started.options.publicKey ?? started.options;
-      const credential = await startRegistration({ optionsJSON: options });
+      const credential = await withTimeout(
+        startRegistration({ optionsJSON: options }),
+        60_000,
+      );
       onLogin(await api.finishRegister(started.flow_id, credential));
     } catch (e) {
-      setError((e as Error).message);
+      setError(loginError(e));
     } finally {
       setBusy(false);
     }
@@ -148,38 +151,49 @@ export function AuthPage({ onLogin }: Props) {
           </div>
         </div>
 
-        <div className="tabs auth-tabs" aria-label="登录或注册">
+        <div className="tabs auth-tabs" role="group" aria-label="登录或注册">
           <button
             type="button"
+            aria-pressed={mode === "login"}
             className={mode === "login" ? "active" : ""}
             onClick={() => setMode("login")}
+            disabled={busy}
           >
             登录
           </button>
           <button
             type="button"
+            aria-pressed={mode === "register"}
             className={mode === "register" ? "active" : ""}
             onClick={() => setMode("register")}
+            disabled={busy}
           >
             注册
           </button>
         </div>
 
         {mode === "login" ? (
-          <form onSubmit={handleLogin} className="auth-form">
+          <form
+            aria-busy={busy}
+            onSubmit={handleLogin}
+            className="auth-form"
+          >
             <div className="tabs small auth-methods" aria-label="登录方式">
               <button
                 type="button"
+                aria-pressed={method === "passkey"}
                 className={method === "passkey" ? "active" : ""}
                 onClick={() => setMethod("passkey")}
-                disabled={!passkeySupported}
+                disabled={busy || !passkeySupported}
               >
                 通行密钥
               </button>
               <button
                 type="button"
+                aria-pressed={method === "totp"}
                 className={method === "totp" ? "active" : ""}
                 onClick={() => setMethod("totp")}
+                disabled={busy}
               >
                 动态验证码
               </button>
@@ -190,6 +204,9 @@ export function AuthPage({ onLogin }: Props) {
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="请输入用户名"
                 required
               />
@@ -217,6 +234,8 @@ export function AuthPage({ onLogin }: Props) {
                   onChange={(e) => setCode(e.target.value)}
                   inputMode="numeric"
                   autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
                   placeholder="6 位数字验证码"
                   required
                 />
@@ -238,12 +257,19 @@ export function AuthPage({ onLogin }: Props) {
             )}
           </form>
         ) : (
-          <form onSubmit={handleRegister} className="auth-form">
+          <form
+            aria-busy={busy}
+            onSubmit={handleRegister}
+            className="auth-form"
+          >
             <label>
               <span className="field-label">邀请码</span>
               <input
                 value={invite}
                 onChange={(e) => setInvite(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="请输入邀请码"
                 required
               />
@@ -255,6 +281,10 @@ export function AuthPage({ onLogin }: Props) {
                 onChange={(e) => setUsername(e.target.value)}
                 minLength={3}
                 maxLength={32}
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 placeholder="3–32 个字符"
                 required
               />

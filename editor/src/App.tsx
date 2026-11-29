@@ -389,30 +389,36 @@ function NewPageModal({
   const valid = slug.trim().length > 0;
   return (
     <Modal title="新建页面" onClose={onClose}>
-      <label className="field">
-        <span>路径</span>
-        <input
-          value={slug}
-          onChange={(e) => setSlug(e.target.value)}
-          placeholder="如 notes/hello.md"
-          autoFocus
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-        />
-      </label>
-      <label className="field">
-        <span>格式</span>
-        <select value={format} onChange={(e) => setFormat(e.target.value as ContentFormat)}>
-          {FORMATS.map((f) => (
-            <option key={f} value={f}>{f}</option>
-          ))}
-        </select>
-      </label>
-      <div className="modal-actions">
-        <button type="button" className="btn" onClick={onClose}>取消</button>
-        <button type="button" className="btn btn-accent" disabled={!valid} onClick={() => onCreate(slug.trim(), format)}>创建</button>
-      </div>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) onCreate(slug.trim(), format);
+      }}>
+        <label className="field">
+          <span>路径</span>
+          <input
+            value={slug}
+            onChange={(e) => setSlug(e.target.value)}
+            placeholder="如 notes/hello.md"
+            autoFocus
+            required
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="field">
+          <span>格式</span>
+          <select value={format} onChange={(e) => setFormat(e.target.value as ContentFormat)}>
+            {FORMATS.map((f) => (
+              <option key={f} value={f}>{f}</option>
+            ))}
+          </select>
+        </label>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={onClose}>取消</button>
+          <button type="submit" className="btn btn-accent" disabled={!valid}>创建</button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -72,7 +72,7 @@ export function PagePicker({
         />
       </div>
 
-      <div className="picker-list">
+      <div className="picker-list" aria-live="polite" aria-busy={loading}>
         {loading && <div className="picker-empty">加载中…</div>}
         {!loading && error && (
           <div className="picker-error" role="alert">
@@ -83,7 +83,9 @@ export function PagePicker({
           </div>
         )}
         {!loading && !error && filtered.length === 0 && (
-          <div className="picker-empty">没有匹配的页面</div>
+          <div className="picker-empty">
+            {pages.length === 0 ? "还没有页面，点击「新建」开始创作。" : "没有匹配的页面，试试其他关键词。"}
+          </div>
         )}
         {!loading &&
           !error &&
