@@ -476,6 +476,15 @@ export type NetworkStatus = {
 };
 export type NetworkHealth = { available: boolean; status: NetworkStatus | null };
 
+export type LogEntry = {
+  timestamp: string;
+  service: string;
+  priority: string;
+  request_id: string | null;
+  message: string;
+};
+export type LogsResponse = { items: LogEntry[]; retention_hint: string };
+
 export type SystemResources = {
   load1: number;
   load5: number;
@@ -1023,6 +1032,8 @@ export const api = {
     }),
   projectRuns: (id: string) => request<{ items: WorkflowRun[] }>(`/projects/${id}/runs`),
   systemResources: () => request<SystemResources>("/system/resources"),
+  systemLogs: (query: string, signal?: AbortSignal) =>
+    request<LogsResponse>(`/system/logs${query}`, { signal }),
   /// 单个仓库的分支与提交明细（含对象存放位置），展开卡片时按需请求。
   repoDetail: (id: string) => request<RepoDetail>(`/system/repos/${id}`),
   runners: () => request<{ items: WorkflowRunner[] }>("/runners"),

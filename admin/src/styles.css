@@ -4439,6 +4439,50 @@ code,
   opacity: 0.75;
 }
 
+.logs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.logs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.9rem;
+  background: var(--surface, #fff);
+}
+
+.logs-filters label {
+  display: flex;
+  min-width: 130px;
+  flex-direction: column;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.logs-filters .logs-keyword { flex: 1; min-width: 220px; }
+.logs-filters input, .logs-filters select { min-height: 38px; color: var(--text); }
+.logs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
+.logs-toolbar .hint { margin-right: auto; }
+.logs-auto { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.82rem; }
+.logs-list { display: flex; flex-direction: column; gap: 0.55rem; }
+.log-entry { border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 9px; padding: 0.65rem 0.8rem; background: var(--surface, #fff); }
+.log-entry.critical, .log-entry.error { border-left-color: #c0392b; }
+.log-entry.warning { border-left-color: #d68910; }
+.log-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; color: var(--muted); font-size: 0.72rem; }
+.log-service { color: var(--text); font-family: ui-monospace, monospace; }
+.log-level { border-radius: 999px; padding: 0.1rem 0.45rem; background: var(--surface-2, #eee); }
+.log-level.critical, .log-level.error { color: #b91c1c; }
+.log-level.warning { color: #9a6700; }
+.log-copy { margin-left: auto; padding: 0.1rem 0.4rem; font-size: 0.7rem; }
+.log-entry pre { margin: 0.45rem 0 0; font: 0.78rem/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-request-id { display: inline-block; margin-top: 0.35rem; color: var(--muted); font-size: 0.7rem; user-select: all; }
+
 /* ---------- 统一确认框 ---------- */
 .confirm-backdrop{z-index:200;}
 .confirm-dialog{width:min(24rem,100%);}

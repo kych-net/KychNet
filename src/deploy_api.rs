@@ -422,6 +422,7 @@ async fn approve_request(
         ),
     };
     let audit_result = write_audit(&state.config.audit_log, &admin.id, &id, status, &message);
+    tracing::info!(%message, "部署审批事件");
     match result {
         Ok(()) => {
             if let Err(error) = audit_result {
@@ -509,6 +510,7 @@ async fn reject_request(
         ),
     };
     let audit_result = write_audit(&state.config.audit_log, &admin.id, &id, status, &message);
+    tracing::info!(%message, "部署审批事件");
     match result {
         Ok(()) => {
             if let Err(error) = audit_result {

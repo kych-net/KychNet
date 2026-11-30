@@ -37,6 +37,7 @@ pub mod auth;
 pub mod build;
 pub mod content;
 pub mod git;
+pub mod logs;
 pub mod pr;
 pub mod project;
 pub mod server_build;
@@ -48,6 +49,7 @@ use auth::*;
 use build::*;
 use content::*;
 use git::*;
+use logs::*;
 use pr::*;
 use project::*;
 use server_build::*;
@@ -640,6 +642,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
         .route("/api/projects/{id}/commit", post(project_commit_changes))
         .route("/api/projects/{id}/commits", get(project_commits))
         .route("/api/system/resources", get(system_resources))
+        .route("/api/system/logs", get(system_logs))
         .route("/api/system/repos/{id}", get(repo_detail))
         .route(
             "/api/system/server-build",

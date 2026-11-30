@@ -9,6 +9,7 @@ Requires=postgresql.service
 Type=simple
 User=kych-net
 Group=kych-net
+SupplementaryGroups=systemd-journal
 WorkingDirectory=/opt/kych-net
 EnvironmentFile=/opt/kych-net/.env
 ExecStart=/usr/bin/env BUILD_OUT_DIR=/opt/kych-net/content/dist /opt/kych-net/kych-net serve

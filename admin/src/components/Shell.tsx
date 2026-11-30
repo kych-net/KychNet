@@ -9,9 +9,10 @@ const ProjectsView = lazy(() => import("../views/ProjectsView").then((module) =>
 const SettingsView = lazy(() => import("../views/SettingsView").then((module) => ({ default: module.SettingsView })));
 const RunnersView = lazy(() => import("../views/RunnersView").then((module) => ({ default: module.RunnersView })));
 const ResourcesView = lazy(() => import("../views/ResourcesView").then((module) => ({ default: module.ResourcesView })));
+const LogsView = lazy(() => import("../views/LogsView").then((module) => ({ default: module.LogsView })));
 const UsersView = lazy(() => import("../views/UsersView").then((module) => ({ default: module.UsersView })));
 
-type View = "contents" | "projects" | "runners" | "invites" | "users" | "settings" | "profile" | "system";
+type View = "contents" | "projects" | "runners" | "invites" | "users" | "settings" | "profile" | "system" | "logs";
 
 type Props = {
   user: User;
@@ -23,9 +24,9 @@ type Props = {
   onLogout: () => void;
 };
 
-const adminViews: View[] = ["runners", "invites", "users", "settings", "system"];
+const adminViews: View[] = ["runners", "invites", "users", "settings", "system", "logs"];
 const validViews: View[] = [
-  "contents", "projects", "runners", "invites", "users", "settings", "profile", "system",
+  "contents", "projects", "runners", "invites", "users", "settings", "profile", "system", "logs",
 ];
 
 const viewMeta: Record<View, { title: string; subtitle: string }> = {
@@ -37,6 +38,7 @@ const viewMeta: Record<View, { title: string; subtitle: string }> = {
   settings: { title: "站点设置", subtitle: "站点信息、导航与发布" },
   profile: { title: "个人资料", subtitle: "头像、Git 令牌与安全设置" },
   system: { title: "资源监控", subtitle: "负载、内存、磁盘与存储占用" },
+  logs: { title: "日志中心", subtitle: "系统、部署、构建、认证与网络事件" },
 };
 
 function hashFor(view: View): string {
@@ -384,6 +386,7 @@ export function Shell({
         {view === "users" && user.is_admin && <UsersView />}
         {view === "settings" && user.is_admin && <SettingsView />}
         {view === "system" && user.is_admin && <ResourcesView />}
+        {view === "logs" && user.is_admin && <LogsView />}
         {view === "profile" && (
           <ProfileView
             user={user}
