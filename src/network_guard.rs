@@ -236,7 +236,7 @@ fn check_address(config: &Config) -> NetworkCheck {
 }
 
 fn check_default_route(config: &Config) -> NetworkCheck {
-    let output = match run_command(&["-6", "route", "show", "default", "dev", &config.interface]) {
+    let output = match run_command(&["-6", "route", "show", "default"]) {
         Ok(output) => output,
         Err(error) => return NetworkCheck::new("ipv6_route", false, error.to_string()),
     };
