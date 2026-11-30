@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -159,6 +159,7 @@ fn router(state: ApiState) -> Router {
         ))
         .layer(middleware::from_fn(no_store))
         .layer(DefaultBodyLimit::max(4096))
+        .layer(middleware::from_fn(access_log))
         .with_state(state)
 }
 
@@ -189,8 +190,39 @@ pub(crate) async fn serve(config: DeployApiConfig) -> Result<()> {
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(address = %bind, "root 部署批准 API 监听回环地址");
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
+}
+
+async fn access_log(request: axum::extract::Request, next: Next) -> Response {
+    let request_id = Uuid::new_v4().to_string();
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect| connect.0);
+    let started = std::time::Instant::now();
+    let mut response = next.run(request).await;
+    let status = response.status();
+    response.headers_mut().insert(
+        "x-request-id",
+        HeaderValue::from_str(&request_id).expect("UUID 是合法 header 值"),
+    );
+    tracing::info!(
+        %request_id,
+        method = %method,
+        path = %path,
+        ?peer,
+        status = status.as_u16(),
+        duration_ms = started.elapsed().as_millis(),
+        "root 部署 API 请求"
+    );
+    response
 }
 
 async fn health() -> Json<serde_json::Value> {

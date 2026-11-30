@@ -2154,6 +2154,18 @@ fn ensure_regular_file(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn append_api_audit(path: &Path, line: &[u8]) -> Result<()> {
+    if path.exists() {
+        ensure_regular_file(path)?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = std::fs::symlink_metadata(path)?;
+            if metadata.uid() != 0 || metadata.mode() & 0o077 != 0 {
+                bail!("部署批准审计日志必须由 root 独占");
+            }
+        }
+    }
+    crate::network_guard::rotate_log_if_needed(path, line.len(), 5 * 1024 * 1024, 3)?;
     let mut options = OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]

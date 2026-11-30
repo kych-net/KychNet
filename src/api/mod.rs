@@ -17,7 +17,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
-use tower_http::trace::TraceLayer;
 use tower_sessions::{cookie::SameSite, ExpiredDeletion, Expiry, Session, SessionManagerLayer};
 use tower_sessions_sqlx_store::PostgresStore;
 use uuid::Uuid;
@@ -93,6 +92,7 @@ pub(crate) struct AppState {
     /// `spawn_blocking` 并限制同时进行数，否则一次突发的大仓库归档会把
     /// Tokio worker 与 PG 连接占满，连 TLS 握手都排不上队。
     pub(crate) archive_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) network_status_file: PathBuf,
 }
 
 pub(crate) struct ApiError {
@@ -499,7 +499,9 @@ pub async fn serve(cfg: Config) -> Result<()> {
         build_queue: build_queue.clone(),
         lfs_root: cfg.lfs_root.clone(),
         archive_slots: Arc::new(tokio::sync::Semaphore::new(archive_parallel)),
+        network_status_file: cfg.network_status_file.clone(),
     };
+    system::spawn_resource_sampler();
 
     let admin_origin: HeaderValue = cfg
         .admin_origin
@@ -732,15 +734,14 @@ pub async fn serve(cfg: Config) -> Result<()> {
         // 整站重建：POST 触发、GET 查询状态，共用一个路径。挂管理员 +
         // step-up 双闸，构建会覆盖线上产物目录，等于发布权限。
         .route("/api/admin/rebuild", post(rebuild_site).get(build_status))
-        .with_state(state)
+        .with_state(state.clone())
         // 请求体上限写成显式常量，不依赖 axum 的默认 2 MiB：正文里塞一个
         // 几十 MB 的字符串除了把内存和 SQL 连接拖死之外没有任何作用，
         // 而 `Bytes` 提取器会整块缓冲，限制必须在读之前就在扩展里声明。
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(session_layer)
         .layer(cors)
-        .layer(middleware::from_fn_with_state(origin_policy, guard_origin))
-        .layer(TraceLayer::new_for_http());
+        .layer(middleware::from_fn_with_state(origin_policy, guard_origin));
 
     // 工作流 runner API 与管理端中间件分开挂：runner 用 token 认证、不带浏览器
     // Origin，且日志分片可能超过管理端的 2 MiB 请求体上限。
@@ -763,6 +764,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
         cfg.trust_proxy_headers,
         cfg.trusted_proxy_cidrs.clone(),
     ));
+    let app = app.layer(middleware::from_fn_with_state(state, access_log));
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("API 监听 {}", cfg.bind);
@@ -773,6 +775,37 @@ pub async fn serve(cfg: Config) -> Result<()> {
     )
     .await?;
     Ok(())
+}
+
+async fn access_log(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let request_id = Uuid::new_v4().to_string();
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect| connect.0);
+    let client = peer
+        .map(|peer| client_ip(&state, request.headers(), peer))
+        .unwrap_or_else(|| "unknown".to_string());
+    let started = std::time::Instant::now();
+    let mut response = next.run(request).await;
+    let status = response.status();
+    let duration_ms = started.elapsed().as_millis();
+    response.headers_mut().insert(
+        "x-request-id",
+        HeaderValue::from_str(&request_id).expect("UUID 是合法 header 值"),
+    );
+    tracing::info!(
+        %request_id,
+        method = %method,
+        path = %path,
+        %client,
+        status = status.as_u16(),
+        duration_ms,
+        "HTTP 请求"
+    );
+    response
 }
 
 /// 只在流程被正常走完时才删除——放弃登录的人和试探登录的脚本都能让表单调增长。

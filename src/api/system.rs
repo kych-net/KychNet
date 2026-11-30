@@ -6,7 +6,7 @@
 
 use serde::Serialize;
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use super::*;
@@ -94,18 +94,47 @@ pub(crate) struct RepoDetail {
 /// 提交总数另用 commits 字段给出，不受此上限影响。
 const COMMIT_DETAIL_LIMIT: i64 = 50;
 
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct ResourceSample {
+    pub at: i64,
+    pub cpu_percent: Option<f64>,
+    pub load1: f64,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    pub process_rss: u64,
+    pub disk_used: u64,
+    pub disk_total: u64,
+    pub net_rx_bytes: u64,
+    pub net_tx_bytes: u64,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct NetworkHealth {
+    pub available: bool,
+    pub status: Option<crate::network_guard::NetworkStatus>,
+}
+
 #[derive(Serialize, Clone)]
 pub(crate) struct SystemResources {
     pub load1: f64,
     pub load5: f64,
     pub load15: f64,
     pub cpu_cores: usize,
+    pub cpu_percent: Option<f64>,
     pub uptime_secs: u64,
     pub mem_total: u64,
     pub mem_available: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
     /// serve 进程自身的常驻内存。
     pub process_rss: u64,
+    pub net_rx_bytes: u64,
+    pub net_tx_bytes: u64,
     pub disks: Vec<DiskUsage>,
+    pub history: Vec<ResourceSample>,
+    pub network: NetworkHealth,
     /// PG 当前库占用。
     pub db_bytes: u64,
     /// git_objects 行数与原始字节总量（压缩前后大小不同，这里只看行体）。
@@ -126,6 +155,49 @@ fn resource_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, Sys
 }
 
 const RESOURCE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const HISTORY_LIMIT: usize = 60;
+
+#[derive(Default)]
+struct CpuCounters {
+    idle: u64,
+    total: u64,
+}
+
+#[derive(Default)]
+struct NetCounters {
+    rx: u64,
+    tx: u64,
+}
+
+#[derive(Default)]
+struct Telemetry {
+    cpu: Option<CpuCounters>,
+    net: Option<NetCounters>,
+    history: VecDeque<ResourceSample>,
+}
+
+fn telemetry() -> std::sync::MutexGuard<'static, Telemetry> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<Telemetry>> = std::sync::OnceLock::new();
+    STATE
+        .get_or_init(|| std::sync::Mutex::new(Telemetry::default()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn spawn_resource_sampler() {
+    tokio::spawn(async {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            match tokio::task::spawn_blocking(|| sample_resources(true)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!("资源历史采样失败: {error:#}"),
+                Err(error) => tracing::warn!("资源历史采样任务失败: {error:#}"),
+            }
+        }
+    });
+}
 
 pub(crate) async fn system_resources(
     State(state): State<AppState>,
@@ -190,7 +262,10 @@ pub(crate) async fn repo_detail(
         let stored_bytes: i64 = r.try_get("stored_bytes")?;
         let in_pg: bool = r.try_get("in_pg")?;
         branch_list.push(RepoBranchStats {
-            name: name.strip_prefix("refs/heads/").unwrap_or(&name).to_string(),
+            name: name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&name)
+                .to_string(),
             short_oid: tip_oid.chars().take(7).collect(),
             tip_oid,
             size,
@@ -244,7 +319,6 @@ pub(crate) async fn repo_detail(
 }
 
 async fn compute_resources(state: &AppState) -> ApiResult<SystemResources> {
-
     let mut disks = vec![
         ("内容库".into(), state.content_root.clone()),
         ("构建产物".into(), state.build_ctl.out_dir().clone()),
@@ -292,10 +366,15 @@ async fn compute_resources(state: &AppState) -> ApiResult<SystemResources> {
 
     // 所有仓库的存储占用明细。任一仓库查询失败就降级为空列表，
     // 不影响负载 / 内存 / 磁盘等核心指标。
-    let repos = compute_all_repos_stats(&state.pool).await.unwrap_or_default();
+    let repos = compute_all_repos_stats(&state.pool)
+        .await
+        .unwrap_or_default();
 
     let load = proc_loadavg().unwrap_or((0.0, 0.0, 0.0));
-    let mem = proc_meminfo().unwrap_or((0, 0));
+    let (mem_total, mem_available, swap_total, swap_used) = proc_meminfo().unwrap_or((0, 0, 0, 0));
+    let sample = sample_resources(false)?;
+    let network = read_network_health(&state.network_status_file);
+    let history = telemetry().history.iter().cloned().collect();
 
     Ok(SystemResources {
         load1: load.0,
@@ -304,11 +383,18 @@ async fn compute_resources(state: &AppState) -> ApiResult<SystemResources> {
         cpu_cores: std::thread::available_parallelism()
             .map(|value| value.get())
             .unwrap_or(1),
+        cpu_percent: sample.cpu_percent,
         uptime_secs: proc_uptime().unwrap_or(0),
-        mem_total: mem.0,
-        mem_available: mem.1,
+        mem_total,
+        mem_available,
+        swap_total,
+        swap_used,
         process_rss: proc_rss().unwrap_or(0),
+        net_rx_bytes: sample.net_rx_bytes,
+        net_tx_bytes: sample.net_tx_bytes,
         disks,
+        history,
+        network,
         db_bytes: db_bytes.max(0) as u64,
         git_objects,
         git_objects_bytes: git_objects_bytes.max(0),
@@ -437,8 +523,7 @@ fn backend_of(in_pg: bool, stored_bytes: i64) -> String {
 
 fn fs_usage(path: &Path) -> anyhow::Result<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
-    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .context("路径包含非法字节")?;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).context("路径包含非法字节")?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY：c_path 指向合法的 NUL 结尾字符串，stat 指向足够容纳 statvfs 的缓冲。
     let code = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
@@ -475,6 +560,151 @@ fn dir_size(root: &Path) -> anyhow::Result<u64> {
     Ok(total)
 }
 
+fn sample_resources(record: bool) -> anyhow::Result<ResourceSample> {
+    let cpu = parse_cpu_counters(&std::fs::read_to_string("/proc/stat")?)?;
+    let net = parse_net_counters(&std::fs::read_to_string("/proc/net/dev")?)?;
+    let now = chrono::Utc::now().timestamp();
+    let (mem_total, mem_available, swap_total, swap_used) = proc_meminfo().unwrap_or((0, 0, 0, 0));
+    let mem_used = mem_total.saturating_sub(mem_available);
+    let (disk_used, disk_total) = fs_usage(Path::new("/")).unwrap_or((0, 0));
+    let process_rss = proc_rss().unwrap_or(0);
+    let load = proc_loadavg().unwrap_or((0.0, 0.0, 0.0));
+
+    let mut state = telemetry();
+    let cpu_percent = state.cpu.as_ref().and_then(|previous| {
+        let idle = cpu.idle.saturating_sub(previous.idle);
+        let total = cpu.total.saturating_sub(previous.total);
+        (total > 0).then(|| ((total - idle) as f64 / total as f64 * 100.0).clamp(0.0, 100.0))
+    });
+    let net_rx_bytes = state
+        .net
+        .as_ref()
+        .map(|previous| net.rx.saturating_sub(previous.rx))
+        .unwrap_or(0);
+    let net_tx_bytes = state
+        .net
+        .as_ref()
+        .map(|previous| net.tx.saturating_sub(previous.tx))
+        .unwrap_or(0);
+    state.cpu = Some(cpu);
+    state.net = Some(net);
+
+    if record {
+        state.history.push_back(ResourceSample {
+            at: now,
+            cpu_percent,
+            load1: load.0,
+            mem_used,
+            mem_total,
+            swap_used,
+            swap_total,
+            process_rss,
+            disk_used,
+            disk_total,
+            net_rx_bytes,
+            net_tx_bytes,
+        });
+        while state.history.len() > HISTORY_LIMIT {
+            state.history.pop_front();
+        }
+    }
+    Ok(ResourceSample {
+        at: now,
+        cpu_percent,
+        load1: load.0,
+        mem_used,
+        mem_total,
+        swap_used,
+        swap_total,
+        process_rss,
+        disk_used,
+        disk_total,
+        net_rx_bytes,
+        net_tx_bytes,
+    })
+}
+
+fn read_network_health(path: &Path) -> NetworkHealth {
+    let result = (|| -> anyhow::Result<crate::network_guard::NetworkStatus> {
+        use std::io::Read;
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 1024 * 1024
+        {
+            anyhow::bail!("网络状态文件不合法");
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    })();
+    match result {
+        Ok(status) => NetworkHealth {
+            available: true,
+            status: Some(status),
+        },
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            NetworkHealth {
+                available: false,
+                status: None,
+            }
+        }
+        Err(error) => {
+            tracing::warn!("读取网络巡检状态失败: {error:#}");
+            NetworkHealth {
+                available: true,
+                status: None,
+            }
+        }
+    }
+}
+
+fn parse_cpu_counters(text: &str) -> anyhow::Result<CpuCounters> {
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("cpu "))
+        .context("/proc/stat 缺 CPU 汇总")?;
+    let mut values = line
+        .split_whitespace()
+        .skip(1)
+        .map(|value| value.parse::<u64>());
+    let user = values.next().context("CPU 缺 user")??;
+    let nice = values.next().context("CPU 缺 nice")??;
+    let system = values.next().context("CPU 缺 system")??;
+    let idle = values.next().context("CPU 缺 idle")??;
+    let iowait = values.next().context("CPU 缺 iowait")??;
+    let irq = values.next().context("CPU 缺 irq")??;
+    let softirq = values.next().context("CPU 缺 softirq")??;
+    let steal = values.next().context("CPU 缺 steal")??;
+    Ok(CpuCounters {
+        idle: idle + iowait,
+        total: user + nice + system + idle + iowait + irq + softirq + steal,
+    })
+}
+
+fn parse_net_counters(text: &str) -> anyhow::Result<NetCounters> {
+    let mut counters = NetCounters::default();
+    for line in text.lines().skip(2) {
+        let Some((interface, values)) = line.split_once(':') else {
+            continue;
+        };
+        if interface.trim() == "lo" {
+            continue;
+        }
+        let values: Vec<&str> = values.split_whitespace().collect();
+        if values.len() < 9 {
+            continue;
+        }
+        counters.rx += values[0].parse::<u64>().unwrap_or(0);
+        counters.tx += values[8].parse::<u64>().unwrap_or(0);
+    }
+    Ok(counters)
+}
+
 /// /proc/loadavg："0.12 0.34 0.56 1/234 5678"。
 fn proc_loadavg() -> anyhow::Result<(f64, f64, f64)> {
     let text = std::fs::read_to_string("/proc/loadavg")?;
@@ -496,8 +726,8 @@ fn proc_uptime() -> anyhow::Result<u64> {
     Ok(secs as u64)
 }
 
-/// /proc/meminfo：返回 (MemTotal, MemAvailable)，单位统一成字节。
-fn proc_meminfo() -> anyhow::Result<(u64, u64)> {
+/// /proc/meminfo：返回 (MemTotal, MemAvailable, SwapTotal, SwapUsed)，单位为字节。
+fn proc_meminfo() -> anyhow::Result<(u64, u64, u64, u64)> {
     let text = std::fs::read_to_string("/proc/meminfo")?;
     let mut fields: HashMap<&str, u64> = HashMap::new();
     for line in text.lines() {
@@ -523,7 +753,16 @@ fn proc_meminfo() -> anyhow::Result<(u64, u64)> {
         .or_else(|| fields.get("MemFree"))
         .copied()
         .context("meminfo 缺 MemAvailable")?;
-    Ok((total, available))
+    Ok((
+        total,
+        available,
+        fields.get("SwapTotal").copied().unwrap_or(0),
+        fields
+            .get("SwapTotal")
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(fields.get("SwapFree").copied().unwrap_or(0)),
+    ))
 }
 
 /// /proc/self/status 的 VmRSS。
@@ -541,4 +780,28 @@ fn proc_rss() -> anyhow::Result<u64> {
         }
     }
     anyhow::bail!("status 缺 VmRSS")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_parser_excludes_guest_time_from_total() {
+        let cpu = parse_cpu_counters("cpu  100 20 30 500 40 5 5 10 10 2\ncpu0 1 2 3 4 5 6 7 8\n")
+            .unwrap();
+        assert_eq!(cpu.idle, 540);
+        assert_eq!(cpu.total, 710);
+        assert!(parse_cpu_counters("cpu0 1 2 3\n").is_err());
+    }
+
+    #[test]
+    fn network_parser_excludes_loopback_and_reads_transmit_bytes() {
+        let counters = parse_net_counters(
+            "Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n eth0: 100 1 0 0 0 0 0 0 200 1 0 0 0 0 0 0\n lo: 900 1 0 0 0 0 0 0 900 1 0 0 0 0 0 0\n",
+        )
+        .unwrap();
+        assert_eq!(counters.rx, 100);
+        assert_eq!(counters.tx, 200);
+    }
 }

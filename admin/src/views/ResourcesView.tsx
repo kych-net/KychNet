@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
+  NetworkEvent,
+  NetworkStatus,
   RepoBranchStats,
   RepoCommitStats,
   RepoDetail,
@@ -28,10 +30,10 @@ function fmtDuration(secs: number): string {
   return days > 0 ? `${days} 天 ${hours} 小时` : `${hours} 小时`;
 }
 
-/** 把 ISO 时间显示成简短的本地时间；无效值原样返回。 */
-function fmtTime(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+/** 把时间戳或 ISO 时间显示成简短的本地时间；无效值原样返回。 */
+function fmtTime(value: string | number): string {
+  const d = new Date(typeof value === "number" ? value * 1000 : value);
+  return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
 }
 
 /** 简单的用量条：超过 85% 变警示色。 */
@@ -51,6 +53,111 @@ function UsageBar({ used, total }: { used: number; total: number }) {
         {percent}% · {fmtBytes(used)} / {fmtBytes(total)}
       </span>
     </div>
+  );
+}
+
+function MiniTrend({
+  history,
+  value,
+  max,
+  label,
+}: {
+  history: SystemResources["history"];
+  value: (point: SystemResources["history"][number]) => number | null;
+  max: number;
+  label: string;
+}) {
+  const points = history.flatMap((point, index) => {
+    const current = value(point);
+    if (current === null) return [];
+    const x = history.length > 1 ? (index / (history.length - 1)) * 600 : 0;
+    const y = 110 - Math.min(1, Math.max(0, current / max)) * 100;
+    return [`${x.toFixed(1)},${y.toFixed(1)}`];
+  });
+  return (
+    <div className="res-trend">
+      <svg viewBox="0 0 600 120" role="img" aria-label={label} preserveAspectRatio="none">
+        <line x1="0" y1="10" x2="600" y2="10" />
+        <line x1="0" y1="60" x2="600" y2="60" />
+        <line x1="0" y1="110" x2="600" y2="110" />
+        {points.length > 1 && <polyline points={points.join(" ")} />}
+      </svg>
+      {points.length < 2 && <span className="hint">正在积累历史采样…</span>}
+      {history.length > 1 && (
+        <div className="res-trend-range">
+          <span>{fmtTime(history[0].at)}</span>
+          <span>{fmtTime(history[history.length - 1].at)}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const CHECK_LABELS: Record<string, string> = {
+  ipv6_address: "公网 IPv6 地址",
+  ipv6_route: "IPv6 默认路由",
+  netplan_persistent: "netplan 持久配置",
+  netplan_generated: "systemd 生成配置",
+  ipv6_listeners: "IPv6 监听端口",
+  public_ipv6_probe: "独立 IPv6 出站探测",
+};
+
+function checkLabel(name: string): string {
+  return CHECK_LABELS[name] ?? name;
+}
+
+function NetworkPanel({ status }: { status: NetworkStatus }) {
+  const stale = Math.abs(Date.now() / 1000 - status.checked_at) > 120;
+  const healthy = status.healthy && !stale;
+  return (
+    <section className="res-card res-wide res-network">
+      <div className="res-network-heading">
+        <div>
+          <h4>公网 IPv6 网络哨兵</h4>
+          <p className="hint">
+            {status.interface} · {status.expected_address} · 网关 {status.gateway}
+          </p>
+        </div>
+        <span className={`res-health ${healthy ? "ok" : "bad"}`}>
+          {stale ? "巡检数据过期" : healthy ? "网络正常" : "发现异常"}
+        </span>
+      </div>
+      <div className="res-network-meta">
+        <span>最近检查 {fmtTime(status.checked_at)}</span>
+        <span>连续失败 {status.consecutive_failures} 次</span>
+        <span>最近正常 {status.last_healthy_at ? fmtTime(status.last_healthy_at) : "尚无记录"}</span>
+        <span>最近变化 {fmtTime(status.last_change_at)}</span>
+      </div>
+      <div className="res-checks">
+        {status.checks.map((check) => (
+          <div className={`res-check ${check.ok ? "ok" : "bad"}`} key={check.name}>
+            <b>{check.ok ? "通过" : "失败"} · {checkLabel(check.name)}</b>
+            <span>{check.detail}</span>
+          </div>
+        ))}
+      </div>
+      <h5 className="res-repo-subtitle">巡检事件</h5>
+      {status.recent_events.length === 0 ? (
+        <p className="hint">暂无状态变化事件；正常时每小时记录一次心跳。</p>
+      ) : (
+        <ul className="res-events">
+          {status.recent_events.slice(0, 20).map((event) => (
+            <li className={`res-event ${event.severity}`} key={`${event.at}-${event.message}`}>
+              <span className="res-event-severity">
+                {event.severity === "critical" ? "严重" : event.severity === "warning" ? "警告" : "信息"}
+              </span>
+              <div>
+                <b>{event.message}</b>
+                <p>{fmtTime(event.at)} · 连续失败 {event.consecutive_failures} 次</p>
+                {event.failed_checks.length > 0 && (
+                  <p>失败项：{event.failed_checks.map(checkLabel).join("、")}</p>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -191,8 +298,7 @@ function RepoCard({ repo }: { repo: RepoStats }) {
 }
 
 /**
- * 资源监控：负载 / 内存 / 磁盘 / 数据库存储 / 各仓库存储占用，10 秒自动刷新。
- * 指标全部现读，不做历史曲线——要长期趋势应该交给系统级监控。
+ * 资源监控：实时指标、60 分钟历史趋势、IPv6 巡检事件与仓库存储占用。
  */
 export function ResourcesView() {
   const [res, setRes] = useState<SystemResources | null>(null);
@@ -280,9 +386,25 @@ export function ResourcesView() {
           <p className="hint">开机 {fmtDuration(res.uptime_secs)}</p>
         </div>
         <div className="res-card">
+          <h4>CPU 使用率</h4>
+          <p className="res-big">{res.cpu_percent === null ? "采样中" : `${res.cpu_percent.toFixed(1)}%`}</p>
+          <p className="hint">基于 /proc/stat 两次采样差值 · {res.cpu_cores} 核</p>
+        </div>
+        <div className="res-card">
           <h4>内存</h4>
           <UsageBar used={memUsed} total={res.mem_total} />
           <p className="hint">serve 进程常驻 {fmtBytes(res.process_rss)}</p>
+        </div>
+        <div className="res-card">
+          <h4>交换内存</h4>
+          <UsageBar used={res.swap_used} total={res.swap_total} />
+          <p className="hint">{res.swap_total > 0 ? "发生换页时需关注磁盘 I/O" : "系统未配置 swap"}</p>
+        </div>
+        <div className="res-card">
+          <h4>网络流量</h4>
+          <p className="res-big">↓ {fmtBytes(res.net_rx_bytes)}</p>
+          <p className="res-big">↑ {fmtBytes(res.net_tx_bytes)}</p>
+          <p className="hint">上次资源采样至今 · 不含回环网卡</p>
         </div>
         {res.disks.map((disk) => (
           <div className="res-card" key={disk.label}>
@@ -290,9 +412,9 @@ export function ResourcesView() {
             <p className="res-path" title={disk.path}>
               {disk.path}
             </p>
-            {/* 只显示目录自身占用：这几个目录都在同一分区，分区用量对它们
-                来说完全一样，展示出来只会让人误以为每个目录都占了整块盘。 */}
             <p className="res-big">{fmtBytes(disk.dir_bytes)}</p>
+            <p className="hint">目录自身占用</p>
+            <UsageBar used={disk.used_bytes} total={disk.total_bytes} />
           </div>
         ))}
         <div className="res-card">
@@ -302,6 +424,53 @@ export function ResourcesView() {
             git_objects {res.git_objects} 行 · 原始 {fmtBytes(res.git_objects_bytes)}
           </p>
           <p className="hint">LFS 对象 {fmtBytes(res.lfs_bytes)}</p>
+        </div>
+      </div>
+
+      {res.network.available ? (
+        res.network.status ? (
+          <NetworkPanel status={res.network.status} />
+        ) : (
+          <div className="res-card res-wide">
+            <h4>公网 IPv6 网络哨兵</h4>
+            <p className="error">状态文件无法读取，请检查 kychnet-network-guard.service。</p>
+          </div>
+        )
+      ) : (
+        <div className="res-card res-wide">
+          <h4>公网 IPv6 网络哨兵</h4>
+          <p className="hint">尚未启用；请安装并启动 kychnet-network-guard.timer。</p>
+        </div>
+      )}
+
+      <h3 className="res-section-title">最近 60 分钟趋势</h3>
+      <div className="res-trends">
+        <div className="res-card">
+          <h4>CPU 使用率</h4>
+          <MiniTrend
+            history={res.history}
+            value={(point) => point.cpu_percent}
+            max={100}
+            label="最近 60 分钟 CPU 使用率"
+          />
+        </div>
+        <div className="res-card">
+          <h4>内存使用率</h4>
+          <MiniTrend
+            history={res.history}
+            value={(point) => point.mem_total > 0 ? (point.mem_used / point.mem_total) * 100 : null}
+            max={100}
+            label="最近 60 分钟内存使用率"
+          />
+        </div>
+        <div className="res-card">
+          <h4>根分区使用率</h4>
+          <MiniTrend
+            history={res.history}
+            value={(point) => point.disk_total > 0 ? (point.disk_used / point.disk_total) * 100 : null}
+            max={100}
+            label="最近 60 分钟根分区使用率"
+          />
         </div>
       </div>
 

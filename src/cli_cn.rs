@@ -206,6 +206,7 @@ pub(crate) fn is_english_command(s: &str) -> bool {
             | "user"
             | "passkey"
             | "deploy"
+            | "network-guard"
             | "publish-static"
             | "backup-write"
     )
@@ -328,11 +329,18 @@ fn parse_cn(cmd: &'static Cmd, rest: &str) -> Result<Vec<String>, String> {
         positional.push_str(&before);
         let (value, tail) = split_value(after, keys);
         let value = value.to_string();
-        let next = if is_flag_key(key) { after.to_string() } else { tail.to_string() };
+        let next = if is_flag_key(key) {
+            after.to_string()
+        } else {
+            tail.to_string()
+        };
         match key {
             "可用" => {
                 let n = parse_count(value.trim_end_matches('次')).ok_or_else(|| {
-                    format!("「可用」后面要跟次数（正整数或中文数字），收到「{}」。", value)
+                    format!(
+                        "「可用」后面要跟次数（正整数或中文数字），收到「{}」。",
+                        value
+                    )
                 })?;
                 uses = n.to_string();
             }
@@ -384,12 +392,20 @@ fn parse_cn(cmd: &'static Cmd, rest: &str) -> Result<Vec<String>, String> {
     }
 
     let need = match cmd.kind {
-        Kind::InviteRevoke | Kind::UserCreate | Kind::UserCreateAdmin | Kind::UserDisable
-        | Kind::UserEnable | Kind::PasskeyReset => 1,
+        Kind::InviteRevoke
+        | Kind::UserCreate
+        | Kind::UserCreateAdmin
+        | Kind::UserDisable
+        | Kind::UserEnable
+        | Kind::PasskeyReset => 1,
         _ => 0,
     };
     if need == 1 && positional.is_empty() {
-        let what = if cmd.kind == Kind::InviteRevoke { "邀请码" } else { "用户名" };
+        let what = if cmd.kind == Kind::InviteRevoke {
+            "邀请码"
+        } else {
+            "用户名"
+        };
         return Err(format!("{}还缺{}。\n用法：{}", cmd.cn, what, cmd.usage));
     }
     if need == 0 && !positional.is_empty() {
@@ -436,7 +452,9 @@ fn levenshtein(a: &str, b: &str) -> usize {
     for (i, ca) in a.chars().enumerate() {
         let mut cur = vec![i + 1; b.len() + 1];
         for (j, cb) in b.iter().enumerate() {
-            cur[j + 1] = (prev[j + 1] + 1).min(prev[j] + 1).min(prev[j] + usize::from(ca != *cb));
+            cur[j + 1] = (prev[j + 1] + 1)
+                .min(prev[j] + 1)
+                .min(prev[j] + usize::from(ca != *cb));
         }
         prev = cur;
     }
@@ -588,7 +606,10 @@ pub fn help_text() -> String {
     out.push('\n');
     out.push_str(&format!("  {} <中文命令>\n", NAME));
     out.push_str(&format!("  {} <英文命令>\n\n", NAME));
-    out.push_str(&format!("  例如：{} 创建邀请码可用三次有效期七天\n\n", NAME));
+    out.push_str(&format!(
+        "  例如：{} 创建邀请码可用三次有效期七天\n\n",
+        NAME
+    ));
     out.push_str(&bold("命令一览"));
     out.push('\n');
     let mut last = "";
@@ -677,8 +698,14 @@ mod tests {
         assert_eq!(ok(&["启动服务"]), words(&["serve"]));
         assert_eq!(ok(&["运行服务"]), words(&["serve"]));
         assert_eq!(ok(&["生成静态站"]), words(&["build", "--out=dist"]));
-        assert_eq!(ok(&["生成静态站到public"]), words(&["build", "--out=public"]));
-        assert_eq!(ok(&["生成静态站输出到dist2"]), words(&["build", "--out=dist2"]));
+        assert_eq!(
+            ok(&["生成静态站到public"]),
+            words(&["build", "--out=public"])
+        );
+        assert_eq!(
+            ok(&["生成静态站输出到dist2"]),
+            words(&["build", "--out=dist2"])
+        );
         assert_eq!(ok(&["执行数据库迁移"]), words(&["db", "migrate"]));
         assert_eq!(ok(&["迁移数据库"]), words(&["db", "migrate"]));
     }
@@ -711,19 +738,42 @@ mod tests {
     #[test]
     fn 邀请码命令() {
         assert_eq!(ok(&["列出邀请码"]), words(&["invite", "list"]));
-        assert_eq!(ok(&["作废邀请码ABCD1234"]), words(&["invite", "revoke", "ABCD1234"]));
-        assert_eq!(ok(&["撤销邀请码ABCD1234"]), words(&["invite", "revoke", "ABCD1234"]));
+        assert_eq!(
+            ok(&["作废邀请码ABCD1234"]),
+            words(&["invite", "revoke", "ABCD1234"])
+        );
+        assert_eq!(
+            ok(&["撤销邀请码ABCD1234"]),
+            words(&["invite", "revoke", "ABCD1234"])
+        );
     }
 
     #[test]
     fn 用户命令与定语前置() {
-        assert_eq!(ok(&["创建管理员alice"]), words(&["user", "create", "alice", "--admin"]));
-        assert_eq!(ok(&["创建用户alice设为管理员"]), words(&["user", "create", "alice", "--admin"]));
-        assert_eq!(ok(&["创建用户爱丽丝设为管理员"]), words(&["user", "create", "爱丽丝", "--admin"]));
-        assert_eq!(ok(&["创建管理员爱丽丝"]), words(&["user", "create", "爱丽丝", "--admin"]));
-        assert!(argv(&["创建用户alice名为爱丽丝"]).unwrap_err().contains("不需要"));
+        assert_eq!(
+            ok(&["创建管理员alice"]),
+            words(&["user", "create", "alice", "--admin"])
+        );
+        assert_eq!(
+            ok(&["创建用户alice设为管理员"]),
+            words(&["user", "create", "alice", "--admin"])
+        );
+        assert_eq!(
+            ok(&["创建用户爱丽丝设为管理员"]),
+            words(&["user", "create", "爱丽丝", "--admin"])
+        );
+        assert_eq!(
+            ok(&["创建管理员爱丽丝"]),
+            words(&["user", "create", "爱丽丝", "--admin"])
+        );
+        assert!(argv(&["创建用户alice名为爱丽丝"])
+            .unwrap_err()
+            .contains("不需要"));
         assert_eq!(ok(&["创建用户alice"]), words(&["user", "create", "alice"]));
-        assert_eq!(ok(&["创建用户爱丽丝"]), words(&["user", "create", "爱丽丝"]));
+        assert_eq!(
+            ok(&["创建用户爱丽丝"]),
+            words(&["user", "create", "爱丽丝"])
+        );
         assert_eq!(ok(&["列出用户"]), words(&["user", "list"]));
         assert_eq!(ok(&["停用用户alice"]), words(&["user", "disable", "alice"]));
         assert_eq!(ok(&["启用用户alice"]), words(&["user", "enable", "alice"]));
@@ -731,19 +781,44 @@ mod tests {
 
     #[test]
     fn 的字结构() {
-        assert_eq!(ok(&["重置alice的通行密钥"]), words(&["passkey", "reset", "alice"]));
-        assert_eq!(ok(&["清除alice的密钥"]), words(&["passkey", "reset", "alice"]));
+        assert_eq!(
+            ok(&["重置alice的通行密钥"]),
+            words(&["passkey", "reset", "alice"])
+        );
+        assert_eq!(
+            ok(&["清除alice的密钥"]),
+            words(&["passkey", "reset", "alice"])
+        );
         assert!(argv(&["重置alice"]).unwrap_err().contains("的」字结构"));
     }
 
     #[test]
     fn 英文命令透传() {
-        assert_eq!(ok(&["user", "enable", "bob"]), words(&["user", "enable", "bob"]));
+        assert_eq!(
+            ok(&["user", "enable", "bob"]),
+            words(&["user", "enable", "bob"])
+        );
         assert_eq!(ok(&["invite", "list"]), words(&["invite", "list"]));
         assert_eq!(ok(&["publish-static"]), words(&["publish-static"]));
         assert_eq!(
-            ok(&["backup-write", "--directory", "/tmp", "--filename", "backup"]),
-            words(&["backup-write", "--directory", "/tmp", "--filename", "backup"])
+            ok(&["network-guard", "--state-file", "/tmp/状态.json"]),
+            words(&["network-guard", "--state-file", "/tmp/状态.json"])
+        );
+        assert_eq!(
+            ok(&[
+                "backup-write",
+                "--directory",
+                "/tmp",
+                "--filename",
+                "backup"
+            ]),
+            words(&[
+                "backup-write",
+                "--directory",
+                "/tmp",
+                "--filename",
+                "backup"
+            ])
         );
     }
 
@@ -760,8 +835,14 @@ mod tests {
 
     #[test]
     fn 最长匹配与全局选项() {
-        assert_eq!(match_command("创建邀请码可用三次").unwrap().1, "创建邀请码".len());
-        assert_eq!(match_command("执行数据库迁移").unwrap().1, "执行数据库迁移".len());
+        assert_eq!(
+            match_command("创建邀请码可用三次").unwrap().1,
+            "创建邀请码".len()
+        );
+        assert_eq!(
+            match_command("执行数据库迁移").unwrap().1,
+            "执行数据库迁移".len()
+        );
         let raw = words(&["创建邀请码可用三次", "--帮助"]);
         let (g, rest) = extract_globals(&raw);
         assert!(g.help);

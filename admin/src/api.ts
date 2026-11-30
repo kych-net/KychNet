@@ -439,16 +439,60 @@ export type RepoDetail = {
   commit_list: RepoCommitStats[];
 };
 
+export type ResourceSample = {
+  at: number;
+  cpu_percent: number | null;
+  load1: number;
+  mem_used: number;
+  mem_total: number;
+  swap_used: number;
+  swap_total: number;
+  process_rss: number;
+  disk_used: number;
+  disk_total: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+};
+
+export type NetworkCheck = { name: string; ok: boolean; detail: string };
+export type NetworkEvent = {
+  at: number;
+  severity: "info" | "warning" | "critical";
+  message: string;
+  failed_checks: string[];
+  consecutive_failures: number;
+};
+export type NetworkStatus = {
+  checked_at: number;
+  healthy: boolean;
+  interface: string;
+  expected_address: string;
+  gateway: string;
+  consecutive_failures: number;
+  last_healthy_at: number | null;
+  last_change_at: number;
+  checks: NetworkCheck[];
+  recent_events: NetworkEvent[];
+};
+export type NetworkHealth = { available: boolean; status: NetworkStatus | null };
+
 export type SystemResources = {
   load1: number;
   load5: number;
   load15: number;
   cpu_cores: number;
+  cpu_percent: number | null;
   uptime_secs: number;
   mem_total: number;
   mem_available: number;
+  swap_total: number;
+  swap_used: number;
   process_rss: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
   disks: DiskUsage[];
+  history: ResourceSample[];
+  network: NetworkHealth;
   db_bytes: number;
   git_objects: number;
   git_objects_bytes: number;

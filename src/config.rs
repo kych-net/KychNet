@@ -84,6 +84,8 @@ pub struct Config {
     /// Git HTTP 服务的对外根地址。SSH 侧没有 Host 头可用，
     /// 拼 LFS 的 batch 端点时需要显式配置；换域名或自托管时覆盖。
     pub git_http_base: String,
+    /// root 网络巡检写出的状态文件，供管理端只读展示。
+    pub network_status_file: PathBuf,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -191,6 +193,10 @@ impl Config {
                 .filter(|value| !value.trim().is_empty()),
             ssh_host_key: PathBuf::from(env_or("SSH_HOST_KEY", "ssh_host_ed25519_key")),
             git_http_base: env_or("GIT_HTTP_BASE_URL", "https://kych.net"),
+            network_status_file: PathBuf::from(env_or(
+                "NETWORK_STATUS_FILE",
+                "/var/lib/kychnet-network/status.json",
+            )),
         })
     }
 }

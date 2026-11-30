@@ -11,6 +11,7 @@ mod git;
 mod history;
 mod mcp;
 mod models;
+mod network_guard;
 mod oauth;
 mod project;
 #[cfg(target_os = "linux")]
@@ -85,6 +86,33 @@ enum Command {
     Deploy {
         #[command(subcommand)]
         command: DeployCommand,
+    },
+    /// 巡检公网 IPv6、持久网络配置和关键监听端口（root）
+    NetworkGuard {
+        #[arg(long, default_value = "/var/lib/kychnet-network/status.json")]
+        state_file: PathBuf,
+        #[arg(long, default_value = "/var/log/kychnet-network/events.jsonl")]
+        log_file: PathBuf,
+        #[arg(long, env = "NETWORK_GUARD_INTERFACE", default_value = "eth0")]
+        interface: String,
+        #[arg(long, env = "NETWORK_GUARD_ADDRESS")]
+        expected_address: String,
+        #[arg(long, env = "NETWORK_GUARD_GATEWAY")]
+        gateway: std::net::Ipv6Addr,
+        #[arg(
+            long,
+            env = "NETWORK_GUARD_NETPLAN_FILE",
+            default_value = "/etc/netplan/60-kychnet-ipv6.yaml"
+        )]
+        netplan_file: PathBuf,
+        #[arg(
+            long,
+            env = "NETWORK_GUARD_PROBE_HOST",
+            default_value = "2606:4700:4700::1111"
+        )]
+        probe_host: String,
+        #[arg(long, env = "NETWORK_GUARD_PROBE_PORT", default_value_t = 53)]
+        probe_port: u16,
     },
     /// 原子发布管理端或编辑器静态目录（root）
     #[cfg(target_os = "linux")]
@@ -356,6 +384,33 @@ async fn main() -> Result<()> {
         };
     }
 
+    if let Command::NetworkGuard {
+        state_file,
+        log_file,
+        interface,
+        expected_address,
+        gateway,
+        netplan_file,
+        probe_host,
+        probe_port,
+    } = cli.command
+    {
+        let (address, expected_prefix) = expected_address
+            .split_once('/')
+            .context("NETWORK_GUARD_ADDRESS 必须使用 地址/前缀长度 格式")?;
+        return network_guard::run(network_guard::Config {
+            state_file,
+            log_file,
+            interface,
+            expected_address: address.parse().context("预期 IPv6 地址无效")?,
+            expected_prefix: expected_prefix.parse().context("预期 IPv6 前缀长度无效")?,
+            gateway,
+            netplan_file,
+            probe_host,
+            probe_port,
+        });
+    }
+
     #[cfg(target_os = "linux")]
     if matches!(&cli.command, Command::PublishStatic) {
         return publish_static::publish();
@@ -556,6 +611,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Deploy { .. } => unreachable!("部署命令已在加载业务配置前处理"),
+        Command::NetworkGuard { .. } => unreachable!("网络巡检命令已在加载业务配置前处理"),
         #[cfg(target_os = "linux")]
         Command::PublishStatic | Command::BackupWrite { .. } => {
             unreachable!("静态发布命令已在加载业务配置前处理")
@@ -566,6 +622,26 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_guard_parses_address_and_gateway_without_business_config() {
+        let cli = Cli::try_parse_from([
+            "kych-net",
+            "network-guard",
+            "--expected-address",
+            "2001:db8::1/128",
+            "--gateway",
+            "fe80::1",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::NetworkGuard {
+                expected_address,
+                ..
+            } if expected_address == "2001:db8::1/128"
+        ));
+    }
 
     #[test]
     fn english_command_with_chinese_args_passes_through() {

@@ -1,0 +1,35 @@
+[Unit]
+Description=KychNet public IPv6 network guard
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+StartLimitBurst=0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20s
+User=root
+Group=root
+EnvironmentFile=-/etc/default/kychnet-network-guard
+ExecStart=/opt/kych-net/kych-net network-guard --state-file /var/lib/kychnet-network/status.json --log-file /var/log/kychnet-network/events.jsonl
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_NETLINK AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+StateDirectory=kychnet-network
+StateDirectoryMode=0755
+LogsDirectory=kychnet-network
+LogsDirectoryMode=0755
+ReadWritePaths=/var/lib/kychnet-network /var/log/kychnet-network
+UMask=0027
+TasksMax=32
+MemoryMax=64M
