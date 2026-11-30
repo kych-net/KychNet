@@ -560,6 +560,11 @@ fn write_status(path: &Path, status: &NetworkStatus) -> Result<()> {
             .context("创建网络状态临时文件失败")?;
         file.write_all(&serde_json::to_vec_pretty(status)?)?;
         file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))?;
+        }
         fs::rename(&temporary, path)?;
         Ok(())
     })();
@@ -808,6 +813,14 @@ mod tests {
         };
         write_status(&state, &status).unwrap();
         assert_eq!(read_status(&state).unwrap(), status);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
         append_rotating_log(&log, b"first", 12, 2).unwrap();
         append_rotating_log(&log, b"second", 12, 2).unwrap();
         append_rotating_log(&log, b"third", 12, 2).unwrap();

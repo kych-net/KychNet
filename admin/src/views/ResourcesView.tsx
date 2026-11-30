@@ -74,19 +74,42 @@ function MiniTrend({
     const y = 110 - Math.min(1, Math.max(0, current / max)) * 100;
     return [`${x.toFixed(1)},${y.toFixed(1)}`];
   });
+  const xTicks = history.length > 1
+    ? [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+        const point = history[Math.round(ratio * (history.length - 1))];
+        const date = new Date(point.at * 1000);
+        return {
+          time: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          full: fmtTime(point.at),
+        };
+      })
+    : [];
   return (
     <div className="res-trend">
-      <svg viewBox="0 0 600 120" role="img" aria-label={label} preserveAspectRatio="none">
-        <line x1="0" y1="10" x2="600" y2="10" />
-        <line x1="0" y1="60" x2="600" y2="60" />
-        <line x1="0" y1="110" x2="600" y2="110" />
-        {points.length > 1 && <polyline points={points.join(" ")} />}
-      </svg>
-      {points.length < 2 && <span className="hint">正在积累历史采样…</span>}
-      {history.length > 1 && (
-        <div className="res-trend-range">
-          <span>{fmtTime(history[0].at)}</span>
-          <span>{fmtTime(history[history.length - 1].at)}</span>
+      <div className="res-trend-chart">
+        <div className="res-trend-y-axis" aria-hidden="true">
+          <span>{max}%</span>
+          <span>{max / 2}%</span>
+          <span>0%</span>
+        </div>
+        <div className="res-trend-plot">
+          <svg viewBox="0 0 600 120" role="img" aria-label={label} preserveAspectRatio="none">
+            {[10, 35, 60, 85, 110].map((y) => (
+              <line key={y} x1="0" y1={y} x2="600" y2={y} />
+            ))}
+            {[0, 150, 300, 450, 600].map((x) => (
+              <line key={x} x1={x} y1="10" x2={x} y2="110" />
+            ))}
+            {points.length > 1 && <polyline points={points.join(" ")} />}
+          </svg>
+          {points.length < 2 && <span className="hint">正在积累历史采样…</span>}
+        </div>
+      </div>
+      {xTicks.length > 0 && (
+        <div className="res-trend-x-axis">
+          {xTicks.map((tick, index) => (
+            <span key={`${tick.full}-${index}`} title={tick.full}>{tick.time}</span>
+          ))}
         </div>
       )}
     </div>
