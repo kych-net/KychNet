@@ -49,7 +49,9 @@ export function SettingsView() {
   const [serverBuildError, setServerBuildError] = useState("");
   const [serverBuildStarting, setServerBuildStarting] = useState(false);
   const [serverBuildDownloading, setServerBuildDownloading] = useState(false);
-  const [deploymentApproving, setDeploymentApproving] = useState(false);
+  const [deploymentAction, setDeploymentAction] = useState<"approve" | "reject" | null>(null);
+  const [resolvedDeploymentId, setResolvedDeploymentId] = useState<string | null>(null);
+  const [deploymentDecisionError, setDeploymentDecisionError] = useState("");
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
   const serverBuildGeneration = useRef(0);
@@ -262,22 +264,22 @@ export function SettingsView() {
     void performServerBuildDownload();
   }
 
-  async function performDeploymentApproval() {
+  async function performDeploymentDecision(action: "approve" | "reject") {
     const generation = ++serverBuildGeneration.current;
-    setDeploymentApproving(true);
-    setServerBuildError("");
+    setDeploymentAction(action);
+    setDeploymentDecisionError("");
     try {
       const latest = await api.serverBuildStatus();
       if (generation !== serverBuildGeneration.current) return;
       setServerBuild(latest);
       if (latest.step_up_required) {
-        requestStepUp(performDeploymentApproval);
+        requestStepUp(() => performDeploymentDecision(action));
         return;
       }
       const artifact = latest.artifact;
       const requestId = artifact?.deployment_request_id ?? latest.deployment?.id;
       if (!artifact || !requestId || latest.deployment?.state !== "queued") {
-        throw new Error("当前没有可批准的部署请求，请刷新后重试");
+        throw new Error("当前没有待处理的部署请求，请刷新后重试");
       }
       const frontends = (artifact.frontends ?? []).map(({ name, filename, size, sha256 }) => ({
         name,
@@ -285,35 +287,46 @@ export function SettingsView() {
         size,
         sha256,
       }));
+      const rejecting = action === "reject";
+      const consequence = rejecting
+        ? "拒绝后不会安装任何产物，当前线上程序保持不变。"
+        : "批准后将由 root 部署器替换线上产物，并自动执行健康检查与失败回滚。";
       if (!window.confirm(
-        `确认批准部署 ${requestId}？\n后端提交：${artifact.commit || "未知"}\nSHA-256：${artifact.sha256}\n前端产物：${frontends.length} 个\n\n批准后将由 root 部署器替换线上产物，并自动执行健康检查与失败回滚。`,
+        `确认${rejecting ? "拒绝" : "批准"}部署 ${requestId}？\n后端提交：${artifact.commit || "未知"}\nSHA-256：${artifact.sha256}\n前端产物：${frontends.length} 个\n\n${consequence}`,
       )) return;
-      await api.approveDeployment(requestId, artifact.sha256, frontends);
+      if (rejecting) {
+        await api.rejectDeployment(requestId, artifact.sha256, frontends);
+      } else {
+        await api.approveDeployment(requestId, artifact.sha256, frontends);
+      }
+      setResolvedDeploymentId(requestId);
       setServerBuild({
         ...latest,
         deployment: {
           ...latest.deployment,
-          message: "已通过网站批准，root 部署器正在校验并部署；健康检查失败时自动回滚。",
+          message: rejecting
+            ? "已通过网站拒绝部署；未安装任何产物。"
+            : "已通过网站批准，root 部署器正在校验并部署；健康检查失败时自动回滚。",
         },
       });
     } catch (e) {
       if (isStepUpRequired(e)) {
-        requestStepUp(performDeploymentApproval);
+        requestStepUp(() => performDeploymentDecision(action));
       } else {
-        setServerBuildError((e as Error).message);
+        setDeploymentDecisionError((e as Error).message);
       }
     } finally {
-      setDeploymentApproving(false);
+      setDeploymentAction(null);
     }
   }
 
-  function approveDeployment() {
+  function decideDeployment(action: "approve" | "reject") {
     if (serverBuild?.step_up_required) {
       serverBuildGeneration.current += 1;
-      requestStepUp(performDeploymentApproval);
+      requestStepUp(() => performDeploymentDecision(action));
       return;
     }
-    void performDeploymentApproval();
+    void performDeploymentDecision(action);
   }
 
   function updateLink(index: number, field: keyof NavLink, value: string) {
@@ -345,8 +358,14 @@ export function SettingsView() {
     });
   }
 
+  const pendingDeployment =
+    serverBuild?.deployment?.state === "queued" &&
+    serverBuild.deployment.id !== resolvedDeploymentId
+      ? serverBuild.deployment
+      : null;
+
   return (
-    <section>
+    <section className={pendingDeployment ? "settings-view has-deployment-approval" : "settings-view"}>
       <h2>站点设置</h2>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
@@ -521,7 +540,7 @@ export function SettingsView() {
         从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的{" "}
         <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建 Rust 后端、管理端和编辑器。
         {serverBuild?.auto_deploy
-          ? " 编译成功后提交部署请求；在网站上重新验证并批准后，root 部署器才会替换线上产物，健康检查失败时恢复旧版本。"
+          ? " 编译成功后提交部署请求；在网站上重新验证并批准或拒绝后，root 部署器才会替换线上产物，健康检查失败时恢复旧版本。"
           : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
       </p>
       {serverBuildError && <p className="error" role="alert">{serverBuildError}</p>}
@@ -554,7 +573,7 @@ export function SettingsView() {
           }
         >
           {serverBuild?.deployment?.state === "queued"
-            ? "等待网站批准…"
+            ? "等待网站审批…"
             : serverBuild?.running
               ? "编译中…"
               : serverBuildStarting
@@ -573,25 +592,11 @@ export function SettingsView() {
             {serverBuildDownloading ? "正在校验并下载…" : "下载后端产物"}
           </button>
         )}
-        {serverBuild?.deployment?.state === "queued" && (
-          <button
-            type="button"
-            className="primary"
-            onClick={approveDeployment}
-            disabled={deploymentApproving || !!serverBuild.running}
-          >
-            {deploymentApproving
-              ? "正在批准…"
-              : serverBuild.step_up_required
-                ? "重新验证并批准部署"
-                : "核对并批准部署"}
-          </button>
-        )}
       </div>
       {(serverBuild?.running || serverBuild?.deployment?.state === "queued") && (
         <p>
           {serverBuild.deployment?.state === "queued"
-            ? "编译已完成，请核对产物摘要并在网站上批准；批准前不会替换线上程序。"
+            ? "编译已完成，请核对产物摘要并在网站上批准或拒绝；处理前不会替换线上程序。"
             : "服务器正在编译前后端，关闭页面不会中断；重新打开页面可继续查看状态。"}
         </p>
       )}
@@ -600,12 +605,14 @@ export function SettingsView() {
           <p>
             部署状态：
             {serverBuild.deployment.state === "queued"
-              ? "等待网站批准"
+              ? "等待网站审批"
               : serverBuild.deployment.state === "succeeded"
                 ? "成功"
                 : serverBuild.deployment.state === "rolled_back"
                   ? "失败并已回滚"
-                  : "失败"}
+                  : serverBuild.deployment.state === "rejected"
+                    ? "已拒绝"
+                    : "失败"}
             {serverBuild.deployment.finished_at !== null && (
               <>，{formatTime(serverBuild.deployment.finished_at)} 结束</>
             )}
@@ -613,7 +620,8 @@ export function SettingsView() {
           <p
             className={
               serverBuild.deployment.state === "succeeded" ||
-              serverBuild.deployment.state === "queued"
+              serverBuild.deployment.state === "queued" ||
+              serverBuild.deployment.state === "rejected"
                 ? "hint"
                 : "error"
             }
@@ -687,6 +695,54 @@ export function SettingsView() {
         <pre className="build-log" aria-label="前后端编译日志">
           {serverBuild.last.tail || "正在等待编译输出…"}
         </pre>
+      )}
+
+      {pendingDeployment && (
+        <aside className="deployment-approval-bar" aria-label="待批准部署">
+          <div className="deployment-approval-summary">
+            <div>
+              <strong>有待批准的部署</strong>
+              <p>产物已构建完成，批准或拒绝后此框会消失。</p>
+            </div>
+            <div className="deployment-approval-meta">
+              <span>请求：<code>{pendingDeployment.id}</code></span>
+              {serverBuild?.artifact && (
+                <>
+                  <span>提交：<code>{serverBuild.artifact.commit || "未知"}</code></span>
+                  <span>SHA-256：<code>{serverBuild.artifact.sha256}</code></span>
+                </>
+              )}
+              {serverBuild?.step_up_required && (
+                <span>重新验证身份后可核对并处理部署。</span>
+              )}
+            </div>
+          </div>
+          {deploymentDecisionError && (
+            <p className="error" role="alert">{deploymentDecisionError}</p>
+          )}
+          <div className="deployment-approval-actions">
+            <button
+              type="button"
+              className="danger"
+              onClick={() => decideDeployment("reject")}
+              disabled={deploymentAction !== null}
+            >
+              {deploymentAction === "reject" ? "正在拒绝…" : "拒绝部署"}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => decideDeployment("approve")}
+              disabled={deploymentAction !== null}
+            >
+              {deploymentAction === "approve"
+                ? "正在批准…"
+                : serverBuild?.step_up_required
+                  ? "重新验证并批准"
+                  : "核对并批准"}
+            </button>
+          </div>
+        </aside>
       )}
 
       <StepUpDialog

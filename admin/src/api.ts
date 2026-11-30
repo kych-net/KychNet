@@ -176,7 +176,7 @@ export type ServerArtifact = {
   deployment_request_id?: string | null;
 };
 
-export type DeploymentState = "queued" | "succeeded" | "failed" | "rolled_back";
+export type DeploymentState = "queued" | "succeeded" | "failed" | "rolled_back" | "rejected";
 
 export type DeploymentFrontend = {
   name: string;
@@ -715,7 +715,12 @@ export const api = {
     request<ServerBuildStatus>("/system/server-build", { signal }),
   startServerBuild: () => request<ServerBuildStatus>("/system/server-build", { method: "POST" }),
   approveDeployment: (id: string, sha256: string, frontends: DeploymentFrontend[]) =>
-    request<{ approved: boolean; request_id: string }>(`/deploy/requests/${encodeURIComponent(id)}/approve`, {
+    request<{ approved: boolean; rejected: boolean; request_id: string }>(`/deploy/requests/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ sha256, frontends }),
+    }),
+  rejectDeployment: (id: string, sha256: string, frontends: DeploymentFrontend[]) =>
+    request<{ approved: boolean; rejected: boolean; request_id: string }>(`/deploy/requests/${encodeURIComponent(id)}/reject`, {
       method: "POST",
       body: JSON.stringify({ sha256, frontends }),
     }),

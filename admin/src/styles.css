@@ -1415,6 +1415,86 @@ button.primary:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
+.settings-view.has-deployment-approval {
+  padding-bottom: 13rem;
+}
+
+.deployment-approval-bar {
+  position: fixed;
+  z-index: 30;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem 1.5rem;
+  width: min(980px, calc(100vw - 2rem));
+  margin: 0 auto;
+  padding: 1rem 1.1rem;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+}
+
+.deployment-approval-summary {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.deployment-approval-summary p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.deployment-approval-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.deployment-approval-meta code {
+  overflow-wrap: anywhere;
+}
+
+.deployment-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.deployment-approval-bar > .error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.deployment-approval-bar button.danger {
+  color: var(--error-text);
+  background: var(--error-bg);
+  border-color: var(--error-border);
+}
+
+.deployment-approval-bar button.danger:hover:not(:disabled) {
+  border-color: var(--error-text);
+  background: color-mix(in srgb, var(--error-bg) 88%, var(--error-text));
+}
+
+@media (max-width: 720px) {
+  .deployment-approval-bar {
+    grid-template-columns: 1fr;
+  }
+
+  .deployment-approval-actions {
+    justify-content: flex-end;
+  }
+}
+
 table {
   width: 100%;
   overflow: hidden;

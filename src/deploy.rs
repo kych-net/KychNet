@@ -25,6 +25,7 @@ pub(crate) enum DeploymentState {
     Succeeded,
     Failed,
     RolledBack,
+    Rejected,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -94,6 +95,36 @@ fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeploymentRejection {
+    pub(crate) rejected: bool,
+    pub(crate) artifact_sha256: String,
+    #[serde(default)]
+    pub(crate) frontends: Vec<DeployFrontend>,
+}
+
+impl DeploymentRejection {
+    fn validate(&self, id: &str) -> Result<()> {
+        if !self.rejected {
+            bail!("部署拒绝标记无效");
+        }
+        if Uuid::parse_str(id)
+            .ok()
+            .as_ref()
+            .map(Uuid::to_string)
+            .as_deref()
+            != Some(id)
+        {
+            bail!("部署请求 ID 必须使用规范 UUID 格式");
+        }
+        if !valid_sha256(&self.artifact_sha256) {
+            bail!("部署产物 SHA-256 不合法");
+        }
+        validate_frontends(&self.frontends)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct DeploymentResult {
     pub(crate) id: String,
     pub(crate) artifact_sha256: String,
@@ -108,7 +139,7 @@ impl DeploymentResult {
             id: request.id.clone(),
             artifact_sha256: request.sha256.clone(),
             state: DeploymentState::Queued,
-            message: "等待管理员在网站上重新验证并批准部署".to_string(),
+            message: "等待管理员在网站上重新验证并批准或拒绝部署".to_string(),
             finished_at: None,
         }
     }
@@ -401,6 +432,63 @@ pub(crate) fn approve_with_digest(
     Ok(())
 }
 
+pub(crate) fn reject_with_digest(
+    config: ApprovalConfig,
+    expected_sha256: Option<&str>,
+    expected_frontends: Option<&[DeployFrontend]>,
+) -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        bail!("部署拒绝只支持 Linux");
+    }
+    if !is_root() {
+        bail!("部署拒绝必须由 root 执行");
+    }
+    reject_request(config, expected_sha256, expected_frontends)
+}
+
+fn reject_request(
+    config: ApprovalConfig,
+    expected_sha256: Option<&str>,
+    expected_frontends: Option<&[DeployFrontend]>,
+) -> Result<()> {
+    ensure_directory(&config.artifact_dir)?;
+    ensure_directory(&config.request_dir)?;
+    ensure_root_private_directory(&config.approval_dir)?;
+    validate_approval_directories(
+        &config.approval_dir,
+        &[&config.artifact_dir, &config.request_dir],
+    )?;
+    let parsed = Uuid::parse_str(&config.id).context("部署请求 ID 不是 UUID")?;
+    if parsed.to_string() != config.id {
+        bail!("部署请求 ID 必须使用规范 UUID 格式");
+    }
+    let source = config.request_dir.join(request_filename(&config.id));
+    let bytes = read_request_bytes(&source)?;
+    let request: DeploymentRequest = serde_json::from_slice(&bytes).context("解析部署请求失败")?;
+    if request.id != config.id {
+        bail!("部署请求 ID 与文件名不一致");
+    }
+    request.validate()?;
+    validate_confirmed_request(&request, expected_sha256, expected_frontends)?;
+    let rejection = DeploymentRejection {
+        rejected: true,
+        artifact_sha256: request.sha256,
+        frontends: request.frontends,
+    };
+    let decision = serde_json::to_vec(&rejection)?;
+    let destination = config.approval_dir.join(request_filename(&config.id));
+    if destination.exists() {
+        if read_request_bytes(&destination)? == decision {
+            println!("部署请求已拒绝：{}", config.id);
+            return Ok(());
+        }
+        bail!("同一 ID 已批准或拒绝过不同内容");
+    }
+    write_approved_request(&destination, &decision)?;
+    println!("部署请求已拒绝：{}", config.id);
+    Ok(())
+}
+
 fn validate_confirmed_request(
     request: &DeploymentRequest,
     expected_sha256: Option<&str>,
@@ -672,6 +760,41 @@ struct FrontendDeployment {
     backup: PathBuf,
 }
 
+fn reject_one(
+    config: &DeployConfig,
+    request_path: &Path,
+    id: &str,
+    rejection: &DeploymentRejection,
+) -> Result<()> {
+    rejection.validate(id)?;
+    let original = config.request_dir.join(request_filename(id));
+    let request = read_request(&original)?;
+    request.validate()?;
+    if request.id != id {
+        bail!("部署请求 ID 与文件名不一致");
+    }
+    if rejection.artifact_sha256 != request.sha256 || rejection.frontends != request.frontends {
+        bail!("部署拒绝标记与原始请求不一致");
+    }
+    write_result(
+        &config.result_dir.join(result_filename(id)),
+        &DeploymentResult {
+            id: id.to_string(),
+            artifact_sha256: request.sha256,
+            state: DeploymentState::Rejected,
+            message: "管理员已在网站上拒绝部署；未安装任何产物".to_string(),
+            finished_at: Some(chrono::Utc::now().timestamp()),
+        },
+    )?;
+    clear_recovery_phase(config, id)?;
+    archive_approved_request(config, request_path, id, false)?;
+    if original.exists() {
+        archive_request(config, &original, id, false)?;
+    }
+    println!("部署请求已拒绝：{id}");
+    Ok(())
+}
+
 fn deploy_one(
     config: &DeployConfig,
     health_url: &str,
@@ -679,6 +802,13 @@ fn deploy_one(
     request_path: &Path,
     id: &str,
 ) -> Result<()> {
+    if let Ok(bytes) = read_request_bytes(request_path) {
+        if let Ok(rejection) = serde_json::from_slice::<DeploymentRejection>(&bytes) {
+            if rejection.rejected {
+                return reject_one(config, request_path, id, &rejection);
+            }
+        }
+    }
     let result_path = config.result_dir.join(result_filename(id));
     if result_path.exists() {
         match read_recovery_marker(config, id) {
@@ -907,7 +1037,7 @@ fn finish_recovery_request(
 ) -> Result<()> {
     let original = config.request_dir.join(request_filename(id));
     match state {
-        DeploymentState::Succeeded | DeploymentState::RolledBack => {
+        DeploymentState::Succeeded | DeploymentState::RolledBack | DeploymentState::Rejected => {
             archive_approved_request(config, request_path, id, false)?;
             if original.exists() {
                 archive_request(config, &original, id, false)?;
@@ -2927,6 +3057,49 @@ mod tests {
         let mut changed = request.frontends.clone();
         changed[0].sha256 = "1".repeat(64);
         assert!(validate_confirmed_request(&request, None, Some(&changed)).is_err());
+    }
+
+    #[test]
+    fn website_rejection_finishes_without_installing() {
+        let root = temp_root();
+        let config = config(&root);
+        for directory in [
+            &config.artifact_dir,
+            &config.request_dir,
+            &config.approval_dir,
+            &config.result_dir,
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::fs::write(&config.binary, b"old").unwrap();
+        let request = request();
+        let original = config.request_dir.join(request_filename(&request.id));
+        std::fs::write(&original, serde_json::to_vec(&request).unwrap()).unwrap();
+        let rejection = DeploymentRejection {
+            rejected: true,
+            artifact_sha256: request.sha256.clone(),
+            frontends: request.frontends.clone(),
+        };
+        let decision = config.approval_dir.join(request_filename(&request.id));
+        std::fs::write(&decision, serde_json::to_vec(&rejection).unwrap()).unwrap();
+
+        reject_one(&config, &decision, &request.id, &rejection).unwrap();
+
+        assert_eq!(std::fs::read(&config.binary).unwrap(), b"old");
+        let result: DeploymentResult = serde_json::from_slice(
+            &std::fs::read(config.result_dir.join(result_filename(&request.id))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result.state, DeploymentState::Rejected);
+        assert!(result.finished_at.is_some());
+        assert!(!original.exists());
+        assert!(!decision.exists());
+        assert!(
+            collect_pending_requests(&config.request_dir, &config.approval_dir)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -104,6 +104,7 @@ struct ApprovalInput {
 #[derive(Serialize)]
 struct ApprovalResponse {
     approved: bool,
+    rejected: bool,
     request_id: String,
 }
 
@@ -151,6 +152,7 @@ fn router(state: ApiState) -> Router {
         .route("/api/deploy/health", get(health))
         .route("/api/deploy/requests", get(list_requests))
         .route("/api/deploy/requests/{id}/approve", post(approve_request))
+        .route("/api/deploy/requests/{id}/reject", post(reject_request))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             guard_browser_origin,
@@ -293,7 +295,7 @@ fn session_user_id(
     if !step_up_fresh(auth_at, now) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "批准部署需要重新验证身份（登录后的 5 分钟内有效）",
+            "批准或拒绝部署需要重新验证身份（登录后的 5 分钟内有效）",
         ));
     }
     Ok(user_id)
@@ -335,7 +337,7 @@ async fn approve_request(
     if state
         .limits
         .check(
-            &format!("deploy-approve:{}", admin.id),
+            &format!("deploy-decision:{}", admin.id),
             5,
             Duration::from_secs(300),
         )
@@ -343,7 +345,7 @@ async fn approve_request(
     {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "批准请求过于频繁",
+            "部署审批请求过于频繁",
         ));
     }
     if Uuid::parse_str(&id)
@@ -399,12 +401,100 @@ async fn approve_request(
             }
             Ok(Json(ApprovalResponse {
                 approved: true,
+                rejected: false,
                 request_id: id,
             }))
         }
         Err(error) => {
             if let Err(audit_error) = audit_result {
                 tracing::error!(%audit_error, "写入部署批准失败审计日志失败");
+            }
+            Err(ApiError::internal(error))
+        }
+    }
+}
+
+async fn reject_request(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ApprovalInput>,
+) -> std::result::Result<Json<ApprovalResponse>, ApiError> {
+    let admin = authenticate(&state, &headers).await?;
+    if state
+        .limits
+        .check(
+            &format!("deploy-decision:{}", admin.id),
+            5,
+            Duration::from_secs(300),
+        )
+        .is_some()
+    {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "部署审批请求过于频繁",
+        ));
+    }
+    if Uuid::parse_str(&id)
+        .ok()
+        .as_ref()
+        .map(Uuid::to_string)
+        .as_deref()
+        != Some(id.as_str())
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "部署请求 ID 不合法"));
+    }
+    if !deploy::valid_sha256(&input.sha256) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "部署产物 SHA-256 不合法",
+        ));
+    }
+    let config = state.config.clone();
+    let rejection_id = id.clone();
+    let expected_sha256 = input.sha256.clone();
+    let frontends = input.frontends.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        deploy::reject_with_digest(
+            config.approval(rejection_id),
+            Some(&expected_sha256),
+            Some(&frontends),
+        )
+    })
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "服务器内部错误"))?;
+    let (status, message) = match &result {
+        Ok(()) => (
+            StatusCode::OK,
+            format!(
+                "管理员 {} 拒绝部署 {}，SHA-256 {}",
+                admin.username, id, input.sha256
+            ),
+        ),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            format!("管理员 {} 拒绝部署 {} 失败：{error:#}", admin.username, id),
+        ),
+    };
+    let audit_result = write_audit(&state.config.audit_log, &admin.id, &id, status, &message);
+    match result {
+        Ok(()) => {
+            if let Err(error) = audit_result {
+                tracing::error!(%error, "部署已拒绝但审计日志写入失败");
+                return Err(ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "部署已拒绝，但审计日志写入失败；请刷新部署状态并检查服务器",
+                ));
+            }
+            Ok(Json(ApprovalResponse {
+                approved: false,
+                rejected: true,
+                request_id: id,
+            }))
+        }
+        Err(error) => {
+            if let Err(audit_error) = audit_result {
+                tracing::error!(%audit_error, "写入部署拒绝失败审计日志失败");
             }
             Err(ApiError::internal(error))
         }
@@ -508,15 +598,23 @@ mod tests {
     ) -> Response {
         use axum::body::Body;
         use tower::ServiceExt;
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        let mut builder = axum::http::Request::builder().method(&method).uri(uri);
+        if method == Method::POST {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
         if let Some(origin) = origin {
             builder = builder.header(header::ORIGIN, origin);
         }
         if let Some(site) = fetch_site {
             builder = builder.header("sec-fetch-site", site);
         }
+        let body = if method == Method::POST {
+            Body::from(format!(r#"{{"sha256":"{}"}}"#, "0".repeat(64)))
+        } else {
+            Body::empty()
+        };
         router(test_state())
-            .oneshot(builder.body(Body::empty()).unwrap())
+            .oneshot(builder.body(body).unwrap())
             .await
             .unwrap()
     }
@@ -526,6 +624,15 @@ mod tests {
         let response = browser_request(
             Method::POST,
             "/api/deploy/requests/00000000-0000-0000-0000-000000000000/approve",
+            Some("https://evil.example"),
+            Some("same-origin"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let response = browser_request(
+            Method::POST,
+            "/api/deploy/requests/00000000-0000-0000-0000-000000000000/reject",
             Some("https://evil.example"),
             Some("same-origin"),
         )
@@ -569,6 +676,10 @@ mod tests {
                 Method::POST,
                 "/api/deploy/requests/00000000-0000-0000-0000-000000000000/approve",
             ),
+            (
+                Method::POST,
+                "/api/deploy/requests/00000000-0000-0000-0000-000000000000/reject",
+            ),
         ] {
             let response = browser_request(
                 method,
@@ -579,6 +690,18 @@ mod tests {
             .await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn reject_route_requires_a_session() {
+        let response = browser_request(
+            Method::POST,
+            "/api/deploy/requests/00000000-0000-0000-0000-000000000000/reject",
+            Some("https://kych.net"),
+            Some("same-origin"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 Description=Watch KychNet full-stack deployment requests
 
 [Path]
-# 只有 root 批准后才会出现触发文件；服务账号不能写此目录。
+# 只有 root 批准或拒绝后才会出现触发文件；服务账号不能写此目录。
 PathExistsGlob=/opt/kych-net/deploy-approvals/*.json
 Unit=kych-net-deploy.service
 

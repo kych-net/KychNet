@@ -336,7 +336,13 @@ impl ServerBuildCtl {
             status.out_dir.clear();
             status.target = None;
             status.artifact = None;
-            status.deployment = None;
+            if status
+                .deployment
+                .as_ref()
+                .is_some_and(|item| item.state != DeploymentState::Queued)
+            {
+                status.deployment = None;
+            }
             if let Some(last) = status.last.as_mut() {
                 last.tail.clear();
             }
@@ -863,7 +869,7 @@ impl ServerBuildCtl {
         }
 
         self.remove_previous_artifact(previous).await;
-        self.append_log("\n部署请求已提交，等待管理员在网站上批准\n")
+        self.append_log("\n部署请求已提交，等待管理员在网站上批准或拒绝\n")
             .await;
         self.wait_for_deployment(request, Some(self.deploy_timeout))
             .await
@@ -902,7 +908,7 @@ impl ServerBuildCtl {
             }
             if deadline.is_some_and(|value| Instant::now() >= value) {
                 let message = format!(
-                    "\n等待网站批准超时（{} 秒），请在管理端批准部署或检查 kych-net-deploy.service\n",
+                    "\n等待网站处理超时（{} 秒），请在管理端批准或拒绝部署或检查 kych-net-deploy.service\n",
                     timeout.unwrap_or_default().as_secs()
                 );
                 *self.deployment.lock().await = Some(DeploymentResult {
@@ -1676,6 +1682,7 @@ fn deployment_state_label(state: crate::deploy::DeploymentState) -> &'static str
         crate::deploy::DeploymentState::Succeeded => "成功",
         crate::deploy::DeploymentState::Failed => "失败",
         crate::deploy::DeploymentState::RolledBack => "失败并已回滚",
+        crate::deploy::DeploymentState::Rejected => "已拒绝",
     }
 }
 
@@ -2325,7 +2332,7 @@ mod tests {
         let message = ctl
             .wait_for_deployment(&request, Some(Duration::ZERO))
             .await;
-        assert!(message.contains("等待网站批准超时"));
+        assert!(message.contains("等待网站处理超时"));
         let queued = ctl.status().await.deployment.unwrap();
         assert_eq!(queued.state, DeploymentState::Queued);
         assert_eq!(queued.finished_at, None);
