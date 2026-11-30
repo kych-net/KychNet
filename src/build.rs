@@ -849,6 +849,7 @@ fn uuid_pages(
     styles: &[Content],
     raw_assets: &[Content],
     rendered: &HashSet<String>,
+    icon_url: &str,
 ) -> Vec<(String, String)> {
     let mut links: Vec<(String, String, String)> = contents
         .iter()
@@ -866,6 +867,12 @@ fn uuid_pages(
     // 按短码排序，索引页顺序稳定；短码本身即唯一键。
     links.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let favicon_head = if icon_url.is_empty() {
+        "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\n<link rel=\"alternate icon\" href=\"/favicon.ico\">\n".to_string()
+    } else {
+        format!("<link rel=\"icon\" href=\"{}\">\n", escape_html(icon_url))
+    };
+
     let topbar = "<header class=\"topbar\">\n\
                   <a class=\"brand\" href=\"/\"><span class=\"brand-mark\">链</span><span>短链接</span></a>\n\
                   <div class=\"actions\">\n\
@@ -880,7 +887,7 @@ fn uuid_pages(
         let title = escape_html(title);
         // 用 DOM 里的链接做跳转，避免把 URL 再转义一次写进 <script> 字符串。
         let head = format!(
-            "<meta http-equiv=\"refresh\" content=\"0;url={target}\">\n",
+            "{favicon_head}<meta http-equiv=\"refresh\" content=\"0;url={target}\">\n",
             target = target
         );
         let body = format!(
@@ -916,7 +923,7 @@ fn uuid_pages(
         topbar = topbar,
         rows = rows
     );
-    let index = uuid_document("短链接", "", &body, UUID_COPY_SCRIPT);
+    let index = uuid_document("短链接", &favicon_head, &body, UUID_COPY_SCRIPT);
     pages.push((format!("{UUID_NAMESPACE}/index.html"), index));
     pages
 }
@@ -934,6 +941,7 @@ fn sync_uuid_pages(
     contents: &[Content],
     styles: &[Content],
     raw_assets: &[Content],
+    icon_url: &str,
 ) -> Result<()> {
     let rendered: HashSet<String> = contents
         .iter()
@@ -946,7 +954,7 @@ fn sync_uuid_pages(
         })
         .map(|content| content.slug.clone())
         .collect();
-    let pages = uuid_pages(contents, styles, raw_assets, &rendered);
+    let pages = uuid_pages(contents, styles, raw_assets, &rendered, icon_url);
     let mut keep: HashSet<String> = pages.iter().map(|(slug, _)| slug.clone()).collect();
 
     for (slug, html) in &pages {
@@ -1611,7 +1619,13 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
         .chain(styles.iter().map(|style| style.slug.clone()))
         .chain(raw_assets.iter().map(|asset| asset.slug.clone()))
         .collect();
-    let uuid_output = uuid_pages(&contents, &styles, &raw_assets, &rendered);
+    let uuid_output = uuid_pages(
+        &contents,
+        &styles,
+        &raw_assets,
+        &rendered,
+        &settings.icon_url,
+    );
 
     // /项目/ 索引页由项目列表自动生成，不允许被普通内容占用。
     if !snapshots.is_empty() {
@@ -1831,7 +1845,7 @@ pub async fn run_one(
         if let Some(old) = remove.filter(|old| *old != only) {
             remove_output(staged, old)?;
         }
-        sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+        sync_uuid_pages(staged, &contents, &styles, &raw_assets, &settings.icon_url)?;
         stage.publish()?;
         return Ok(());
     }
@@ -1845,7 +1859,7 @@ pub async fn run_one(
         if let Some(old) = remove.filter(|old| *old != only) {
             remove_output(staged, old)?;
         }
-        sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+        sync_uuid_pages(staged, &contents, &styles, &raw_assets, &settings.icon_url)?;
         stage.publish()?;
         return Ok(());
     }
@@ -1870,7 +1884,7 @@ pub async fn run_one(
             bail!("主页不能被删除或取消发布");
         }
         remove_output(staged, only)?;
-        sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+        sync_uuid_pages(staged, &contents, &styles, &raw_assets, &settings.icon_url)?;
         stage.publish()?;
         return Ok(());
     };
@@ -1978,7 +1992,7 @@ pub async fn run_one(
             Err(error) => return Err(error.into()),
         }
     }
-    sync_uuid_pages(staged, &contents, &styles, &raw_assets)?;
+    sync_uuid_pages(staged, &contents, &styles, &raw_assets, &settings.icon_url)?;
     stage.publish()?;
     Ok(())
 }
@@ -2096,7 +2110,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
 
-        let pages = uuid_pages(&[regular, project, unrendered], &[], &[], &rendered);
+        let pages = uuid_pages(&[regular, project, unrendered], &[], &[], &rendered, "");
         assert_eq!(pages.len(), 2, "一个跳转页 + 一个索引页");
         assert_eq!(pages[0].0, "uuid/Abc123_-/index.html");
         assert!(pages[0]
@@ -2128,6 +2142,31 @@ mod tests {
     }
 
     #[test]
+    fn uuid_pages_use_site_icon_or_default_favicon() {
+        let content = sample_content("hello.html", "Icon12345");
+        let rendered: HashSet<String> = ["hello.html"].iter().map(|s| s.to_string()).collect();
+        let icon_url = "https://cdn.example.com/icon.svg?a=1&b=2";
+
+        let pages = uuid_pages(&[content], &[], &[], &rendered, icon_url);
+        assert_eq!(pages.len(), 2);
+        for (_, html) in &pages {
+            assert!(html.contains(
+                "<link rel=\"icon\" href=\"https://cdn.example.com/icon.svg?a=1&amp;b=2\">"
+            ));
+            assert_eq!(html.matches("rel=\"icon\"").count(), 1);
+            assert!(!html.contains("/favicon.svg"));
+        }
+
+        let pages = uuid_pages(&[], &[], &[], &HashSet::new(), "");
+        for (_, html) in &pages {
+            assert!(
+                html.contains("<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">")
+            );
+            assert!(html.contains("<link rel=\"alternate icon\" href=\"/favicon.ico\">"));
+        }
+    }
+
+    #[test]
     fn uuid_pages_include_published_css_and_svg_assets() {
         let mut image = sample_content("图片/图标.svg", "Image123");
         image.format = "svg".into();
@@ -2138,7 +2177,7 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
 
-        let pages = uuid_pages(&[], &[style], &[image], &rendered);
+        let pages = uuid_pages(&[], &[style], &[image], &rendered, "");
         assert_eq!(pages.len(), 3);
         assert_eq!(pages[0].0, "uuid/Image123/index.html");
         let image_target = pages[0]
@@ -2173,7 +2212,7 @@ mod tests {
 
         let ready = sample_content("ready.html", "Ready123");
         let missing = sample_content("missing.html", "Missing1");
-        sync_uuid_pages(&base, &[ready, missing], &[], &[]).unwrap();
+        sync_uuid_pages(&base, &[ready, missing], &[], &[], "").unwrap();
 
         assert!(!uuid.join("Abc123_-/index.html").exists());
         assert!(uuid.join("Ready123/index.html").exists());
