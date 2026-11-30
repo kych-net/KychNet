@@ -429,6 +429,7 @@ impl ServerBuildCtl {
         if let Some(reason) = &self.unavailable_reason {
             api_reject!(StatusCode::CONFLICT, "{reason}");
         }
+        self.status().await;
         let deployment = self.deployment.lock().await.clone();
         if deployment
             .as_ref()
@@ -2294,7 +2295,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timed_out_deployment_stays_queued_and_status_reads_the_later_result() {
+    async fn timed_out_deployment_stays_queued_and_start_reads_the_later_result() {
         let root = std::env::temp_dir().join(format!("kychnet-build-test-{}", Uuid::new_v4()));
         let ctl = Arc::new(ServerBuildCtl::new(ServerBuildConfig {
             work_dir: PathBuf::from("."),
@@ -2356,7 +2357,14 @@ mod tests {
             serde_json::to_vec(&result).unwrap(),
         )
         .unwrap();
-        assert_eq!(ctl.status().await.deployment, Some(result));
+        ctl.running.store(true, Ordering::SeqCst);
+        let error = ctl
+            .start(Uuid::new_v4())
+            .await
+            .err()
+            .expect("已结算的部署不应阻止运行状态检查");
+        assert!(format!("{:#}", error.error).contains("前后端构建在进行"));
+        assert_eq!(ctl.deployment.lock().await.clone(), Some(result));
         let _ = std::fs::remove_dir_all(root);
     }
 
