@@ -863,7 +863,7 @@ impl ServerBuildCtl {
         }
 
         self.remove_previous_artifact(previous).await;
-        self.append_log("\n部署请求已提交，等待 root 管理员批准\n")
+        self.append_log("\n部署请求已提交，等待管理员在网站上批准\n")
             .await;
         self.wait_for_deployment(request, Some(self.deploy_timeout))
             .await
@@ -902,7 +902,7 @@ impl ServerBuildCtl {
             }
             if deadline.is_some_and(|value| Instant::now() >= value) {
                 let message = format!(
-                    "\n等待 root 批准超时（{} 秒），请批准部署请求或检查 kych-net-deploy.service\n",
+                    "\n等待网站批准超时（{} 秒），请在管理端批准部署或检查 kych-net-deploy.service\n",
                     timeout.unwrap_or_default().as_secs()
                 );
                 *self.deployment.lock().await = Some(DeploymentResult {
@@ -2263,6 +2263,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(deployment, Some(result));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let saved: ServerArtifact = serde_json::from_slice(
+                    &std::fs::read(out_dir.join(ARTIFACT_METADATA_FILE)).unwrap(),
+                )
+                .unwrap();
+                if saved.deployment_request_id.is_none() {
+                    break saved;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         let saved: ServerArtifact =
             serde_json::from_slice(&std::fs::read(out_dir.join(ARTIFACT_METADATA_FILE)).unwrap())
                 .unwrap();
@@ -2311,7 +2325,7 @@ mod tests {
         let message = ctl
             .wait_for_deployment(&request, Some(Duration::ZERO))
             .await;
-        assert!(message.contains("等待 root 批准超时"));
+        assert!(message.contains("等待网站批准超时"));
         let queued = ctl.status().await.deployment.unwrap();
         assert_eq!(queued.state, DeploymentState::Queued);
         assert_eq!(queued.finished_at, None);

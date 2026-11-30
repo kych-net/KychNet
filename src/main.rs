@@ -6,6 +6,7 @@ mod collab;
 mod config;
 mod db;
 mod deploy;
+mod deploy_api;
 mod git;
 mod history;
 mod mcp;
@@ -119,6 +120,11 @@ enum DeployCommand {
         editor_dir: PathBuf,
         #[arg(long, default_value = "kych-net")]
         service: String,
+        /// 部署新二进制后同步升级的 root 部署 API 服务
+        #[arg(long)]
+        api_service: Option<String>,
+        #[arg(long)]
+        api_health_url: Option<String>,
         #[arg(long, default_value = "http://127.0.0.1:8080/api/health")]
         health_url: String,
         #[arg(long, default_value_t = 180)]
@@ -133,6 +139,17 @@ enum DeployCommand {
         #[arg(long)]
         approval_dir: PathBuf,
         id: String,
+    },
+    /// 启动仅回环监听、由 Nginx 提供 HTTPS 的 root 部署批准 API
+    Api {
+        #[arg(long, default_value = "127.0.0.1:18081")]
+        bind: std::net::SocketAddr,
+        #[arg(long)]
+        artifact_dir: PathBuf,
+        #[arg(long)]
+        request_dir: PathBuf,
+        #[arg(long)]
+        approval_dir: PathBuf,
     },
 }
 
@@ -293,6 +310,8 @@ async fn main() -> Result<()> {
                 admin_dir,
                 editor_dir,
                 service,
+                api_service,
+                api_health_url,
                 health_url,
                 timeout_secs,
             } => deploy::run(deploy::DeployConfig {
@@ -304,6 +323,8 @@ async fn main() -> Result<()> {
                 admin_dir,
                 editor_dir,
                 service,
+                api_service,
+                api_health_url,
                 health_url,
                 timeout: std::time::Duration::from_secs(timeout_secs.clamp(60, 900)),
             }),
@@ -318,6 +339,20 @@ async fn main() -> Result<()> {
                 approval_dir,
                 id,
             }),
+            DeployCommand::Api {
+                bind,
+                artifact_dir,
+                request_dir,
+                approval_dir,
+            } => {
+                deploy_api::serve(deploy_api::DeployApiConfig::from_env(
+                    bind,
+                    artifact_dir,
+                    request_dir,
+                    approval_dir,
+                )?)
+                .await
+            }
         };
     }
 

@@ -108,7 +108,7 @@ impl DeploymentResult {
             id: request.id.clone(),
             artifact_sha256: request.sha256.clone(),
             state: DeploymentState::Queued,
-            message: "等待 root 管理员批准并部署".to_string(),
+            message: "等待管理员在网站上重新验证并批准部署".to_string(),
             finished_at: None,
         }
     }
@@ -134,6 +134,8 @@ pub(crate) struct DeployConfig {
     pub(crate) admin_dir: PathBuf,
     pub(crate) editor_dir: PathBuf,
     pub(crate) service: String,
+    pub(crate) api_service: Option<String>,
+    pub(crate) api_health_url: Option<String>,
     pub(crate) health_url: String,
     pub(crate) timeout: Duration,
 }
@@ -143,6 +145,64 @@ pub(crate) struct ApprovalConfig {
     pub(crate) request_dir: PathBuf,
     pub(crate) approval_dir: PathBuf,
     pub(crate) id: String,
+}
+
+pub(crate) fn pending_requests(config: &ApprovalConfig) -> Result<Vec<DeploymentRequest>> {
+    ensure_directory(&config.artifact_dir)?;
+    ensure_directory(&config.request_dir)?;
+    ensure_root_private_directory(&config.approval_dir)?;
+    validate_approval_directories(
+        &config.approval_dir,
+        &[&config.artifact_dir, &config.request_dir],
+    )?;
+    collect_pending_requests(&config.request_dir, &config.approval_dir)
+}
+
+fn collect_pending_requests(
+    request_dir: &Path,
+    approval_dir: &Path,
+) -> Result<Vec<DeploymentRequest>> {
+    let mut pending = Vec::new();
+    for entry in std::fs::read_dir(request_dir)? {
+        let entry = entry?;
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if Uuid::parse_str(&id)
+            .ok()
+            .as_ref()
+            .map(Uuid::to_string)
+            .as_deref()
+            != Some(id.as_str())
+        {
+            continue;
+        }
+        if approval_dir.join(request_filename(&id)).exists() {
+            continue;
+        }
+        let Ok(bytes) = read_request_bytes(&entry.path()) else {
+            continue;
+        };
+        let Ok(request) = serde_json::from_slice::<DeploymentRequest>(&bytes) else {
+            continue;
+        };
+        if request.id == id && request.validate().is_ok() {
+            pending.push(request);
+        }
+    }
+    pending.sort_by(|left, right| {
+        right
+            .requested_at
+            .cmp(&left.requested_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    pending.truncate(100);
+    Ok(pending)
 }
 
 pub(crate) fn valid_artifact_filename(filename: &str) -> bool {
@@ -198,16 +258,23 @@ pub(crate) fn run(config: DeployConfig) -> Result<()> {
     ensure_root_private_directory(&config.approval_dir)?;
     ensure_root_readable_directory(&config.result_dir)?;
     ensure_regular_file(&config.binary)?;
-    if config.service.is_empty()
-        || !config
-            .service
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-    {
-        bail!("systemd 服务名不合法");
+    validate_service_name(&config.service)?;
+    if let Some(service) = &config.api_service {
+        validate_service_name(service)?;
+        if service == &config.service {
+            bail!("部署 API 服务不能与后端服务相同");
+        }
+    }
+    if config.api_service.is_some() != config.api_health_url.is_some() {
+        bail!("部署 API 服务与健康检查地址必须同时配置");
     }
     validate_deploy_targets(&config)?;
     let health_url = parse_health_url(&config.health_url)?;
+    let api_health_url = config
+        .api_health_url
+        .as_deref()
+        .map(parse_health_url)
+        .transpose()?;
 
     let mut entries =
         std::fs::read_dir(&config.approval_dir)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -224,7 +291,8 @@ pub(crate) fn run(config: DeployConfig) -> Result<()> {
             tracing::warn!(%name, "忽略文件名不合法的部署批准");
             continue;
         }
-        let Err(error) = deploy_one(&config, &health_url, &path, id) else {
+        let Err(error) = deploy_one(&config, &health_url, api_health_url.as_deref(), &path, id)
+        else {
             break;
         };
         tracing::error!(%id, error = %format_args!("{error:#}"), "处理已批准部署失败，隔离请求并保留恢复材料");
@@ -258,6 +326,14 @@ fn quarantine_failed_approval(config: &DeployConfig, path: &Path, id: &str) -> R
 }
 
 pub(crate) fn approve(config: ApprovalConfig) -> Result<()> {
+    approve_with_digest(config, None, None)
+}
+
+pub(crate) fn approve_with_digest(
+    config: ApprovalConfig,
+    expected_sha256: Option<&str>,
+    expected_frontends: Option<&[DeployFrontend]>,
+) -> Result<()> {
     if !cfg!(target_os = "linux") {
         bail!("部署只支持 Linux");
     }
@@ -282,6 +358,7 @@ pub(crate) fn approve(config: ApprovalConfig) -> Result<()> {
         bail!("部署请求 ID 与文件名不一致");
     }
     request.validate()?;
+    validate_confirmed_request(&request, expected_sha256, expected_frontends)?;
     let deadline = Instant::now() + Duration::from_secs(300);
     verify_approval_artifact(
         &config.artifact_dir.join(&request.filename),
@@ -321,6 +398,20 @@ pub(crate) fn approve(config: ApprovalConfig) -> Result<()> {
     }
     write_approved_request(&destination, &bytes)?;
     println!("部署请求已批准：{}", config.id);
+    Ok(())
+}
+
+fn validate_confirmed_request(
+    request: &DeploymentRequest,
+    expected_sha256: Option<&str>,
+    expected_frontends: Option<&[DeployFrontend]>,
+) -> Result<()> {
+    if expected_sha256.is_some_and(|expected| expected != request.sha256) {
+        bail!("部署请求摘要与网站确认内容不一致");
+    }
+    if expected_frontends.is_some_and(|expected| expected != request.frontends) {
+        bail!("前端产物摘要与网站确认内容不一致");
+    }
     Ok(())
 }
 
@@ -414,7 +505,7 @@ fn write_approved_request(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     set_permissions(&temporary, 0o600)?;
     file.sync_all()?;
-    std::fs::rename(&temporary, path)?;
+    std::fs::hard_link(&temporary, path).context("部署请求已批准或批准目录写入失败")?;
     File::open(path.parent().context("部署批准路径没有父目录")?)?.sync_all()?;
     Ok(())
 }
@@ -584,6 +675,7 @@ struct FrontendDeployment {
 fn deploy_one(
     config: &DeployConfig,
     health_url: &str,
+    api_health_url: Option<&str>,
     request_path: &Path,
     id: &str,
 ) -> Result<()> {
@@ -700,6 +792,7 @@ fn deploy_one(
             &frontends,
             &mut frontend_states,
             health_url,
+            api_health_url,
             reason,
         )?;
         finish_recovery_request(config, request_path, id, state)?;
@@ -713,6 +806,7 @@ fn deploy_one(
             &frontends,
             &mut frontend_states,
             health_url,
+            api_health_url,
             deadline,
         )?;
         finish_recovery_request(config, request_path, id, state)?;
@@ -764,6 +858,7 @@ fn deploy_one(
             &frontends,
             &mut frontend_states,
             health_url,
+            api_health_url,
             &format!("安装新二进制失败：{error:#}"),
         )?;
         finish_recovery_request(config, request_path, id, state)?;
@@ -784,6 +879,7 @@ fn deploy_one(
             &frontends,
             &mut frontend_states,
             health_url,
+            api_health_url,
             &format!("发布前端失败：{error:#}"),
         )?;
         finish_recovery_request(config, request_path, id, state)?;
@@ -797,6 +893,7 @@ fn deploy_one(
         &frontends,
         &mut frontend_states,
         health_url,
+        api_health_url,
         deadline,
     )?;
     finish_recovery_request(config, request_path, id, state)
@@ -928,10 +1025,11 @@ fn finish_installed_deployment(
     frontends: &[FrontendDeployment],
     states: &mut [FrontendRecovery],
     health_url: &str,
+    api_health_url: Option<&str>,
     deadline: Instant,
 ) -> Result<DeploymentState> {
     let result_path = config.result_dir.join(result_filename(&request.id));
-    match deploy_and_check_health(config, health_url, deadline) {
+    match deploy_and_check_health(config, health_url, api_health_url, deadline) {
         Ok(()) => {
             write_recovery_marker(config, &request.id, RecoveryPhase::Verified, states)?;
             write_result(
@@ -969,6 +1067,7 @@ fn finish_installed_deployment(
             frontends,
             states,
             health_url,
+            api_health_url,
             &format!("{error:#}"),
         ),
     }
@@ -981,6 +1080,7 @@ fn rollback_and_record(
     frontends: &[FrontendDeployment],
     states: &mut [FrontendRecovery],
     health_url: &str,
+    api_health_url: Option<&str>,
     reason: &str,
 ) -> Result<DeploymentState> {
     if let Err(error) =
@@ -998,6 +1098,7 @@ fn rollback_and_record(
         states,
         &config.service,
         health_url,
+        api_health_url,
         install_deadline,
     ) {
         Ok(()) => (
@@ -1039,8 +1140,22 @@ fn rollback_and_record(
 fn deploy_and_check_health(
     config: &DeployConfig,
     health_url: &str,
+    api_health_url: Option<&str>,
     deadline: Instant,
 ) -> Result<()> {
+    if let Some(service) = &config.api_service {
+        systemctl(service, "restart", remaining(deadline)?)?;
+        systemctl(
+            service,
+            "is-active",
+            Duration::from_secs(10).min(remaining(deadline)?),
+        )?;
+        wait_healthy(
+            api_health_url.context("缺少部署 API 健康检查地址")?,
+            deadline,
+        )
+        .context("部署 API 健康检查失败")?;
+    }
     systemctl(&config.service, "restart", remaining(deadline)?)?;
     systemctl(
         &config.service,
@@ -1059,6 +1174,7 @@ fn rollback(
     states: &mut [FrontendRecovery],
     service: &str,
     health_url: &str,
+    api_health_url: Option<&str>,
     install_deadline: Instant,
 ) -> Result<()> {
     let mut errors = Vec::new();
@@ -1073,6 +1189,21 @@ fn rollback(
             .unwrap_or(FrontendRecoveryState::Pending);
         if let Err(error) = restore_frontend_deployment(config, id, frontend, state, states) {
             errors.push(error.context(format!("恢复 {} 前端失败", frontend.name)));
+        }
+    }
+    if let Some(api_service) = &config.api_service {
+        if let Err(error) = systemctl(api_service, "restart", Duration::from_secs(45)) {
+            errors.push(error.context("恢复部署 API 服务失败"));
+        }
+        if let Err(error) = systemctl(api_service, "is-active", Duration::from_secs(10)) {
+            errors.push(error);
+        }
+        if let Some(api_health_url) = api_health_url {
+            if let Err(error) =
+                wait_healthy(api_health_url, Instant::now() + Duration::from_secs(60))
+            {
+                errors.push(error.context("恢复部署 API 健康检查失败"));
+            }
         }
     }
     if let Err(error) = systemctl(service, "restart", Duration::from_secs(45)) {
@@ -1182,6 +1313,17 @@ fn healthy(url: &str) -> bool {
         .ok()
         .and_then(|value| value.get("ok").and_then(serde_json::Value::as_bool))
         == Some(true)
+}
+
+fn validate_service_name(service: &str) -> Result<()> {
+    if service.is_empty()
+        || !service
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        bail!("systemd 服务名不合法");
+    }
+    Ok(())
 }
 
 fn systemctl(service: &str, action: &str, timeout: Duration) -> Result<()> {
@@ -1401,7 +1543,83 @@ fn unpack_frontend_limited(
     if !has_index || !has_asset {
         bail!("前端归档必须包含 index.html 和 assets/ 下的文件");
     }
+    validate_frontend_index(destination)?;
     set_permissions(destination, 0o755)?;
+    Ok(())
+}
+
+fn validate_frontend_index(destination: &Path) -> Result<()> {
+    let index_path = destination.join("index.html");
+    ensure_regular_file(&index_path)?;
+    let metadata = std::fs::symlink_metadata(&index_path)?;
+    if metadata.len() > 1024 * 1024 {
+        bail!("前端 index.html 过大");
+    }
+    let html = std::fs::read_to_string(&index_path).context("读取前端 index.html 失败")?;
+    let lowercase = html.to_ascii_lowercase();
+    let mut references = 0_usize;
+    let mut has_entry_asset = false;
+    for attribute in ["src", "href"] {
+        for (position, _) in lowercase.match_indices(attribute) {
+            if position > 0 && !lowercase.as_bytes()[position - 1].is_ascii_whitespace() {
+                continue;
+            }
+            let bytes = lowercase.as_bytes();
+            let mut cursor = position + attribute.len();
+            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+                cursor += 1;
+            }
+            if bytes.get(cursor) != Some(&b'=') {
+                continue;
+            }
+            cursor += 1;
+            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+                cursor += 1;
+            }
+            let Some(quote @ (b'\'' | b'"')) = bytes.get(cursor).copied() else {
+                continue;
+            };
+            cursor += 1;
+            let Some(length) = html[cursor..].find(char::from(quote)) else {
+                bail!("前端 index.html 的资源属性未闭合");
+            };
+            let value = &html[cursor..cursor + length];
+            let path = value.split(['?', '#']).next().unwrap_or_default();
+            let relative = [
+                "/管理/assets/",
+                "/编辑器/assets/",
+                "/assets/",
+                "./assets/",
+                "assets/",
+            ]
+            .into_iter()
+            .find_map(|prefix| {
+                path.strip_prefix(prefix)
+                    .map(|relative| format!("assets/{relative}"))
+            });
+            let Some(relative) = relative else {
+                continue;
+            };
+            references += 1;
+            has_entry_asset |= relative.ends_with(".js") || relative.ends_with(".css");
+            let mut target = destination.to_path_buf();
+            for segment in relative.split('/') {
+                if segment.is_empty()
+                    || matches!(segment, "." | "..")
+                    || segment.contains('\\')
+                    || segment.chars().any(char::is_control)
+                {
+                    bail!("前端 index.html 引用了不安全的资源路径");
+                }
+                target.push(segment);
+            }
+            ensure_regular_file(&target)
+                .with_context(|| format!("前端 index.html 引用的资源不存在：{path}"))?;
+        }
+    }
+    if references == 0 || !has_entry_asset {
+        bail!("前端 index.html 必须引用 assets/ 下的 JavaScript 或 CSS 文件");
+    }
     Ok(())
 }
 
@@ -1775,7 +1993,7 @@ fn ensure_root_readable_directory(path: &Path) -> Result<()> {
     ensure_root_controlled_directory(path)
 }
 
-fn ensure_root_controlled_directory(path: &Path) -> Result<()> {
+pub(crate) fn ensure_root_controlled_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1802,6 +2020,32 @@ fn ensure_regular_file(path: &Path) -> Result<()> {
     if !metadata.is_file() || metadata.is_symlink() {
         bail!("路径不是普通文件：{}", path.display());
     }
+    Ok(())
+}
+
+pub(crate) fn append_api_audit(path: &Path, line: &[u8]) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(path).context("打开部署批准审计日志失败")?;
+    ensure_regular_file(path)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        if metadata.uid() != 0 || metadata.mode() & 0o077 != 0 {
+            bail!("部署批准审计日志必须由 root 独占");
+        }
+    }
+    file.write_all(line)?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -1931,6 +2175,8 @@ mod tests {
             admin_dir: root.join("admin"),
             editor_dir: root.join("editor"),
             service: "kych-net".to_string(),
+            api_service: None,
+            api_health_url: None,
             health_url: "http://127.0.0.1:8080/api/health".to_string(),
             timeout: Duration::from_secs(10),
         }
@@ -1982,7 +2228,11 @@ mod tests {
 
     fn valid_archive() -> Vec<u8> {
         archive(&[
-            ("index.html", EntryType::file(), b"<html></html>"),
+            (
+                "index.html",
+                EntryType::file(),
+                br#"<html><head><script type="module" src="/assets/app.js"></script></head></html>"#,
+            ),
             ("assets/", EntryType::dir(), b"" as &[u8]),
             ("assets/app.js", EntryType::file(), b"console.log('ok')"),
         ])
@@ -2118,7 +2368,7 @@ mod tests {
         let dist = unpack(&root, &valid_archive(), MAX_FRONTEND_BYTES).unwrap();
         assert_eq!(
             std::fs::read_to_string(dist.join("index.html")).unwrap(),
-            "<html></html>"
+            r#"<html><head><script type="module" src="/assets/app.js"></script></head></html>"#
         );
         assert_eq!(
             std::fs::read_to_string(dist.join("assets/app.js")).unwrap(),
@@ -2136,10 +2386,45 @@ mod tests {
     }
 
     #[test]
+    fn frontend_archive_rejects_index_references_to_missing_assets() {
+        let root = temp_root();
+        let bytes = archive(&[
+            (
+                "index.html",
+                EntryType::file(),
+                br#"<script type="module" src="/assets/missing.js"></script>"#,
+            ),
+            ("assets/app.js", EntryType::file(), b"app"),
+        ]);
+        assert!(unpack(&root, &bytes, MAX_FRONTEND_BYTES).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn frontend_index_accepts_deployment_base_paths() {
+        for prefix in ["/管理", "/编辑器", ""] {
+            let root = temp_root();
+            std::fs::create_dir_all(root.join("assets")).unwrap();
+            std::fs::write(root.join("assets/app.js"), b"app").unwrap();
+            std::fs::write(
+                root.join("index.html"),
+                format!(r#"<script type="module" src="{prefix}/assets/app.js"></script>"#),
+            )
+            .unwrap();
+            validate_frontend_index(&root).unwrap();
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
     fn frontend_implicit_parent_directories_are_world_traversable() {
         let root = temp_root();
         let bytes = archive(&[
-            ("index.html", EntryType::file(), b"index"),
+            (
+                "index.html",
+                EntryType::file(),
+                br#"<script type="module" src="./assets/nested/app.js"></script>"#,
+            ),
             ("assets/nested/app.js", EntryType::file(), b"app"),
         ]);
         let dist = unpack(&root, &bytes, MAX_FRONTEND_BYTES).unwrap();
@@ -2628,6 +2913,97 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .ends_with(".part")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn website_approval_binds_backend_and_frontend_digests() {
+        let mut request = request();
+        request.frontends = vec![frontend("admin"), frontend("editor")];
+        validate_confirmed_request(&request, Some(&request.sha256), Some(&request.frontends))
+            .unwrap();
+        assert!(validate_confirmed_request(&request, Some(&"1".repeat(64)), None).is_err());
+        assert!(validate_confirmed_request(&request, None, Some(&[])).is_err());
+        let mut changed = request.frontends.clone();
+        changed[0].sha256 = "1".repeat(64);
+        assert!(validate_confirmed_request(&request, None, Some(&changed)).is_err());
+    }
+
+    #[test]
+    fn pending_requests_skip_invalid_and_approved_entries() {
+        let root = temp_root();
+        let requests = root.join("requests");
+        let approvals = root.join("approvals");
+        std::fs::create_dir_all(&requests).unwrap();
+        std::fs::create_dir_all(&approvals).unwrap();
+        let older = request();
+        let mut older = older;
+        older.requested_at = 1;
+        let mut newer = request();
+        newer.requested_at = 2;
+        let mut approved = request();
+        approved.requested_at = 3;
+        std::fs::write(
+            requests.join(request_filename(&older.id)),
+            serde_json::to_vec(&older).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            requests.join(request_filename(&newer.id)),
+            serde_json::to_vec(&newer).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            requests.join(request_filename(&approved.id)),
+            serde_json::to_vec(&approved).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            approvals.join(request_filename(&approved.id)),
+            serde_json::to_vec(&approved).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(requests.join("not-a-uuid.json"), b"{}").unwrap();
+        std::fs::write(requests.join(format!("{}.json", Uuid::new_v4())), b"bad").unwrap();
+        let pending = collect_pending_requests(&requests, &approvals).unwrap();
+        assert_eq!(pending, vec![newer, older]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn approved_request_write_never_overwrites_existing_content() {
+        let root = temp_root();
+        let path = root.join(format!("{}.json", Uuid::new_v4()));
+        write_approved_request(&path, b"first").unwrap();
+        assert!(write_approved_request(&path, b"second").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(!std::fs::read_dir(&root).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".part")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_log_rejects_symlink_and_writes_private_lines() {
+        let root = temp_root();
+        let target = root.join("target");
+        let link = root.join("audit.jsonl");
+        std::fs::write(&target, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(append_api_audit(&link, b"bad").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+        std::fs::remove_file(&link).unwrap();
+        append_api_audit(&link, b"first").unwrap();
+        append_api_audit(&link, b"second").unwrap();
+        assert_eq!(std::fs::read(&link).unwrap(), b"first\nsecond\n");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&link).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

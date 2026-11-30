@@ -172,9 +172,18 @@ export type ServerArtifact = {
   frontends?: FrontendArtifact[];
   /** 后端与所有前端构建的总耗时。 */
   total_duration_secs?: number | null;
+  /** 待批准或最近一次部署请求 ID。 */
+  deployment_request_id?: string | null;
 };
 
 export type DeploymentState = "queued" | "succeeded" | "failed" | "rolled_back";
+
+export type DeploymentFrontend = {
+  name: string;
+  filename: string;
+  size: number;
+  sha256: string;
+};
 
 export type DeploymentResult = {
   id: string;
@@ -705,6 +714,11 @@ export const api = {
   serverBuildStatus: (signal?: AbortSignal) =>
     request<ServerBuildStatus>("/system/server-build", { signal }),
   startServerBuild: () => request<ServerBuildStatus>("/system/server-build", { method: "POST" }),
+  approveDeployment: (id: string, sha256: string, frontends: DeploymentFrontend[]) =>
+    request<{ approved: boolean; request_id: string }>(`/deploy/requests/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ sha256, frontends }),
+    }),
   downloadServerBuild: async (artifact: ServerArtifact) => {
     const blob = await requestBlob(
       `/system/server-build/download?sha256=${encodeURIComponent(artifact.sha256)}`,

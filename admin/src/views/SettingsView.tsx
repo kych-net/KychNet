@@ -49,6 +49,7 @@ export function SettingsView() {
   const [serverBuildError, setServerBuildError] = useState("");
   const [serverBuildStarting, setServerBuildStarting] = useState(false);
   const [serverBuildDownloading, setServerBuildDownloading] = useState(false);
+  const [deploymentApproving, setDeploymentApproving] = useState(false);
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
   const serverBuildGeneration = useRef(0);
@@ -261,6 +262,60 @@ export function SettingsView() {
     void performServerBuildDownload();
   }
 
+  async function performDeploymentApproval() {
+    const generation = ++serverBuildGeneration.current;
+    setDeploymentApproving(true);
+    setServerBuildError("");
+    try {
+      const latest = await api.serverBuildStatus();
+      if (generation !== serverBuildGeneration.current) return;
+      setServerBuild(latest);
+      if (latest.step_up_required) {
+        requestStepUp(performDeploymentApproval);
+        return;
+      }
+      const artifact = latest.artifact;
+      const requestId = artifact?.deployment_request_id ?? latest.deployment?.id;
+      if (!artifact || !requestId || latest.deployment?.state !== "queued") {
+        throw new Error("当前没有可批准的部署请求，请刷新后重试");
+      }
+      const frontends = (artifact.frontends ?? []).map(({ name, filename, size, sha256 }) => ({
+        name,
+        filename,
+        size,
+        sha256,
+      }));
+      if (!window.confirm(
+        `确认批准部署 ${requestId}？\n后端提交：${artifact.commit || "未知"}\nSHA-256：${artifact.sha256}\n前端产物：${frontends.length} 个\n\n批准后将由 root 部署器替换线上产物，并自动执行健康检查与失败回滚。`,
+      )) return;
+      await api.approveDeployment(requestId, artifact.sha256, frontends);
+      setServerBuild({
+        ...latest,
+        deployment: {
+          ...latest.deployment,
+          message: "已通过网站批准，root 部署器正在校验并部署；健康检查失败时自动回滚。",
+        },
+      });
+    } catch (e) {
+      if (isStepUpRequired(e)) {
+        requestStepUp(performDeploymentApproval);
+      } else {
+        setServerBuildError((e as Error).message);
+      }
+    } finally {
+      setDeploymentApproving(false);
+    }
+  }
+
+  function approveDeployment() {
+    if (serverBuild?.step_up_required) {
+      serverBuildGeneration.current += 1;
+      requestStepUp(performDeploymentApproval);
+      return;
+    }
+    void performDeploymentApproval();
+  }
+
   function updateLink(index: number, field: keyof NavLink, value: string) {
     setNav((links) => links.map((link, i) => (i === index ? { ...link, [field]: value } : link)));
   }
@@ -466,7 +521,7 @@ export function SettingsView() {
         从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的{" "}
         <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建 Rust 后端、管理端和编辑器。
         {serverBuild?.auto_deploy
-          ? " 编译成功后提交 root 批准请求；批准并部署后才会替换线上产物，健康检查失败时恢复旧版本。"
+          ? " 编译成功后提交部署请求；在网站上重新验证并批准后，root 部署器才会替换线上产物，健康检查失败时恢复旧版本。"
           : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
       </p>
       {serverBuildError && <p className="error" role="alert">{serverBuildError}</p>}
@@ -499,7 +554,7 @@ export function SettingsView() {
           }
         >
           {serverBuild?.deployment?.state === "queued"
-            ? "等待 root 批准…"
+            ? "等待网站批准…"
             : serverBuild?.running
               ? "编译中…"
               : serverBuildStarting
@@ -518,11 +573,25 @@ export function SettingsView() {
             {serverBuildDownloading ? "正在校验并下载…" : "下载后端产物"}
           </button>
         )}
+        {serverBuild?.deployment?.state === "queued" && (
+          <button
+            type="button"
+            className="primary"
+            onClick={approveDeployment}
+            disabled={deploymentApproving || !!serverBuild.running}
+          >
+            {deploymentApproving
+              ? "正在批准…"
+              : serverBuild.step_up_required
+                ? "重新验证并批准部署"
+                : "核对并批准部署"}
+          </button>
+        )}
       </div>
       {(serverBuild?.running || serverBuild?.deployment?.state === "queued") && (
         <p>
           {serverBuild.deployment?.state === "queued"
-            ? "编译已完成，正在等待 root 核对产物并批准部署；批准前不会替换线上程序。"
+            ? "编译已完成，请核对产物摘要并在网站上批准；批准前不会替换线上程序。"
             : "服务器正在编译前后端，关闭页面不会中断；重新打开页面可继续查看状态。"}
         </p>
       )}
@@ -531,7 +600,7 @@ export function SettingsView() {
           <p>
             部署状态：
             {serverBuild.deployment.state === "queued"
-              ? "等待 root 批准"
+              ? "等待网站批准"
               : serverBuild.deployment.state === "succeeded"
                 ? "成功"
                 : serverBuild.deployment.state === "rolled_back"

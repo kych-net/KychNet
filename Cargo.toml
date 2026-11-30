@@ -39,6 +39,8 @@ ssh-key = "=0.7.0-rc.11"
 russh-rand = { package = "rand", version = "0.10", features = ["thread_rng"] }
 # MCP（Model Context Protocol）官方 Rust SDK：/mcp 只读内容接口
 rmcp = { version = "3.9", features = ["transport-streamable-http-server"] }
+# root 部署 API 只读解析现有 tower-sessions 的 MessagePack 会话快照。
+rmp-serde = "1"
 schemars = "1"
 rand = "0.8"
 roxmltree = "0.20"
@@ -66,6 +68,9 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation"] }
 latex2mathml = "0.2.3"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 lto = true

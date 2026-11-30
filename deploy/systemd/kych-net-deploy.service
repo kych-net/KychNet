@@ -5,7 +5,7 @@ After=kych-net.service
 [Service]
 Type=oneshot
 User=root
-ExecStart=/opt/kych-net/kych-net deploy run --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --approval-dir /opt/kych-net/deploy-approvals --result-dir /opt/kych-net/deploy-results --binary /opt/kych-net/kych-net --admin-dir /opt/kych-admin --editor-dir /opt/kych-editor --service kych-net --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
+ExecStart=/opt/kych-net/kych-net deploy run --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --approval-dir /opt/kych-net/deploy-approvals --result-dir /opt/kych-net/deploy-results --binary /opt/kych-net/kych-net --admin-dir /opt/kych-admin --editor-dir /opt/kych-editor --service kych-net --api-service kych-net-deploy-api --api-health-url http://127.0.0.1:18081/api/deploy/health --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
 TimeoutStartSec=400
 PrivateTmp=true
 PrivateDevices=true
