@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#171f26"/>
+      <stop offset=".42" stop-color="#212b33"/>
+      <stop offset=".72" stop-color="#2c3941"/>
+      <stop offset="1" stop-color="#33424a"/>
+    </linearGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a242b"/>
+      <stop offset="1" stop-color="#12191f"/>
+    </linearGradient>
+    <filter id="b4" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="b18" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="18"/></filter>
+    <filter id="b26" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="26"/></filter>
+  </defs>
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <g filter="url(#b26)">
+    <ellipse cx="350" cy="90" rx="420" ry="70" fill="#788c98" opacity=".14"/>
+    <ellipse cx="1250" cy="140" rx="380" ry="64" fill="#607480" opacity=".12"/>
+    <ellipse cx="800" cy="40" rx="500" ry="60" fill="#54666f" opacity=".10"/>
+  </g>
+  <ellipse cx="800" cy="860" rx="720" ry="130" fill="#aecdd2" opacity=".12" filter="url(#b26)"/>
+  <path d="M0 620C200 560 380 600 560 570C760 535 900 590 1100 560C1300 530 1450 580 1600 550L1600 900L0 900Z" fill="#3a4a54" opacity=".5" filter="url(#b4)"/>
+  <ellipse cx="480" cy="640" rx="520" ry="46" fill="#aecdd2" opacity=".10" filter="url(#b18)"/>
+  <path d="M0 700C240 650 420 690 640 660C860 630 1040 685 1260 655C1400 635 1520 670 1600 650L1600 900L0 900Z" fill="#2a363e" opacity=".85" filter="url(#b4)"/>
+  <ellipse cx="1150" cy="700" rx="560" ry="52" fill="#aecdd2" opacity=".12" filter="url(#b18)"/>
+  <path d="M0 780C180 730 340 770 520 745C700 720 820 760 980 740L980 900L0 900Z" fill="#1a2228"/>
+  <path d="M620 800C820 755 1000 790 1180 765C1360 740 1500 780 1600 760L1600 900L620 900Z" fill="#161e24"/>
+  <ellipse cx="800" cy="790" rx="700" ry="56" fill="#aecdd2" opacity=".10" filter="url(#b18)"/>
+  <rect y="845" width="1600" height="55" fill="url(#lake)"/>
+  <g stroke="#aecdd2" stroke-width="1.5" opacity=".06">
+    <path d="M120 862H420"/>
+    <path d="M700 876H1080"/>
+    <path d="M1240 860H1500"/>
+  </g>
+</svg>

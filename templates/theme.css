@@ -699,19 +699,20 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   --shadow-sm: 0 1px 2px rgba(8, 14, 16, 0.35);
   --shadow-md: 0 12px 30px rgba(8, 14, 16, 0.45);
   --shadow-panel: 0 20px 54px rgba(8, 14, 16, 0.55);
-  --rain-near: rgba(190, 218, 222, 0.16);
-  --rain-far: rgba(160, 195, 202, 0.10);
-  --fog: rgba(174, 204, 210, 0.055);
+  --rain-near: rgba(205, 228, 232, 0.40);
+  --rain-far: rgba(170, 200, 208, 0.24);
+  --fog: rgba(174, 204, 210, 0.13);
   color-scheme: dark;
 }
-:root[data-skin="wuyu"] body {
-  background:
-    radial-gradient(900px 380px at 18% -80px, rgba(127, 163, 184, 0.10), transparent 70%),
-    radial-gradient(1000px 420px at 85% 8%, rgba(143, 199, 204, 0.06), transparent 72%),
-    linear-gradient(180deg, #262e34 0%, var(--bg) 34%, #20262b 100%),
-    var(--bg);
+/* 字面意义的雨景背景：SVG 画天空、云、远近山影与湖面雾光，
+   放在 html 层并 fixed：长文滚动时景不动，雨与雾在其上飘。 */
+:root[data-skin="wuyu"] {
+  background: #212b33 url("/wuyu-bg.svg") center / cover no-repeat fixed;
 }
-/* 雨丝：两层疏密不同的短划向下坠落，位移取平铺周期整数倍保证无缝循环。 */
+:root[data-skin="wuyu"] body {
+  background: transparent;
+}
+/* 雨滴：离散椭圆短划两层疏密视差坠落；位移取平铺周期整数倍保证无缝。 */
 :root[data-skin="wuyu"] body::before {
   content: "";
   position: fixed;
@@ -719,16 +720,16 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   pointer-events: none;
   z-index: 2;
   background-image:
-    linear-gradient(178deg, transparent 0 38%, var(--rain-near) 38% 62%, transparent 62%),
-    linear-gradient(176deg, transparent 0 42%, var(--rain-far) 42% 58%, transparent 58%);
-  background-size: 3px 140px, 2px 90px;
-  background-position: 0 0, 47px 23px;
-  animation: wuyu-rain 1.15s linear infinite;
+    radial-gradient(1.5px 13px at 50% 50%, var(--rain-near) 98%, transparent),
+    radial-gradient(1px 8px at 50% 50%, var(--rain-far) 98%, transparent);
+  background-size: 84px 150px, 57px 104px;
+  background-position: 0 0, 29px 52px;
+  animation: wuyu-rain 0.95s linear infinite;
 }
 @keyframes wuyu-rain {
-  to { background-position: -15px 140px, 37px 113px; }
+  to { background-position: 0 150px, 29px 156px; }
 }
-/* 雾带：两团低透明度水汽缓慢横移。 */
+/* 雾带：三条横向水汽缓慢漂移，浓度看得见。 */
 :root[data-skin="wuyu"] body::after {
   content: "";
   position: fixed;
@@ -736,9 +737,10 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   pointer-events: none;
   z-index: 1;
   background:
-    radial-gradient(560px 200px at 30% 62%, var(--fog), transparent 70%),
-    radial-gradient(700px 240px at 78% 34%, var(--fog), transparent 72%);
-  animation: wuyu-fog 26s ease-in-out infinite alternate;
+    radial-gradient(60% 90px at 30% 58%, var(--fog) 0 40%, transparent 75%),
+    radial-gradient(70% 110px at 74% 34%, var(--fog) 0 40%, transparent 75%),
+    radial-gradient(80% 120px at 50% 82%, var(--fog) 0 45%, transparent 78%);
+  animation: wuyu-fog 24s ease-in-out infinite alternate;
 }
 @keyframes wuyu-fog {
   from { transform: translateX(-2.5%); }
