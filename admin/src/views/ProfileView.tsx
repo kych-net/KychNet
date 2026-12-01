@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { startRegistration } from "@simplewebauthn/browser";
 import { api, avatarUrl, GitToken, isStepUpRequired, User } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
@@ -6,6 +6,7 @@ import { SshKeysView } from "./SshKeysView";
 import { useFeedback } from "../hooks/useFeedback";
 import { useBusy } from "../hooks/useBusy";
 import { useConfirm } from "../components/ConfirmProvider";
+import { useNavigationGuard } from "../components/NavigationGuardProvider";
 
 type Props = {
   user: User;
@@ -24,6 +25,39 @@ export function ProfileView({ user, onUserChange }: Props) {
   const avatarBusy = useBusy();
   const [avatarUrlInput, setAvatarUrlInput] = useState(user.avatar_url ?? "");
   const [avatarFailed, setAvatarFailed] = useState(false);
+
+  // 头像链接是这里唯一的未保存表单；其余动作点击即生效。
+  const { setGuard, setDirty: setGlobalDirty } = useNavigationGuard();
+  const avatarDirty = avatarUrlInput.trim() !== (user.avatar_url ?? "");
+  const avatarDirtyRef = useRef(false);
+  avatarDirtyRef.current = avatarDirty;
+
+  useEffect(() => {
+    setGlobalDirty(avatarDirty);
+  }, [avatarDirty, setGlobalDirty]);
+
+  useEffect(() => {
+    setGuard(async () => {
+      if (!avatarDirtyRef.current) return true;
+      return confirm("头像链接有未保存的改动，离开将丢失。确定离开吗？", {
+        title: "未保存的改动",
+        confirmLabel: "放弃改动并离开",
+        cancelLabel: "继续编辑",
+        danger: true,
+      });
+    });
+    return () => setGuard(null);
+  }, [setGuard, confirm]);
+
+  useEffect(() => {
+    if (!avatarDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [avatarDirty]);
 
   const [totpSecret, setTotpSecret] = useState("");
   const [totpUrl, setTotpUrl] = useState("");

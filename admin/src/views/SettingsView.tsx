@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, BuildStatus, isStepUpRequired, NavLink, Project, ServerBuildStatus } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
+import { useConfirm } from "../components/ConfirmProvider";
+import { useNavigationGuard } from "../components/NavigationGuardProvider";
 import { useFeedback } from "../hooks/useFeedback";
 import { useBusy } from "../hooks/useBusy";
 
@@ -43,6 +45,9 @@ export function SettingsView() {
   const [nav, setNav] = useState<NavLink[]>([]);
   const { error, notice, setError, setNotice } = useFeedback();
   const { busy, run } = useBusy();
+  const rebuildBusy = useBusy();
+  const confirm = useConfirm();
+  const { setGuard, setDirty: setGlobalDirty } = useNavigationGuard();
   const [build, setBuild] = useState<BuildStatus | null>(null);
   const [buildError, setBuildError] = useState("");
   const [serverBuild, setServerBuild] = useState<ServerBuildStatus | null>(null);
@@ -55,6 +60,43 @@ export function SettingsView() {
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
   const serverBuildGeneration = useRef(0);
+
+  // 表单快照比对：加载成功前不算脏，避免初始空值误报「未保存」。
+  const settingsSnap = JSON.stringify([
+    siteName, description, logoUrl, iconUrl, sourceUrl, nav,
+    icpBeian, policeBeian, policeBeianCode, sourceRepo, sourceBranch,
+  ]);
+  const savedSettingsRef = useRef<string | null>(null);
+  const settingsDirty = savedSettingsRef.current !== null && settingsSnap !== savedSettingsRef.current;
+  const settingsDirtyRef = useRef(false);
+  settingsDirtyRef.current = settingsDirty;
+
+  useEffect(() => {
+    setGlobalDirty(settingsDirty);
+  }, [settingsDirty, setGlobalDirty]);
+
+  useEffect(() => {
+    setGuard(async () => {
+      if (!settingsDirtyRef.current) return true;
+      return confirm("站点设置有未保存的改动，离开将丢失这些改动。确定离开吗？", {
+        title: "未保存的改动",
+        confirmLabel: "放弃改动并离开",
+        cancelLabel: "继续编辑",
+        danger: true,
+      });
+    });
+    return () => setGuard(null);
+  }, [setGuard, confirm]);
+
+  useEffect(() => {
+    if (!settingsDirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [settingsDirty]);
 
   useEffect(() => {
     api
@@ -71,6 +113,13 @@ export function SettingsView() {
         setSourceRepo(result.site.source_repo ?? "");
         setSourceBranch(result.site.source_branch ?? "");
         setNav(result.site.nav);
+        savedSettingsRef.current = JSON.stringify([
+          result.site.site_name, result.site.description, result.site.logo_url,
+          result.site.icon_url ?? "", result.site.source_url ?? "", result.site.nav,
+          result.site.icp_beian ?? "", result.site.police_beian ?? "",
+          result.site.police_beian_code ?? "", result.site.source_repo ?? "",
+          result.site.source_branch ?? "",
+        ]);
       })
       .catch((e) => setError((e as Error).message));
     api
@@ -172,16 +221,18 @@ export function SettingsView() {
   }
 
   async function triggerRebuild() {
-    setBuildError("");
-    try {
-      setBuild(await api.rebuild());
-    } catch (e) {
-      if (isStepUpRequired(e)) {
-        requestStepUp(triggerRebuild);
-      } else {
-        setBuildError((e as Error).message);
+    await rebuildBusy.run(async () => {
+      setBuildError("");
+      try {
+        setBuild(await api.rebuild());
+      } catch (e) {
+        if (isStepUpRequired(e)) {
+          requestStepUp(triggerRebuild);
+        } else {
+          setBuildError((e as Error).message);
+        }
       }
-    }
+    });
   }
 
   async function refreshServerBuild() {
@@ -291,9 +342,14 @@ export function SettingsView() {
       const consequence = rejecting
         ? "拒绝后不会安装任何产物，当前线上程序保持不变。"
         : "批准后将由 root 部署器替换线上产物，并自动执行健康检查与失败回滚。";
-      if (!window.confirm(
+      if (!(await confirm(
         `确认${rejecting ? "拒绝" : "批准"}部署 ${requestId}？\n后端提交：${artifact.commit || "未知"}\nSHA-256：${artifact.sha256}\n前端产物：${frontends.length} 个\n\n${consequence}`,
-      )) return;
+        {
+          title: rejecting ? "拒绝部署" : "批准部署",
+          confirmLabel: rejecting ? "拒绝" : "批准",
+          danger: true,
+        },
+      ))) return;
       if (rejecting) {
         await api.rejectDeployment(requestId, artifact.sha256, frontends);
       } else {
@@ -352,6 +408,7 @@ export function SettingsView() {
           source_branch: sourceBranch,
         });
         setNotice("站点设置已保存；构建源代码将在下次编译时生效，页脚地址将在下次重建站点后生效");
+        savedSettingsRef.current = settingsSnap;
       } catch (e) {
         setError((e as Error).message);
       }
@@ -515,8 +572,8 @@ export function SettingsView() {
       <h3>整站重建</h3>
       {buildError && <p className="error">{buildError}</p>}
       <div className="row align">
-        <button type="button" onClick={triggerRebuild} disabled={!!build?.running}>
-          {build?.running ? "构建中…" : "重建站点"}
+        <button type="button" onClick={triggerRebuild} disabled={rebuildBusy.busy || !!build?.running}>
+          {rebuildBusy.busy ? "提交中…" : build?.running ? "构建中…" : "重建站点"}
         </button>
         {build?.running && <span>正在生成静态页面，完成后本页自动刷新状态。</span>}
       </div>

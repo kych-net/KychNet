@@ -20,6 +20,7 @@ import { ProjectWorkflowsPanel } from "./WorkflowsView";
 import { useFeedback } from "../hooks/useFeedback";
 import { useBusy } from "../hooks/useBusy";
 import { useConfirm, usePrompt } from "../components/ConfirmProvider";
+import { useNavigationGuard } from "../components/NavigationGuardProvider";
 
 /** 提交历史每次加载的页大小。 */
 const COMMIT_PAGE = 100;
@@ -153,6 +154,8 @@ function DiffList({ files }: { files: PrDetail["files"] }) {
 
 export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectsFailed, setProjectsFailed] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   // 隐藏项目在管理端始终可见（其它照旧），这个开关只是按隐藏状态过滤列表，方便聚焦。
   const [showHidden, setShowHidden] = useState(true);
@@ -266,6 +269,38 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   const stagedPaths = Object.keys(drafts).filter((path) => !deletions.includes(path));
   const pendingCount = stagedPaths.length + deletions.length;
 
+  // 待提交更改接入全局离开守卫：切顶栏视图先确认，刷新/关页走浏览器原生提示。
+  const pendingRef = useRef(0);
+  pendingRef.current = pendingCount;
+  const { setGuard, setDirty: setGlobalDirty } = useNavigationGuard();
+
+  useEffect(() => {
+    setGlobalDirty(pendingCount > 0);
+  }, [pendingCount, setGlobalDirty]);
+
+  useEffect(() => {
+    setGuard(async () => {
+      if (pendingRef.current === 0) return true;
+      return confirm("当前项目有待提交的更改，离开将丢失这些更改。确定离开吗？", {
+        title: "未提交的更改",
+        confirmLabel: "放弃更改并离开",
+        cancelLabel: "继续编辑",
+        danger: true,
+      });
+    });
+    return () => setGuard(null);
+  }, [setGuard, confirm]);
+
+  useEffect(() => {
+    if (pendingCount === 0) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [pendingCount]);
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -288,11 +323,20 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   }, [showArchived]);
 
   async function refreshProjects() {
+    setProjectsLoading(true);
+    setProjectsFailed(false);
     try {
       const result = await api.projects(showArchived);
-      if (mounted.current) setProjects(result.items);
+      if (mounted.current) {
+        setProjects(result.items);
+        setProjectsLoading(false);
+      }
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      if (mounted.current) {
+        setError((e as Error).message);
+        setProjectsFailed(true);
+        setProjectsLoading(false);
+      }
     }
   }
 
@@ -1245,13 +1289,13 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
         <div className="project-topbar">
           <div className="project-topbar-main">
             <div className="project-topbar-title">
-              <h3>{selected.slug}</h3>
+              <h3 title={selected.slug}>{selected.slug}</h3>
               <span className="pill pill-branch">{selected.default_branch}</span>
               {selected.hidden && <span className="pill pill-hidden">已隐藏</span>}
               <code className="project-topbar-path">/项目/{selected.slug}/</code>
             </div>
             {selected.description && (
-              <p className="project-topbar-desc">{selected.description}</p>
+              <p className="project-topbar-desc" title={selected.description}>{selected.description}</p>
             )}
             <div className="project-clone-row">
               <span className="clone-label">HTTPS</span>
@@ -1443,6 +1487,13 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
             </form>
           )}
 
+          {projectsLoading && <p className="hint">加载项目…</p>}
+          {projectsFailed && !projectsLoading && (
+            <p className="error" role="alert">
+              项目列表加载失败。
+              <button type="button" onClick={() => void refreshProjects()}>重试</button>
+            </p>
+          )}
           <ul className="project-list">
             {projects
               .filter((project) => showHidden || !project.hidden)

@@ -97,6 +97,10 @@ type MobilePane = (typeof MOBILE_PANES)[number][0];
 
 export function ContentsView() {
   const [items, setItems] = useState<ContentSummary[]>([]);
+  const [listLoading, setListLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
+  // 切换内容加载期：编辑器只读，避免「新路径 + 旧正文」窗口内的输入被覆盖。
+  const [contentLoading, setContentLoading] = useState(false);
   const { error, notice, setError, setNotice } = useFeedback();
   const { busy, run } = useBusy();
   const confirm = useConfirm();
@@ -408,10 +412,15 @@ export function ContentsView() {
 
 
   async function refresh() {
+    setListLoading(true);
+    setListFailed(false);
     try {
       setItems((await api.contentSummaries()).items);
+      setListLoading(false);
     } catch (e) {
       setError((e as Error).message);
+      setListFailed(true);
+      setListLoading(false);
     }
   }
 
@@ -514,6 +523,7 @@ export function ContentsView() {
     };
     // 进入加载态：正文到达前不参与 dirty 计算（见 loadingRef 的注释）。
     loadingRef.current = true;
+    setContentLoading(true);
     dirtyRef.current = false;
     setDirty(false);
     setGlobalDirty(false);
@@ -552,7 +562,10 @@ export function ContentsView() {
       );
     } finally {
       // 只有最后一次 edit 才能解除加载态，被新一代覆盖时新的 edit 已自行接管。
-      if (editGeneration.current === generation) loadingRef.current = false;
+      if (editGeneration.current === generation) {
+        loadingRef.current = false;
+        setContentLoading(false);
+      }
     }
   }
 
@@ -571,6 +584,7 @@ export function ContentsView() {
     // 作废仍在途的加载与保存回写。
     editGeneration.current += 1;
     loadingRef.current = false;
+    setContentLoading(false);
     setMobilePane("editor");
     setContentId(null);
     setSlug("");
@@ -663,7 +677,14 @@ export function ContentsView() {
             </div>
             <span className="contents-tree-count">{items.length}</span>
           </div>
-          <DirTree items={items} onEdit={editFromTree} />
+          {listLoading && <p className="hint">加载目录…</p>}
+          {listFailed && !listLoading && (
+            <p className="error" role="alert">
+              目录加载失败。
+              <button type="button" onClick={() => void refresh()}>重试</button>
+            </p>
+          )}
+          {!listLoading && !listFailed && <DirTree items={items} onEdit={editFromTree} />}
         </aside>
 
         <div
@@ -711,6 +732,7 @@ export function ContentsView() {
           <div className="editor-toolbar">
             <span>正文</span>
             <span className="editor-toolbar-right">
+              {contentLoading && <span className="hint">加载正文…</span>}
               {formatLabel(format)} · {body.length} 字符
               {previewSupported && (
                 <button
@@ -725,7 +747,7 @@ export function ContentsView() {
           </div>
           <div className={`editor-workbench ${previewOn && previewSupported ? "with-preview" : ""}`}>
             <div className="editor-pane">
-              <CodeEditor value={body} format={format} onChange={setBody} onViewReady={setEditorView} />
+              <CodeEditor value={body} format={format} onChange={setBody} onViewReady={setEditorView} readOnly={contentLoading} />
               {rendersHtml(format) && (
                 <details className="head-editor" open={head.trim() !== ""}>
                   <summary>

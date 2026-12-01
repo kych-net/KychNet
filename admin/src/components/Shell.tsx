@@ -294,6 +294,7 @@ export function Shell({
         <nav className="appnav">
           <button
             className={view === "contents" ? "active" : ""}
+            aria-current={view === "contents" ? "page" : undefined}
             title="切换视图快捷键：Alt + 1"
             onClick={() => void go("contents")}
           >
@@ -301,6 +302,7 @@ export function Shell({
           </button>
           <button
             className={view === "projects" ? "active" : ""}
+            aria-current={view === "projects" ? "page" : undefined}
             title="切换视图快捷键：Alt + 2"
             onClick={() => void go("projects")}
           >
@@ -311,6 +313,7 @@ export function Shell({
               <button
                 key={item}
                 className={view === item ? "active" : ""}
+                aria-current={view === item ? "page" : undefined}
                 title={`切换视图快捷键：Alt + ${index + 3}`}
                 onClick={() => void go(item)}
               >

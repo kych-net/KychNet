@@ -1376,6 +1376,12 @@ textarea:focus {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+/* 键盘焦点统一可见环；输入框沿用自身的边框环，避免双重描边。 */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible { outline: none; }
+
 button {
   min-height: 2.35rem;
   padding: 0.45rem 0.85rem;
