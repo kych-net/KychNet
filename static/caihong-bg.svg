@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#dceef7"/>
+      <stop offset=".55" stop-color="#eef7fb"/>
+      <stop offset="1" stop-color="#f6fbfd"/>
+    </linearGradient>
+    <filter id="b2" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2"/></filter>
+    <filter id="b16" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="16"/></filter>
+    <filter id="b24" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="24"/></filter>
+  </defs>
+  <rect width="1600" height="900" fill="url(#sky)"/>
+  <ellipse cx="1320" cy="120" rx="260" ry="150" fill="#ffe9b8" opacity=".55" filter="url(#b24)"/>
+  <g filter="url(#b24)">
+    <ellipse cx="300" cy="140" rx="360" ry="60" fill="#ffffff" opacity=".7"/>
+    <ellipse cx="1050" cy="220" rx="300" ry="50" fill="#ffffff" opacity=".55"/>
+    <ellipse cx="620" cy="80" rx="420" ry="55" fill="#ffffff" opacity=".6"/>
+  </g>
+  <g fill="none" stroke-width="16" opacity=".38" filter="url(#b2)">
+    <path d="M100 900A700 700 0 0 1 1500 900" stroke="#ff5d5d"/>
+    <path d="M118 900A682 682 0 0 1 1482 900" stroke="#ff9f40"/>
+    <path d="M136 900A664 664 0 0 1 1464 900" stroke="#ffd93d"/>
+    <path d="M154 900A646 646 0 0 1 1446 900" stroke="#58d68d"/>
+    <path d="M172 900A628 628 0 0 1 1428 900" stroke="#4cc9f0"/>
+    <path d="M190 900A610 610 0 0 1 1410 900" stroke="#5b6ee1"/>
+    <path d="M208 900A592 592 0 0 1 1392 900" stroke="#b06ee1"/>
+  </g>
+  <g filter="url(#b16)">
+    <ellipse cx="240" cy="840" rx="420" ry="90" fill="#cfe8d8" opacity=".8"/>
+    <ellipse cx="1360" cy="860" rx="460" ry="100" fill="#b9dcc6" opacity=".8"/>
+    <ellipse cx="800" cy="890" rx="600" ry="80" fill="#dbeee2" opacity=".9"/>
+  </g>
+  <g filter="url(#b16)">
+    <ellipse cx="420" cy="760" rx="380" ry="40" fill="#ffffff" opacity=".5"/>
+    <ellipse cx="1180" cy="790" rx="420" ry="44" fill="#ffffff" opacity=".45"/>
+  </g>
+</svg>

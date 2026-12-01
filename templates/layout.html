@@ -15,10 +15,9 @@
         try {
           var skin = localStorage.getItem("kych-net-skin");
           if (skin && skin !== "chenhun") {
-            // 额外主题固定外观、不分深浅，统一落在深色底上。
+            // 额外主题是独立皮肤：不挂深浅轴，只留 data-skin。
             root.setAttribute("data-skin", skin);
-            root.setAttribute("data-theme", "dark");
-            paint(true);
+            root.removeAttribute("data-theme");
             return;
           }
           var saved = localStorage.getItem("kych-net-theme");
@@ -115,9 +114,12 @@
         var menu = document.getElementById("theme-menu");
         if (!toggle) return;
 
-        // 额外主题注册表：固定外观、不分深浅。新增主题在此登记，
-        // 并在 theme.css 提供 [data-skin="…"] 变量覆盖。
-        var EXTRA_SKINS = [{ id: "wuyu", label: "雾雨" }];
+        // 额外主题注册表：独立皮肤，不涉及深浅。新增主题在此登记，
+        // 并在 theme.css 提供 [data-skin="…"] 变量与组件覆盖。
+        var EXTRA_SKINS = [
+          { id: "wuyu", label: "雾雨" },
+          { id: "caihong", label: "彩虹" }
+        ];
 
         function savedMode() {
           var saved = null;
@@ -143,8 +145,8 @@
 
         function applyExtra(id) {
           root.setAttribute("data-skin", id);
-          // 额外主题不分深浅，统一落在深色底上。
-          root.setAttribute("data-theme", "dark");
+          // 额外主题不涉及深浅：摘掉深浅轴，样式全由皮肤声明。
+          root.removeAttribute("data-theme");
           try { localStorage.setItem("kych-net-skin", id); } catch (e) {}
           sync();
         }

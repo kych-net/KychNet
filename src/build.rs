@@ -482,6 +482,7 @@ const STATIC_FILES: &[(&str, &[u8])] = &[
     ("favicon.ico", include_bytes!("../static/favicon.ico")),
     ("favicon.svg", include_bytes!("../static/favicon.svg")),
     ("wuyu-bg.svg", include_bytes!("../static/wuyu-bg.svg")),
+    ("caihong-bg.svg", include_bytes!("../static/caihong-bg.svg")),
     (
         "files--static/media/ui.svg",
         include_bytes!("../static/files--static/media/ui.svg"),

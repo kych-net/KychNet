@@ -767,6 +767,9 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   background: var(--accent);
   box-shadow: none;
 }
+/* 青碧渐变按钮上的深色字（不借深浅轴的组件规则） */
+:root[data-skin="wuyu"] .actions .btn,
+:root[data-skin="wuyu"] .actions .btn:hover { color: #14262a; }
 @media (prefers-reduced-motion: reduce) {
   :root[data-skin="wuyu"] body::before,
   :root[data-skin="wuyu"] body::after { animation: none; }
@@ -776,6 +779,101 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   :root[data-skin="wuyu"] body::before,
   :root[data-skin="wuyu"] body::after { animation: none; }
   :root[data-skin="wuyu"] .post-list li {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--panel);
+  }
+}
+
+/* ---------------- 彩虹 · 额外主题（固定浅色外观） ---------------- */
+:root[data-skin="caihong"] {
+  /* 雨后晴空： pale 天空底 + 深 slate 字 + 蓝紫强调，光谱贯穿构件 */
+  --bg: #f2f8fb;
+  --panel: #ffffff;
+  --panel-soft: #eaf2f7;
+  --text: #24303c;
+  --muted: #5c6b7a;
+  --border: #d7e3ec;
+  --border-strong: #bcd0de;
+  --accent: #4a5fd0;
+  --accent-hover: #3a4cb0;
+  --accent-soft: #e8ecfb;
+  --accent-2: #d97b28;
+  --dawn: #ff9f40;
+  --dusk: #5b6ee1;
+  --glow: rgba(255, 217, 61, 0.10);
+  --code-bg: #f4f8fb;
+  --shadow-sm: 0 1px 2px rgba(36, 48, 60, 0.06);
+  --shadow-md: 0 12px 30px rgba(36, 48, 60, 0.10);
+  --shadow-panel: 0 18px 46px rgba(36, 48, 60, 0.14);
+  --spectrum: linear-gradient(90deg, #ff5d5d, #ff9f40, #ffd93d, #58d68d, #4cc9f0, #5b6ee1, #b06ee1);
+  color-scheme: light;
+  background: #eef7fb url("/caihong-bg.svg") center / cover no-repeat fixed;
+}
+:root[data-skin="caihong"] body { background: transparent; }
+/* 顶栏光谱线缓慢流动：渐变首尾同色，位移一个视口宽恰好一个周期。 */
+:root[data-skin="caihong"] .topbar::after {
+  background: linear-gradient(90deg, #ff5d5d, #ff9f40, #ffd93d, #58d68d, #4cc9f0, #5b6ee1, #b06ee1, #ff5d5d);
+  background-size: 200% 100%;
+  opacity: 0.8;
+  animation: caihong-flow 12s linear infinite;
+}
+@keyframes caihong-flow { to { background-position: -100vw 0; } }
+:root[data-skin="caihong"] .page-title::after,
+:root[data-skin="caihong"] .content h1:first-child::after {
+  background: var(--spectrum);
+  width: 5rem;
+}
+:root[data-skin="caihong"] .content h2::before {
+  background: linear-gradient(180deg, #ff5d5d, #ff9f40, #ffd93d, #58d68d, #4cc9f0, #5b6ee1, #b06ee1);
+}
+/* 列表序号七色循环 */
+:root[data-skin="caihong"] .post-list li:nth-child(7n+1)::before { color: #d64545; }
+:root[data-skin="caihong"] .post-list li:nth-child(7n+2)::before { color: #d97b28; }
+:root[data-skin="caihong"] .post-list li:nth-child(7n+3)::before { color: #a8860b; }
+:root[data-skin="caihong"] .post-list li:nth-child(7n+4)::before { color: #2f9e63; }
+:root[data-skin="caihong"] .post-list li:nth-child(7n+5)::before { color: #2299b8; }
+:root[data-skin="caihong"] .post-list li:nth-child(7n+6)::before { color: #4a5fd0; }
+:root[data-skin="caihong"] .post-list li:nth-child(7n+7)::before { color: #9055c8; }
+/* 代码块彩虹框：padding-box 底 + border-box 光谱 */
+:root[data-skin="caihong"] .content pre {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--code-bg), var(--code-bg)) padding-box,
+    var(--spectrum) border-box;
+}
+:root[data-skin="caihong"] .content blockquote {
+  border-left: 3px solid;
+  border-image: var(--spectrum) 1;
+}
+:root[data-skin="caihong"] .actions .btn {
+  background: linear-gradient(135deg, #5b6ee1, #b06ee1);
+}
+/* 主题按钮图标：彩虹圆点 */
+:root[data-skin="caihong"] #theme-toggle::before {
+  background: conic-gradient(#ff5d5d, #ff9f40, #ffd93d, #58d68d, #4cc9f0, #5b6ee1, #b06ee1, #ff5d5d);
+  box-shadow: none;
+}
+:root[data-skin="caihong"] ::selection { background: rgba(255, 217, 61, 0.35); }
+/* 湿润玻璃面板：透出背后的彩虹与山影 */
+:root[data-skin="caihong"] .topbar {
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+}
+:root[data-skin="caihong"] .post-list li {
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-skin="caihong"] .topbar,
+  :root[data-skin="caihong"] .post-list li { background: var(--panel); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin="caihong"] .topbar::after { animation: none; }
+}
+@media (max-width: 640px) {
+  :root[data-skin="caihong"] .topbar::after { animation: none; }
+  :root[data-skin="caihong"] .post-list li {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     background: var(--panel);
