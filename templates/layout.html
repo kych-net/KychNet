@@ -3,16 +3,22 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#faf8f5" />
     <script>
       // 主题必须在首屏绘制前落到 <html> 上，否则深色模式用户会先看到一帧白底。
       (function () {
         var root = document.documentElement;
+        function paint(dark) {
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.content = dark ? "#10131c" : "#faf8f5";
+        }
         try {
           var skin = localStorage.getItem("kych-net-skin");
           if (skin && skin !== "chenhun") {
             // 额外主题固定外观、不分深浅，统一落在深色底上。
             root.setAttribute("data-skin", skin);
             root.setAttribute("data-theme", "dark");
+            paint(true);
             return;
           }
           var saved = localStorage.getItem("kych-net-theme");
@@ -20,6 +26,7 @@
             ? saved === "dark"
             : window.matchMedia("(prefers-color-scheme: dark)").matches;
           root.setAttribute("data-theme", dark ? "dark" : "light");
+          paint(dark);
         } catch (e) {
           root.setAttribute("data-theme", "light");
         }
@@ -31,6 +38,7 @@
     <meta property="og:description" content="{{ site.description }}" />
     {% endif %}
     <meta property="og:site_name" content="{{ site.site_name }}" />
+    <meta property="og:image" content="{% if !icon.is_empty() %}{{ icon }}{% else %}/favicon.svg{% endif %}" />
     <link rel="canonical" href="{{ canonical }}" />
     {% if !icon.is_empty() %}
     <link rel="icon" href="{{ icon }}" />
@@ -42,9 +50,7 @@
     {% for href in styles %}
     <link rel="stylesheet" href="{{ href }}" />
     {% endfor %}
-    <style>
-{% include "theme.css" %}
-    </style>
+    <link rel="stylesheet" href="/{{ theme_css }}" />
     {#- 内容页的自定义 <head>：管理员手写，原样注入，不做转义。 -#}
     {% if !head.is_empty() %}
     {{ head|safe }}
@@ -157,6 +163,9 @@
           toggle.title = skin
             ? "当前：" + labelOf(skin) + " · 点击返回晨昏"
             : (dark ? "切换到浅色主题" : "切换到深色主题");
+          // 地址栏颜色跟随实际底色，额外主题无需在脚本里硬编码配色。
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.content = getComputedStyle(document.body).backgroundColor;
           if (menu) {
             Array.prototype.forEach.call(menu.querySelectorAll("button"), function (button) {
               button.setAttribute("aria-pressed", String(button.getAttribute("data-skin-id") === skin));

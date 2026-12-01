@@ -595,7 +595,13 @@ fn render_markdown(body: &str) -> String {
     let mut output = String::new();
     let parser = Parser::new_ext(&with_math, options);
     html::push_html(&mut output, parser);
-    output
+    lazy_images(output)
+}
+
+/// 给渲染生成的 `<img>` 补懒加载与异步解码。只作用于 Markdown/Typst 产物，
+/// 管理员手写的原始 HTML 不经过这里。
+fn lazy_images(html: String) -> String {
+    html.replace("<img ", "<img loading=\"lazy\" decoding=\"async\" ")
 }
 
 /// 所有文档共用的 Typst 环境：字体索引 + Library。
@@ -1185,6 +1191,13 @@ mod tests {
     }
 
     #[test]
+    fn markdown_images_lazy_load() {
+        let html = render_markdown("![图](/图片/x.png)");
+        assert!(html.contains("loading=\"lazy\""));
+        assert!(html.contains("decoding=\"async\""));
+    }
+
+    #[test]
     fn wikidot_renders_bold() {
         let out = render(ContentFormat::Wikidot, "**bold**", Path::new(".")).unwrap();
         assert!(out.html.contains("<strong>bold</strong>"), "{}", out.html);
@@ -1273,26 +1286,16 @@ fn visit_html_element(
     asset_base: &str,
 ) {
     if elem.tag == typst_html::tag::img {
-        if let Some(src) = elem.attrs.get(typst_html::attr::src).cloned() {
-            if let Some((mime, bytes)) = decode_data_uri(&src) {
-                let digest: [u8; 32] = Sha256::digest(&bytes).into();
-                // 一律改回项目里的原路径；找不到就不动（保留原内嵌数据），
-                // 不再另存 media-* 副本——那等于给项目复制一份图片。
-                let Some(path) = by_digest.get(&digest) else {
-                    return;
-                };
-                if path.is_empty() {
-                    return;
-                }
-                let replacement = if asset_base.is_empty() {
-                    path.clone()
-                } else {
-                    format!("{asset_base}/{path}")
-                };
-                if let Some(slot) = elem.attrs.get_mut(typst_html::attr::src) {
-                    *slot = replacement.into();
-                }
-                return;
+        rewrite_img_src(elem, by_digest, asset_base);
+        // 正文图片懒加载 + 异步解码，屏外图不抢首屏带宽。
+        for (attr, value) in [
+            (typst_html::attr::loading, "lazy"),
+            (typst_html::attr::decoding, "async"),
+        ] {
+            if let Some(slot) = elem.attrs.get_mut(attr) {
+                *slot = value.into();
+            } else {
+                elem.attrs.push(attr, value);
             }
         }
     }
@@ -1301,8 +1304,35 @@ fn visit_html_element(
             visit_html_element(inner, by_digest, asset_base);
         }
     }
+}
 
-
+/// 把 Typst 内嵌的 data URI 图片换回项目原路径；找不到就保留原内嵌数据。
+fn rewrite_img_src(
+    elem: &mut typst_html::HtmlElement,
+    by_digest: &HashMap<[u8; 32], String>,
+    asset_base: &str,
+) {
+    if let Some(src) = elem.attrs.get(typst_html::attr::src).cloned() {
+        if let Some((mime, bytes)) = decode_data_uri(&src) {
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            // 一律改回项目里的原路径；找不到就不动（保留原内嵌数据），
+            // 不再另存 media-* 副本——那等于给项目复制一份图片。
+            let Some(path) = by_digest.get(&digest) else {
+                return;
+            };
+            if path.is_empty() {
+                return;
+            }
+            let replacement = if asset_base.is_empty() {
+                path.clone()
+            } else {
+                format!("{asset_base}/{path}")
+            };
+            if let Some(slot) = elem.attrs.get_mut(typst_html::attr::src) {
+                *slot = replacement.into();
+            }
+        }
+    }
 }
 
 /// 解析 `data:image/<mime>;base64,<payload>`，返回 (mime, 解码后的字节)。

@@ -702,7 +702,8 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   background:
     radial-gradient(900px 380px at 18% -80px, rgba(127, 163, 184, 0.10), transparent 70%),
     radial-gradient(1000px 420px at 85% 8%, rgba(143, 199, 204, 0.06), transparent 72%),
-    linear-gradient(180deg, #262e34 0%, var(--bg) 34%, #20262b 100%);
+    linear-gradient(180deg, #262e34 0%, var(--bg) 34%, #20262b 100%),
+    var(--bg);
 }
 /* 雨丝：两层疏密不同的短划向下坠落，位移取平铺周期整数倍保证无缝循环。 */
 :root[data-skin="wuyu"] body::before {

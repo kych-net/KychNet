@@ -28,6 +28,8 @@ struct IndexTemplate {
     icon: String,
     /// 内容页自定义 <head>，原样注入；自动生成的页面为空。
     head: String,
+    /// 外置主题样式文件名（内容哈希），长缓存友好。
+    theme_css: String,
 }
 
 struct PostLink {
@@ -42,7 +44,8 @@ struct PageTemplate {
     site: SiteSettings,
     admin_url: String,
     canonical: String,
-    filename: String,
+    /// 标签页标题：首页用站点名，其余用去扩展名的文件名。
+    page_title: String,
     content: String,
     pdf_url: String,
     tree: String,
@@ -51,6 +54,8 @@ struct PageTemplate {
     icon: String,
     /// 内容页自定义 <head>，原样注入；自动生成的页面为空。
     head: String,
+    /// 外置主题样式文件名（内容哈希），长缓存友好。
+    theme_css: String,
 }
 
 /// 一篇已经渲染完成的页面，先留在内存里，等全部成功后再统一落盘。
@@ -199,6 +204,50 @@ fn source_filename(slug: &str, format: ContentFormat) -> String {
         .next()
         .unwrap_or(slug)
         .to_string()
+}
+
+/// 标签页标题：首页只用站点名；其余去掉源文件扩展名，
+/// 避免「长征.html · 站点名」这种把文件名泄漏进标题的观感。
+fn display_page_title(slug: &str, filename: &str, site_name: &str) -> String {
+    if slug == service::HOME_SLUG {
+        return site_name.to_string();
+    }
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(filename);
+    format!("{stem} · {site_name}")
+}
+
+/// 主题样式随构建外置成独立文件，文件名带内容哈希：nginx 对 .css 给 7 天
+/// 缓存，哈希保证改版即换 URL，不会吃到旧缓存。
+const THEME_CSS: &str = include_str!("../templates/theme.css");
+
+fn theme_css_name() -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(THEME_CSS.as_bytes());
+    let hex: String = digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect();
+    format!("theme.{hex}.css")
+}
+
+/// 写入当前哈希版本并清掉旧版本，避免产物目录堆积历史主题文件。
+fn write_theme_css(root: &Path) -> Result<()> {
+    let name = theme_css_name();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if file_name.starts_with("theme.") && file_name.ends_with(".css") && file_name != name {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let target = root.join(&name);
+    write_atomic(&target, THEME_CSS.as_bytes())?;
+    make_public(&target, false)?;
+    Ok(())
 }
 
 /// 把输出 slug 安全地拼到 dist 根下。
@@ -1571,17 +1620,19 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
             } else {
                 project_icon
             };
+            let page_title = display_page_title(&content.slug, &filename, &settings.site_name);
             let template = PageTemplate {
                 site: settings,
                 admin_url,
                 canonical,
-                filename: filename.clone(),
+                page_title,
                 content: rendered.html,
                 pdf_url,
                 tree: tree_html,
                 styles,
                 icon,
                 head: content.head.clone(),
+                theme_css: theme_css_name(),
             };
             let html = template
                 .render()
@@ -1590,7 +1641,11 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                 idx,
                 BuiltPage {
                     slug: content.slug.clone(),
-                    title: filename,
+                    title: filename
+                        .rsplit_once('.')
+                        .map(|(stem, _)| stem)
+                        .unwrap_or(&filename)
+                        .to_string(),
                     date,
                     html,
                     pdf: rendered.pdf,
@@ -1646,6 +1701,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                 styles: Vec::new(),
                 icon: settings.icon_url.clone(),
                 head: String::new(),
+                theme_css: theme_css_name(),
             }
             .render()?;
             pages.push(BuiltPage {
@@ -1682,6 +1738,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
                 styles: Vec::new(),
                 icon: settings.icon_url.clone(),
                 head: String::new(),
+                theme_css: theme_css_name(),
             }
             .render()?,
         )
@@ -1713,6 +1770,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
         outputs.push(slug.clone());
     }
     outputs.push(service::HOME_SLUG.to_string());
+    outputs.push(theme_css_name());
     for slug in &outputs {
         safe_output_path(out, slug)?;
     }
@@ -1730,6 +1788,7 @@ pub async fn run(pool: &PgPool, cfg: &Config, out: &Path) -> Result<()> {
     let staged = stage.staging.as_path();
     clean_generated(staged)?;
     clean_styles(staged)?;
+    write_theme_css(staged)?;
     clean_project_output(staged)?;
 
     for style in &styles {
@@ -1947,13 +2006,14 @@ pub async fn run_one(
             cfg.site_url.trim_end_matches('/'),
             content_url(&content.slug)
         ),
-        filename,
+        page_title: display_page_title(&content.slug, &filename, &settings.site_name),
         content: rendered.html,
         pdf_url,
         tree: tree_html,
         styles: page_styles,
         icon: settings.icon_url.clone(),
         head: content.head.clone(),
+        theme_css: theme_css_name(),
     }
     .render()?;
 
@@ -1969,6 +2029,7 @@ pub async fn run_one(
     }
 
     make_public(staged, true)?;
+    write_theme_css(staged)?;
     let target = safe_output_path(staged, &content.slug)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -2238,6 +2299,19 @@ mod tests {
     }
 
     #[test]
+    fn page_titles_drop_extension_and_home_uses_site_name() {
+        assert_eq!(
+            display_page_title("index.html", "index.html", "跨越晨昏"),
+            "跨越晨昏"
+        );
+        assert_eq!(
+            display_page_title("长征.html", "长征.html", "跨越晨昏"),
+            "长征 · 跨越晨昏"
+        );
+        assert_eq!(display_page_title("笔记.md", "笔记.md", "站点"), "笔记 · 站点");
+    }
+
+    #[test]
     fn index_and_page_templates_render() {
         let tree = "<ul class=\"dir-tree\"></ul>".to_string();
         let index = IndexTemplate {
@@ -2253,6 +2327,7 @@ mod tests {
             styles: Vec::new(),
             icon: String::new(),
             head: String::new(),
+            theme_css: theme_css_name(),
         };
         let html = index.render().unwrap();
         assert!(html.contains("第一篇"));
@@ -2262,18 +2337,23 @@ mod tests {
             site: settings(),
             admin_url: "https://eo.kych.net/管理/".into(),
             canonical: "https://eo.kych.net/demo/".into(),
-            filename: "index.md".into(),
+            page_title: "演示页 · 跨越晨昏".into(),
             content: "<p>正文</p>".into(),
             pdf_url: "/demo.pdf".into(),
             tree,
             styles: Vec::new(),
             icon: String::new(),
             head: String::new(),
+            theme_css: theme_css_name(),
         };
         let html = page.render().unwrap();
         assert!(html.contains("<p>正文</p>"));
         assert!(html.contains("下载 PDF"));
         assert!(html.contains("theme-toggle"));
+        assert!(html.contains("<title>演示页 · 跨越晨昏</title>"));
+        // 主题样式外置为哈希文件名的链接，不再每页内联。
+        assert!(html.contains("rel=\"stylesheet\" href=\"/theme."));
+        assert!(!html.contains("<style>"));
     }
 
     #[test]
@@ -2289,6 +2369,7 @@ mod tests {
             styles: Vec::new(),
             icon: String::new(),
             head: String::new(),
+            theme_css: theme_css_name(),
         };
         let plain = index.render().unwrap();
         assert!(
@@ -2302,13 +2383,14 @@ mod tests {
             site,
             admin_url: "https://eo.kych.net/管理/".into(),
             canonical: "https://eo.kych.net/demo/".into(),
-            filename: "index.md".into(),
+            page_title: "演示页 · 跨越晨昏".into(),
             content: "<p>正文</p>".into(),
             pdf_url: String::new(),
             tree,
             styles: Vec::new(),
             icon: String::new(),
             head: String::new(),
+            theme_css: theme_css_name(),
         };
         let html = page.render().unwrap();
         assert!(html.contains("京ICP备12345678号-1"));
@@ -2331,6 +2413,7 @@ mod tests {
             styles: Vec::new(),
             icon: String::new(),
             head: String::new(),
+            theme_css: theme_css_name(),
         };
         let html = index.render().unwrap();
         assert!(html.contains("<footer class=\"site-footer\">"));
