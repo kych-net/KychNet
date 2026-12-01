@@ -21,8 +21,6 @@ pub(crate) struct DiscussionCreateBody {
     body: String,
 }
 
-
-
 pub(crate) async fn pr_list(
     State(state): State<AppState>,
     session: Session,
@@ -78,8 +76,7 @@ pub(crate) async fn pr_add_comment(
 ) -> ApiResult<Json<serde_json::Value>> {
     let user = current_user(&state, &session).await?;
     require_project(&state, id).await?;
-    let item =
-        crate::collab::add_pr_comment(&state.pool, &user, id, number, &body.body).await?;
+    let item = crate::collab::add_pr_comment(&state.pool, &user, id, number, &body.body).await?;
     Ok(Json(json!({ "item": item })))
 }
 
@@ -144,8 +141,7 @@ pub(crate) async fn discussion_detail(
 ) -> ApiResult<Json<serde_json::Value>> {
     current_user(&state, &session).await?;
     require_project(&state, id).await?;
-    let Some(item) = crate::collab::discussion_detail(&state.pool, id, discussion_id).await?
-    else {
+    let Some(item) = crate::collab::discussion_detail(&state.pool, id, discussion_id).await? else {
         api_reject!(StatusCode::NOT_FOUND, "讨论不存在");
     };
     Ok(Json(json!({ "item": item })))

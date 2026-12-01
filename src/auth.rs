@@ -42,7 +42,11 @@ impl Auth {
     /// 不再硬编码品牌名（改一次 env 即可换品牌）。
     pub fn new(rp_id: &str, rp_origin: &str, rp_name: &str) -> Result<Self> {
         let origin = Url::parse(rp_origin).context("WEBAUTHN_ORIGIN 不是合法 URL")?;
-        let rp_name = if rp_name.trim().is_empty() { rp_id } else { rp_name.trim() };
+        let rp_name = if rp_name.trim().is_empty() {
+            rp_id
+        } else {
+            rp_name.trim()
+        };
         let builder = WebauthnBuilder::new(rp_id, &origin)
             .map_err(|e| anyhow!("WebAuthn 配置错误: {e}"))?
             .rp_name(rp_name);

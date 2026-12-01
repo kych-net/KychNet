@@ -226,7 +226,11 @@ const THEME_CSS: &str = include_str!("../templates/theme.css");
 fn theme_css_name() -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(THEME_CSS.as_bytes());
-    let hex: String = digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect();
+    let hex: String = digest
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     format!("theme.{hex}.css")
 }
 
@@ -2308,7 +2312,10 @@ mod tests {
             display_page_title("长征.html", "长征.html", "跨越晨昏"),
             "长征 · 跨越晨昏"
         );
-        assert_eq!(display_page_title("笔记.md", "笔记.md", "站点"), "笔记 · 站点");
+        assert_eq!(
+            display_page_title("笔记.md", "笔记.md", "站点"),
+            "笔记 · 站点"
+        );
     }
 
     #[test]

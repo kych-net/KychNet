@@ -37,10 +37,13 @@ pub fn normalize(public_key: &str) -> Result<(String, String)> {
     if text.is_empty() || text.contains('\n') {
         bail!("请粘贴一行完整的 OpenSSH 公钥（ssh-ed25519 AAAA… [注释]）");
     }
-    let key = SshPublicKey::from_openssh(text).map_err(|_| anyhow::anyhow!("不是合法的 OpenSSH 公钥"))?;
+    let key =
+        SshPublicKey::from_openssh(text).map_err(|_| anyhow::anyhow!("不是合法的 OpenSSH 公钥"))?;
     let fingerprint = hash_key(&key);
     // 重新编码，去掉多余空白与任意格式差异；注释保留，便于辨认。
-    let normalized = key.to_openssh().map_err(|error| anyhow::anyhow!("公钥编码失败: {error}"))?;
+    let normalized = key
+        .to_openssh()
+        .map_err(|error| anyhow::anyhow!("公钥编码失败: {error}"))?;
     Ok((normalized.trim_end().to_string(), fingerprint))
 }
 

@@ -133,7 +133,10 @@ pub async fn build_snapshot(state: &WorkflowState, run: &RunRef) -> Result<Snaps
     };
 
     // 缓存写入失败不影响本次响应。
-    if tokio::fs::create_dir_all(&state.cfg.snapshot_cache).await.is_ok() {
+    if tokio::fs::create_dir_all(&state.cfg.snapshot_cache)
+        .await
+        .is_ok()
+    {
         let _ = tokio::fs::write(&cache, &gz).await;
         let _ = tokio::fs::write(&meta, serde_json::to_string(&headers).unwrap_or_default()).await;
     }

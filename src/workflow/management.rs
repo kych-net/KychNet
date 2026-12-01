@@ -57,8 +57,7 @@ pub async fn list_for_project(
         .context("项目不存在")?;
     let workflow_dir = resolve_workflow_dir(pool, &project.workflow_dir).await?;
     let mut conn = pool.acquire().await?;
-    let Some(head) =
-        store::resolve_branch(&mut conn, project_id, &project.default_branch).await?
+    let Some(head) = store::resolve_branch(&mut conn, project_id, &project.default_branch).await?
     else {
         return Ok((workflow_dir, project.default_branch, Vec::new()));
     };
@@ -76,13 +75,12 @@ pub async fn list_for_project(
         })
         .collect();
 
-    let enabled_rows: Vec<(String, bool, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as(
-            "SELECT path, enabled, approved_at FROM project_workflows WHERE project_id = $1",
-        )
-        .bind(project_id)
-        .fetch_all(&mut *conn)
-        .await?;
+    let enabled_rows: Vec<(String, bool, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT path, enabled, approved_at FROM project_workflows WHERE project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *conn)
+    .await?;
     let mut enabled = std::collections::HashMap::new();
     for (path, flag, approved) in enabled_rows {
         enabled.insert(path, (flag, approved));
@@ -188,10 +186,10 @@ pub async fn runs(pool: &PgPool, project_id: Uuid) -> Result<Vec<RunItem>> {
                     skipped_reason, attempt, created_at, finished_at
                FROM workflow_runs WHERE project_id = $1
               ORDER BY created_at DESC LIMIT 50",
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await?;
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
         .map(|r| RunItem {

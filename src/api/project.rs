@@ -199,7 +199,10 @@ pub(crate) async fn project_refs(
     let project = require_project(&state, id).await?;
     let branches = crate::project::list_branches(&state.pool, id).await?;
     let tags = crate::project::list_tags(&state.pool, id).await?;
-    let reference = query.reference.as_deref().unwrap_or(&project.default_branch);
+    let reference = query
+        .reference
+        .as_deref()
+        .unwrap_or(&project.default_branch);
     let mut conn = state.pool.acquire().await?;
     let head = crate::project::resolve_read_ref(&mut conn, id, reference).await?;
     Ok(Json(json!({
@@ -359,7 +362,10 @@ pub(crate) async fn project_file_history(
 ) -> ApiResult<Json<serde_json::Value>> {
     current_user(&state, &session).await?;
     let project = require_project(&state, id).await?;
-    let reference = query.reference.as_deref().unwrap_or(&project.default_branch);
+    let reference = query
+        .reference
+        .as_deref()
+        .unwrap_or(&project.default_branch);
     let items = crate::project::file_history(
         &state.pool,
         id,
@@ -379,7 +385,10 @@ pub(crate) async fn project_blame(
 ) -> ApiResult<Json<serde_json::Value>> {
     current_user(&state, &session).await?;
     let project = require_project(&state, id).await?;
-    let reference = query.reference.as_deref().unwrap_or(&project.default_branch);
+    let reference = query
+        .reference
+        .as_deref()
+        .unwrap_or(&project.default_branch);
     let item = crate::project::blame(&state.pool, id, reference, &query.path).await?;
     Ok(Json(json!({ "item": item })))
 }
@@ -398,7 +407,10 @@ pub(crate) async fn project_update(
         // 归档会让 git 端点直接 404(冻结仓库)，属低频高影响操作：
         // 仅管理员或项目创建者可执行，避免任何登录用户冻结他人项目。
         if !user.is_admin && existing.created_by != Some(user.id) {
-            api_reject!(StatusCode::FORBIDDEN, "仅管理员或项目创建者可以归档/取消归档");
+            api_reject!(
+                StatusCode::FORBIDDEN,
+                "仅管理员或项目创建者可以归档/取消归档"
+            );
         }
         if body.archived == Some(true) {
             crate::project::archive_project(&state.pool, id).await?;
@@ -410,16 +422,17 @@ pub(crate) async fn project_update(
         // 隐藏决定项目是否出现在公开站点，与归档同级：仅管理员或创建者可改，
         // 避免任何登录用户擅自让他人项目从内容端消失。
         if !user.is_admin && existing.created_by != Some(user.id) {
-            api_reject!(StatusCode::FORBIDDEN, "仅管理员或项目创建者可以隐藏/取消隐藏");
+            api_reject!(
+                StatusCode::FORBIDDEN,
+                "仅管理员或项目创建者可以隐藏/取消隐藏"
+            );
         }
         crate::project::set_project_hidden(&state.pool, id, hidden).await?;
     }
     let project = crate::project::update_project(
         &state.pool,
         id,
-        body.description
-            .as_deref()
-            .unwrap_or(&existing.description),
+        body.description.as_deref().unwrap_or(&existing.description),
     )
     .await?;
     if let Err(error) = state.build_ctl.build_all().await {
@@ -845,10 +858,7 @@ pub(crate) async fn project_branch_create(
     let Some(project) = crate::project::get_project(&state.pool, id).await? else {
         api_reject!(StatusCode::NOT_FOUND, "项目不存在");
     };
-    let from = body
-        .from
-        .as_deref()
-        .unwrap_or(&project.default_branch);
+    let from = body.from.as_deref().unwrap_or(&project.default_branch);
     crate::project::create_branch(&state.pool, id, &body.name, from).await?;
     let branches = crate::project::list_branches(&state.pool, id).await?;
     Ok(Json(json!({ "branches": branches })))

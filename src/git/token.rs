@@ -140,8 +140,8 @@ pub async fn authenticate(pool: &PgPool, headers: &HeaderMap) -> Result<Option<U
         let decoded = STANDARD
             .decode(rest.trim())
             .map_err(|_| anyhow::anyhow!("Basic 认证头不是合法 base64"))?;
-        let text = String::from_utf8(decoded)
-            .map_err(|_| anyhow::anyhow!("Basic 认证头不是 UTF-8"))?;
+        let text =
+            String::from_utf8(decoded).map_err(|_| anyhow::anyhow!("Basic 认证头不是 UTF-8"))?;
         match text.split_once(':') {
             Some((_, password)) => password.to_string(),
             None => return Ok(None),

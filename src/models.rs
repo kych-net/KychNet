@@ -68,10 +68,7 @@ impl SiteSettings {
     /// 公安备案查询链接。编号只取数字，避免把任意文本拼进 URL。
     /// 取不到编号时回落到平台首页，保证链接始终可用。
     pub fn police_beian_href(&self) -> String {
-        let code = if self
-            .police_beian_code
-            .chars()
-            .all(|c| c.is_ascii_digit())
+        let code = if self.police_beian_code.chars().all(|c| c.is_ascii_digit())
             && !self.police_beian_code.is_empty()
         {
             self.police_beian_code.trim().to_string()

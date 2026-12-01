@@ -92,9 +92,9 @@ fn collect_refs_recursive(body: &str, files: &ProjectFiles) -> Option<Vec<String
     // (待展开的源文件路径, 深度)。include 渲染上限 8 层，import 链给到 16 层。
     let mut queue: Vec<(String, usize)> = Vec::new();
     let push_refs = |refs: Vec<(String, bool)>,
-                         depth: usize,
-                         all: &mut Vec<String>,
-                         queue: &mut Vec<(String, usize)>|
+                     depth: usize,
+                     all: &mut Vec<String>,
+                     queue: &mut Vec<(String, usize)>|
      -> Option<()> {
         for (path, is_source) in refs {
             if !all.iter().any(|existing| existing == &path) {
@@ -127,7 +127,17 @@ fn collect_refs_recursive(body: &str, files: &ProjectFiles) -> Option<Vec<String
 /// 会读取文件的 Typst 内置函数/关键字。任何一处出现都必须能被静态解析，
 /// 否则整页回退到全项目摘要。
 const FILE_READERS: &[&str] = &[
-    "image", "read", "csv", "json", "yaml", "xml", "cbor", "toml", "plugin", "bibliography", "eval",
+    "image",
+    "read",
+    "csv",
+    "json",
+    "yaml",
+    "xml",
+    "cbor",
+    "toml",
+    "plugin",
+    "bibliography",
+    "eval",
 ];
 const SOURCE_READERS: &[&str] = &["include", "import"];
 
@@ -464,7 +474,11 @@ fn replace_command(tex: &str, from: &str, to: &str) -> String {
     let mut rest = tex;
     while let Some(pos) = rest.find(from) {
         let after = &rest[pos + from.len()..];
-        let longer = after.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false);
+        let longer = after
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphabetic())
+            .unwrap_or(false);
         out.push_str(&rest[..pos]);
         out.push_str(if longer { from } else { to });
         rest = after;
@@ -532,7 +546,11 @@ fn embed_latex_math(body: &str) -> String {
                 let close = if next == '(' { ')' } else { ']' };
                 if let Some(end) = find_escaped_math_end(&chars, i + 2, close) {
                     let tex: String = chars[i + 2..end].iter().collect();
-                    let style = if next == '(' { DisplayStyle::Inline } else { DisplayStyle::Block };
+                    let style = if next == '(' {
+                        DisplayStyle::Inline
+                    } else {
+                        DisplayStyle::Block
+                    };
                     if let Some(mathml) = convert_math(&tex, style) {
                         if next == '[' {
                             out.push_str("\n\n");
@@ -561,7 +579,11 @@ fn embed_latex_math(body: &str) -> String {
             };
             if let Some((end, open_len)) = found {
                 let tex: String = chars[i + open_len..end].iter().collect();
-                let style = if block { DisplayStyle::Block } else { DisplayStyle::Inline };
+                let style = if block {
+                    DisplayStyle::Block
+                } else {
+                    DisplayStyle::Inline
+                };
                 if let Some(mathml) = convert_math(&tex, style) {
                     if block {
                         out.push_str("\n\n");
@@ -708,8 +730,8 @@ impl TypstWorld {
 
         // 父目录安全不等于文件本身安全:`content/img/link.png -> /etc/passwd`
         // 照样会被后面的 fs::read 跟进去。构建目录里不该存在符号链接,直接拒绝。
-        let meta = std::fs::symlink_metadata(&target)
-            .map_err(|_| FileError::NotFound(target.clone()))?;
+        let meta =
+            std::fs::symlink_metadata(&target).map_err(|_| FileError::NotFound(target.clone()))?;
         if meta.file_type().is_symlink() {
             return Err(FileError::NotFound(target));
         }
@@ -832,8 +854,8 @@ impl TypstWorld {
             return Err(FileError::NotFound(path));
         }
         let target = real_parent.join(path.file_name().unwrap_or_default());
-        let meta = std::fs::symlink_metadata(&target)
-            .map_err(|_| FileError::NotFound(target.clone()))?;
+        let meta =
+            std::fs::symlink_metadata(&target).map_err(|_| FileError::NotFound(target.clone()))?;
         if meta.file_type().is_symlink() {
             return Err(FileError::NotFound(target));
         }
@@ -872,8 +894,7 @@ impl World for TypstWorld {
         } else {
             self.path_for(id)?
         };
-        let text = std::fs::read_to_string(&path)
-            .map_err(|_| FileError::NotFound(path.clone()))?;
+        let text = std::fs::read_to_string(&path).map_err(|_| FileError::NotFound(path.clone()))?;
         Ok(Source::new(id, text))
     }
 
@@ -1041,8 +1062,14 @@ mod ref_digest_tests {
             ("图/a.svg", "<svg>a</svg>"),
             ("图/b.svg", "<svg>CHANGED</svg>"),
         ]);
-        assert_ne!(page_files_digest(body, &base), page_files_digest(body, &touched));
-        assert_eq!(page_files_digest(body, &base), page_files_digest(body, &untouched));
+        assert_ne!(
+            page_files_digest(body, &base),
+            page_files_digest(body, &touched)
+        );
+        assert_eq!(
+            page_files_digest(body, &base),
+            page_files_digest(body, &untouched)
+        );
     }
 
     /// 被包含的源文件不在项目快照里时无法展开依赖，必须回退全项目摘要。
@@ -1098,7 +1125,6 @@ mod tests {
         assert!(out.html.contains("Hello"));
         assert!(out.pdf.is_some());
     }
-
 
     #[test]
     fn markdown_keeps_raw_html() {
@@ -1275,7 +1301,9 @@ fn rewrite_dom_images(root: &mut typst_html::HtmlElement, files: &ProjectFiles, 
     // 内容哈希 → 项目内路径。项目文件通常只有几十到几百个，一次建表足够便宜。
     let mut by_digest: HashMap<[u8; 32], String> = HashMap::with_capacity(files.len());
     for (path, data) in files.iter() {
-        by_digest.entry(Sha256::digest(data).into()).or_insert_with(|| path.clone());
+        by_digest
+            .entry(Sha256::digest(data).into())
+            .or_insert_with(|| path.clone());
     }
     visit_html_element(root, &by_digest, asset_base);
 }

@@ -168,7 +168,8 @@ mod tests {
 
     #[test]
     fn accepts_real_vector() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="8"/></svg>"#;
+        let svg =
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="8"/></svg>"#;
         assert!(validate_svg(svg.as_bytes()).is_ok());
     }
 

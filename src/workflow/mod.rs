@@ -27,7 +27,6 @@ pub use runner_api::{router, WorkflowConfig, WorkflowState};
 /// 属**不兼容升级**，升级时需同步重启 KychRunner。
 pub const PROTOCOL_VERSION: i32 = 2;
 
-
 /// 旧版本硬编码/占位目录；现在都映射到 `.<site_name>/工作流`。
 fn is_legacy_dir(value: &str) -> bool {
     matches!(

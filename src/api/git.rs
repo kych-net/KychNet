@@ -292,7 +292,8 @@ async fn runner_path_forbidden(
     if auth.allowed_ref.is_none() {
         return false;
     }
-    let dir = match crate::workflow::resolve_workflow_dir(&state.pool, &project.workflow_dir).await {
+    let dir = match crate::workflow::resolve_workflow_dir(&state.pool, &project.workflow_dir).await
+    {
         Ok(value) => value,
         Err(error) => {
             tracing::warn!(%error, project = %project.slug, "解析工作流目录失败，拒绝 runner 回写");

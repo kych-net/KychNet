@@ -868,7 +868,9 @@ mod tests {
         let raw = parse_pack(&pack).unwrap();
         let resolved = resolve(&raw, &HashMap::new()).unwrap();
         let expected = hash_object(ObjectKind::Blob, b"hello there\n");
-        assert!(resolved.iter().any(|(oid, kind, _)| *oid == expected && *kind == ObjectKind::Blob));
+        assert!(resolved
+            .iter()
+            .any(|(oid, kind, _)| *oid == expected && *kind == ObjectKind::Blob));
     }
 
     /// thin pack：基准对象不在包里，由调用方从对象库查出来传进来。
@@ -925,9 +927,7 @@ mod tests {
     fn parses_receive_request_pack_without_options() {
         let old = "0".repeat(40);
         let new = "2".repeat(40);
-        let mut data = pkt_str(&format!(
-            "{old} {new} refs/tags/v1\0report-status\n"
-        ));
+        let mut data = pkt_str(&format!("{old} {new} refs/tags/v1\0report-status\n"));
         data.extend(flush());
         data.extend_from_slice(b"PACKbody");
         let request = parse_receive_request(&data).unwrap();
