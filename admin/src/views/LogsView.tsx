@@ -11,6 +11,7 @@ const SERVICES = [
   ["postgresql.service", "PostgreSQL"],
   ["ssh.service", "SSH"],
 ];
+const SERVICE_LABELS: Record<string, string> = Object.fromEntries(SERVICES);
 const LEVELS = [
   ["debug", "调试及以上"], ["info", "信息及以上"], ["notice", "通知及以上"],
   ["warning", "警告及以上"], ["err", "错误及以上"], ["crit", "严重及以上"], ["alert", "警报及以上"], ["emerg", "紧急"],
@@ -148,7 +149,7 @@ export function LogsView() {
           <article className={`log-entry ${priorityClass(entry.priority)}`} key={`${entry.timestamp}-${entry.service}-${index}`}>
             <div className="log-meta">
               <time>{formatTime(entry.timestamp)}</time>
-              <span className="log-service">{entry.service}</span>
+              <span className="log-service">{SERVICE_LABELS[entry.service] ?? entry.service}</span>
               <span className={`log-level ${priorityClass(entry.priority)}`}>{PRIORITY_LABELS[entry.priority] ?? entry.priority}</span>
               <button type="button" className="log-copy" onClick={() => void copy(entry)}>复制</button>
             </div>
