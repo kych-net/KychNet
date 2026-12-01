@@ -200,7 +200,17 @@ body {
 [data-theme="dark"] .actions .btn:hover { color: #1a1204; }
 
 /* ---------------- 主题下拉 ---------------- */
-.theme-picker { position: relative; }
+.theme-picker { position: relative; display: flex; align-items: stretch; }
+/* 主按钮保持一键深浅切换，右半箭头才是额外主题下拉；无额外主题时恢复完整胶囊。 */
+#theme-toggle { border-radius: 999px 0 0 999px; }
+#theme-toggle.solo { border-radius: 999px; }
+.actions .theme-caret {
+  margin-left: -1px;
+  padding: 0.4rem 0.5rem;
+  border-radius: 0 999px 999px 0;
+  font-size: 0.7rem;
+  line-height: 1;
+}
 .theme-menu {
   position: absolute;
   top: calc(100% + 0.5rem);
