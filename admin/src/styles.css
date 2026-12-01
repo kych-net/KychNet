@@ -517,7 +517,7 @@ td button {
 .code-editor .cm-scroller{max-height:58vh;}
 .code-editor .cm-editor.cm-focused{outline:none;box-shadow:0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);border-radius:6px;}
 .modal-backdrop{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:1rem;background:rgba(0,0,0,.48);}
-.modal{width:min(26rem,100%);background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:1.25rem;box-shadow:0 20px 60px rgba(0,0,0,.28);}
+.modal{width:min(26rem,100%);max-height:calc(100vh - 2rem);overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:1.25rem;box-shadow:0 20px 60px rgba(0,0,0,.28);}
 .modal h3{margin:0 0 .35rem;font-size:1.05rem;}
 .modal .tabs{margin:.9rem 0;}
 .modal-actions{display:flex;justify-content:flex-end;gap:.5rem;margin-top:.9rem;flex-wrap:wrap;}
@@ -1546,7 +1546,8 @@ tbody tr:hover {
   border-radius: 10px;
   border: 1px solid transparent;
   position: sticky;
-  top: 0.5rem;
+  /* 顶栏 sticky 高 4.25rem：提示条吸顶时停在顶栏之下，不盖导航。 */
+  top: 4.75rem;
   z-index: 20;
 }
 
@@ -1627,8 +1628,8 @@ code,
 /* ---------- page shell & hierarchy ---------- */
 .shell .appmain {
   width: 100%;
-  max-width: none;
-  margin: 0;
+  max-width: min(1280px, 100%);
+  margin: 0 auto;
   padding: clamp(1.1rem, 1.8vw, 1.75rem) clamp(1rem, 2.2vw, 2.5rem) 4rem;
 }
 
@@ -4728,5 +4729,17 @@ code,
   .auth-brand-copy h1 { font-size: 1.2rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .auth .auth-submit, .auth .tabs button { transition: none !important; }
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* 触屏设备：小控件补足 44px 最小点击目标。 */
+@media (pointer: coarse) {
+  .project-topbar .project-head-actions button,
+  .ssh-card-head button,
+  .project-crumbs button { min-height: 2.75rem; }
+  .dir-search-clear { width: 2.75rem; height: 2.75rem; }
 }
