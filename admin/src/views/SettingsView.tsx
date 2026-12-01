@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, BuildStatus, isStepUpRequired, NavLink, Project, ServerBuildStatus } from "../api";
+import { api, BuildStatus, BuildScope, isStepUpRequired, NavLink, Project, ServerBuildStatus } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
 import { useConfirm } from "../components/ConfirmProvider";
 import { useNavigationGuard } from "../components/NavigationGuardProvider";
@@ -53,6 +53,8 @@ export function SettingsView() {
   const [serverBuild, setServerBuild] = useState<ServerBuildStatus | null>(null);
   const [serverBuildError, setServerBuildError] = useState("");
   const [serverBuildStarting, setServerBuildStarting] = useState(false);
+  const [buildScope, setBuildScope] = useState<BuildScope>("all");
+  const deployBusy = useBusy();
   const [serverBuildDownloading, setServerBuildDownloading] = useState(false);
   const [deploymentAction, setDeploymentAction] = useState<"approve" | "reject" | null>(null);
   const [resolvedDeploymentId, setResolvedDeploymentId] = useState<string | null>(null);
@@ -262,7 +264,7 @@ export function SettingsView() {
     setServerBuildStarting(true);
     setServerBuildError("");
     try {
-      const result = await api.startServerBuild();
+      const result = await api.startServerBuild(buildScope);
       if (generation === serverBuildGeneration.current) setServerBuild(result);
     } catch (e) {
       if (isStepUpRequired(e)) {
@@ -273,6 +275,22 @@ export function SettingsView() {
     } finally {
       setServerBuildStarting(false);
     }
+  }
+
+  // 不重新编译，按组件提交部署请求：前后端可分别更新。
+  async function triggerDeploy(scope: BuildScope) {
+    await deployBusy.run(async () => {
+      setServerBuildError("");
+      try {
+        setServerBuild(await api.deployServerBuild(scope));
+      } catch (e) {
+        if (isStepUpRequired(e)) {
+          requestStepUp(() => triggerDeploy(scope));
+        } else {
+          setServerBuildError((e as Error).message);
+        }
+      }
+    });
   }
 
   async function performServerBuildDownload() {
@@ -332,18 +350,25 @@ export function SettingsView() {
       if (!artifact || !requestId || latest.deployment?.state !== "queued") {
         throw new Error("当前没有待处理的部署请求，请刷新后重试");
       }
-      const frontends = (artifact.frontends ?? []).map(({ name, filename, size, sha256 }) => ({
+      const frontends = (latest.request
+        ? latest.request.frontends
+        : (artifact.frontends ?? [])
+      ).map(({ name, filename, size, sha256 }) => ({
         name,
         filename,
         size,
         sha256,
       }));
+      const backendSha = latest.request ? latest.request.sha256 : artifact.sha256;
       const rejecting = action === "reject";
       const consequence = rejecting
         ? "拒绝后不会安装任何产物，当前线上程序保持不变。"
-        : "批准后将由 root 部署器替换线上产物，并自动执行健康检查与失败回滚。";
+        : "批准后将由 root 部署器替换所选组件的线上产物，并自动执行健康检查与失败回滚。";
+      const scopeLines = backendSha
+        ? `后端提交：${artifact.commit || "未知"}\nSHA-256：${backendSha}\n`
+        : "本次仅更新前端，不替换后端程序\n";
       if (!(await confirm(
-        `确认${rejecting ? "拒绝" : "批准"}部署 ${requestId}？\n后端提交：${artifact.commit || "未知"}\nSHA-256：${artifact.sha256}\n前端产物：${frontends.length} 个\n\n${consequence}`,
+        `确认${rejecting ? "拒绝" : "批准"}部署 ${requestId}？\n${scopeLines}前端产物：${frontends.length} 个\n\n${consequence}`,
         {
           title: rejecting ? "拒绝部署" : "批准部署",
           confirmLabel: rejecting ? "拒绝" : "批准",
@@ -595,7 +620,8 @@ export function SettingsView() {
       <h3>前后端构建与部署</h3>
       <p className="hint">
         从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的{" "}
-        <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建 Rust 后端、管理端和编辑器。
+        <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建，范围可选前后端、仅后端或仅前端；
+        未构建的组件沿用上一版产物，部署时也可按组件分别提交。
         {serverBuild?.auto_deploy
           ? " 编译成功后提交部署请求；在网站上重新验证并批准或拒绝后，root 部署器才会替换线上产物，健康检查失败时恢复旧版本。"
           : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
@@ -617,6 +643,20 @@ export function SettingsView() {
       {serverBuild?.step_up_required && (
         <p className="hint">重新验证后可查看快照目录、编译日志和下载产物。</p>
       )}
+      <label>
+        构建范围
+        <select
+          value={buildScope}
+          onChange={(event) => setBuildScope(event.target.value as BuildScope)}
+          disabled={!!serverBuild?.running || serverBuild?.deployment?.state === "queued"}
+        >
+          <option value="all" disabled={!serverBuild?.backend_ready || !serverBuild?.frontends_ready}>
+            前后端
+          </option>
+          <option value="backend" disabled={!serverBuild?.backend_ready}>仅后端</option>
+          <option value="frontends" disabled={!serverBuild?.frontends_ready}>仅前端</option>
+        </select>
+      </label>
       <div className="row align">
         <button
           type="button"
@@ -636,8 +676,16 @@ export function SettingsView() {
               : serverBuildStarting
                 ? "正在启动…"
                 : serverBuild?.auto_deploy
-                  ? "编译前后端并提交部署"
-                  : "编译前后端产物"}
+                  ? buildScope === "all"
+                    ? "编译前后端并提交部署"
+                    : buildScope === "backend"
+                      ? "编译后端并提交部署"
+                      : "编译前端并提交部署"
+                  : buildScope === "all"
+                    ? "编译前后端产物"
+                    : buildScope === "backend"
+                      ? "编译后端产物"
+                      : "编译前端产物"}
         </button>
         {serverBuild?.step_up_required && (
           <button type="button" onClick={requestServerBuildAccess}>
@@ -645,11 +693,53 @@ export function SettingsView() {
           </button>
         )}
         {serverBuild?.artifact && (
-          <button type="button" onClick={downloadServerBuild} disabled={serverBuildDownloading}>
+          <button type="button" onClick={downloadServerBuild} disabled={serverBuildDownloading || !serverBuild.artifact.sha256}>
             {serverBuildDownloading ? "正在校验并下载…" : "下载后端产物"}
           </button>
         )}
       </div>
+      {serverBuild?.available && !serverBuild?.step_up_required && serverBuild?.artifact && (
+        <div className="row align">
+          <span className="hint">不重新编译，分别更新：</span>
+          <button
+            type="button"
+            onClick={() => void triggerDeploy("backend")}
+            disabled={
+              deployBusy.busy ||
+              !!serverBuild?.running ||
+              serverBuild?.deployment?.state === "queued" ||
+              !serverBuild.artifact.sha256
+            }
+          >
+            部署后端
+          </button>
+          <button
+            type="button"
+            onClick={() => void triggerDeploy("frontends")}
+            disabled={
+              deployBusy.busy ||
+              !!serverBuild?.running ||
+              serverBuild?.deployment?.state === "queued" ||
+              (serverBuild.artifact.frontends?.length ?? 0) !== 2
+            }
+          >
+            部署前端
+          </button>
+          <button
+            type="button"
+            onClick={() => void triggerDeploy("all")}
+            disabled={
+              deployBusy.busy ||
+              !!serverBuild?.running ||
+              serverBuild?.deployment?.state === "queued" ||
+              !serverBuild.artifact.sha256 ||
+              (serverBuild.artifact.frontends?.length ?? 0) !== 2
+            }
+          >
+            全部部署
+          </button>
+        </div>
+      )}
       {(serverBuild?.running || serverBuild?.deployment?.state === "queued") && (
         <p>
           {serverBuild.deployment?.state === "queued"

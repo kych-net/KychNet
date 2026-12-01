@@ -649,6 +649,10 @@ pub async fn serve(cfg: Config) -> Result<()> {
             get(server_build_status).post(start_server_build),
         )
         .route(
+            "/api/system/server-build/deploy",
+            post(deploy_server_build),
+        )
+        .route(
             "/api/system/server-build/download",
             get(download_server_build),
         )

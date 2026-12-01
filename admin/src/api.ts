@@ -185,6 +185,18 @@ export type DeploymentFrontend = {
   sha256: string;
 };
 
+/** 排队中的部署请求：filename/sha256 为空表示仅前端更新。 */
+export type DeploymentRequest = {
+  id: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  requested_at: number;
+  frontends: DeploymentFrontend[];
+};
+
+export type BuildScope = "all" | "backend" | "frontends";
+
 export type DeploymentResult = {
   id: string;
   artifact_sha256: string;
@@ -196,6 +208,8 @@ export type DeploymentResult = {
 export type ServerBuildStatus = {
   available: boolean;
   unavailable_reason: string | null;
+  backend_ready: boolean;
+  frontends_ready: boolean;
   /** 本次构建实际使用的站内仓库与分支。 */
   source_repo: string;
   source_branch: string;
@@ -210,6 +224,7 @@ export type ServerBuildStatus = {
   target: string | null;
   artifact: ServerArtifact | null;
   deployment: DeploymentResult | null;
+  request: DeploymentRequest | null;
   last: BuildRecord | null;
 };
 
@@ -766,7 +781,16 @@ export const api = {
   rebuild: () => request<BuildStatus>("/admin/rebuild", { method: "POST" }),
   serverBuildStatus: (signal?: AbortSignal) =>
     request<ServerBuildStatus>("/system/server-build", { signal }),
-  startServerBuild: () => request<ServerBuildStatus>("/system/server-build", { method: "POST" }),
+  startServerBuild: (scope: BuildScope = "all") =>
+    request<ServerBuildStatus>("/system/server-build", {
+      method: "POST",
+      body: JSON.stringify({ scope }),
+    }),
+  deployServerBuild: (scope: BuildScope) =>
+    request<ServerBuildStatus>("/system/server-build/deploy", {
+      method: "POST",
+      body: JSON.stringify({ scope }),
+    }),
   approveDeployment: (id: string, sha256: string, frontends: DeploymentFrontend[]) =>
     request<{ approved: boolean; rejected: boolean; request_id: string }>(`/deploy/requests/${encodeURIComponent(id)}/approve`, {
       method: "POST",

@@ -235,6 +235,15 @@ ssh root@<源站IP> "sudo -u kych-net /opt/kych-net/kych-net build --out /opt/ky
 
 ### 从管理端编译前后端并提交部署批准
 
+前后端可以**分别更新**：构建范围可选「前后端 / 仅后端 / 仅前端」
+（`POST /api/system/server-build` 带 `{"scope":"all|backend|frontends"}`），
+未构建的组件沿用上一版产物，元数据按组件合并；工具链也按范围检查，
+只缺 cargo/rustc 时仍可构建前端，反之亦然。部署同样可分组件：
+`POST /api/system/server-build/deploy` 带同样 scope，不重新编译直接对当前
+产物提交部署请求。仅前端请求不携带后端产物字段，root 部署器只换入
+admin/editor 目录、**不重启后端服务**；仅后端请求只装二进制并重启服务。
+批准与拒绝仍绑定请求内各组件的 SHA-256，root 独立鉴权边界不变。
+
 共享工具链必须放在 `/home` 之外：当前服务是 `User=kych-net` 且启用了
 `ProtectHome=true`，不能直接使用 `/home/ubuntu/.cargo`。服务器还需安装 Node 22
 与 pnpm 10；下面复用已有 Ubuntu Rust 工具链，只复制工具链和依赖缓存，

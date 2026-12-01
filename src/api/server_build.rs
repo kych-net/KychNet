@@ -32,6 +32,32 @@ const LOG_TAIL_BYTES: usize = 8192;
 const COMMAND_OUTPUT_LIMIT: usize = 1024 * 1024;
 const MIN_FREE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const ARTIFACT_METADATA_FILE: &str = ".server-build-artifact.json";
+
+/// 构建/部署范围：前后端可以分别更新。
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BuildScope {
+    #[default]
+    All,
+    Backend,
+    Frontends,
+}
+
+impl BuildScope {
+    fn backend(self) -> bool {
+        self != Self::Frontends
+    }
+    fn frontends(self) -> bool {
+        self != Self::Backend
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "前后端",
+            Self::Backend => "仅后端",
+            Self::Frontends => "仅前端",
+        }
+    }
+}
 const MAX_FRONTEND_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -101,6 +127,8 @@ struct PinnedSnapshot {
 pub(crate) struct ServerBuildStatus {
     available: bool,
     unavailable_reason: Option<String>,
+    backend_ready: bool,
+    frontends_ready: bool,
     source_repo: String,
     source_branch: String,
     source_dir: String,
@@ -113,6 +141,8 @@ pub(crate) struct ServerBuildStatus {
     target: Option<String>,
     artifact: Option<ServerArtifact>,
     deployment: Option<DeploymentResult>,
+    /// 排队中的部署请求：组件范围以它为准（产物元数据是合并后的全量）。
+    request: Option<DeploymentRequest>,
     last: Option<ServerBuildRecord>,
 }
 
@@ -168,22 +198,16 @@ impl ServerBuildCtl {
             unavailable_reason = Some("SERVER_BUILD_PNPM_STORE_DIR 不能为空".to_string());
         }
         let cargo = find_program(config.cargo.as_deref(), "cargo");
-        if cargo.is_none() && unavailable_reason.is_none() {
-            unavailable_reason =
-                Some("找不到 cargo，请配置 SERVER_BUILD_CARGO 或 PATH".to_string());
-        }
         let rustc = find_program(config.rustc.as_deref(), "rustc");
-        if rustc.is_none() && unavailable_reason.is_none() {
-            unavailable_reason =
-                Some("找不到 rustc，请配置 SERVER_BUILD_RUSTC 或 PATH".to_string());
-        }
         let node = find_program(config.node.as_deref(), "node");
-        if node.is_none() && unavailable_reason.is_none() {
-            unavailable_reason = Some("找不到 node，请配置 SERVER_BUILD_NODE 或 PATH".to_string());
-        }
         let pnpm = find_program(config.pnpm.as_deref(), "pnpm");
-        if pnpm.is_none() && unavailable_reason.is_none() {
-            unavailable_reason = Some("找不到 pnpm，请配置 SERVER_BUILD_PNPM 或 PATH".to_string());
+        // 前后端可分别构建：只要有一条工具链齐备就可用，缺哪条在启动对应范围时拒绝。
+        let backend_ready = cargo.is_some() && rustc.is_some();
+        let frontends_ready = node.is_some() && pnpm.is_some();
+        if !backend_ready && !frontends_ready && unavailable_reason.is_none() {
+            unavailable_reason = Some(
+                "cargo/rustc 与 node/pnpm 均不可用，请配置 SERVER_BUILD_* 或 PATH".to_string(),
+            );
         }
         let artifact = restore_artifact(&out_dir);
         let deploy_request_dir = out_dir.join("deploy-requests");
@@ -276,9 +300,12 @@ impl ServerBuildCtl {
             deployment = Some(result);
         }
         let log = log_text(&self.log.lock().await);
+        let request = self.pending_deployment_request().await;
         ServerBuildStatus {
             available: self.unavailable_reason.is_none(),
             unavailable_reason: self.unavailable_reason.clone(),
+            backend_ready: self.cargo.is_some() && self.rustc.is_some(),
+            frontends_ready: self.node.is_some() && self.pnpm.is_some(),
             source_repo: self.default_project_slug.clone(),
             source_branch: "main".to_string(),
             source_dir: self.work_dir.display().to_string(),
@@ -291,6 +318,7 @@ impl ServerBuildCtl {
             target: artifact.as_ref().map(|item| item.target.clone()),
             artifact,
             deployment,
+            request,
             last: self.last.lock().await.clone().map(|mut record| {
                 record.tail = log;
                 record
@@ -336,6 +364,7 @@ impl ServerBuildCtl {
             status.out_dir.clear();
             status.target = None;
             status.artifact = None;
+            status.request = None;
             if status
                 .deployment
                 .as_ref()
@@ -425,9 +454,19 @@ impl ServerBuildCtl {
         *current = Some(updated);
     }
 
-    pub(crate) async fn start(self: &Arc<Self>, user_id: Uuid) -> ApiResult<ServerBuildStatus> {
+    pub(crate) async fn start(
+        self: &Arc<Self>,
+        user_id: Uuid,
+        scope: BuildScope,
+    ) -> ApiResult<ServerBuildStatus> {
         if let Some(reason) = &self.unavailable_reason {
             api_reject!(StatusCode::CONFLICT, "{reason}");
+        }
+        if scope.backend() && (self.cargo.is_none() || self.rustc.is_none()) {
+            api_reject!(StatusCode::CONFLICT, "后端工具链不可用：找不到 cargo 或 rustc");
+        }
+        if scope.frontends() && (self.node.is_none() || self.pnpm.is_none()) {
+            api_reject!(StatusCode::CONFLICT, "前端工具链不可用：找不到 node 或 pnpm");
         }
         self.status().await;
         let deployment = self.deployment.lock().await.clone();
@@ -476,7 +515,7 @@ impl ServerBuildCtl {
         tokio::spawn(async move {
             let _running = running;
             let user_label = user_id.to_string();
-            if let Err(error) = ctl.execute(build_source_repo, build_source_branch).await {
+            if let Err(error) = ctl.execute(build_source_repo, build_source_branch, scope).await {
                 tracing::warn!(%user_label, error = %format_args!("{error:#}"), "前后端构建失败");
                 ctl.finish(None, format!("\n{error:#}")).await;
             }
@@ -484,7 +523,12 @@ impl ServerBuildCtl {
         Ok(self.status_for_source(source_repo, source_branch).await)
     }
 
-    async fn execute(&self, source_repo: String, source_branch: String) -> Result<()> {
+    async fn execute(
+        &self,
+        source_repo: String,
+        source_branch: String,
+        scope: BuildScope,
+    ) -> Result<()> {
         let deadline = Instant::now() + self.timeout;
         let total_started = Instant::now();
         let snapshot = self
@@ -492,7 +536,7 @@ impl ServerBuildCtl {
             .await?;
         let mut created = Vec::new();
         let built = self
-            .build_snapshot(&snapshot, deadline, total_started, &mut created)
+            .build_snapshot(&snapshot, deadline, total_started, &mut created, scope)
             .await;
         drop(snapshot);
         let (artifact, request) = match built {
@@ -505,20 +549,20 @@ impl ServerBuildCtl {
             }
         };
         if let Err(error) = persist_artifact(&self.out_dir, &artifact).await {
-            for filename in std::iter::once(artifact.filename.clone())
-                .chain(artifact.frontends.iter().map(|item| item.filename.clone()))
-            {
+            // 只清理本次构建写出的文件；合并保留的旧组件产物仍被上一版引用。
+            for filename in created {
                 let _ = tokio::fs::remove_file(self.out_dir.join(filename)).await;
             }
             return Err(error);
         }
+        let keep = artifact.clone();
         let mut current = self.artifact.lock().await;
         let previous = current.replace(artifact);
         drop(current);
         let deployment_log = if let Some(request) = request {
-            self.deploy_artifact(&request, previous).await
+            self.deploy_artifact(&request, previous, Some(&keep)).await
         } else {
-            self.remove_previous_artifact(previous).await;
+            self.remove_previous_artifact(previous, Some(&keep)).await;
             String::new()
         };
         self.finish(Some(0), deployment_log).await;
@@ -626,89 +670,129 @@ impl ServerBuildCtl {
         deadline: Instant,
         total_started: Instant,
         created: &mut Vec<String>,
+        scope: BuildScope,
     ) -> Result<(ServerArtifact, Option<DeploymentRequest>)> {
         let source_dir = &snapshot.path;
-        let cargo = self.cargo.as_ref().context("cargo 不可用")?;
-        let rustc = self.rustc.as_ref().context("rustc 不可用")?;
-        let host = host_target(rustc, deadline).await?;
-        let metadata = cargo_metadata(cargo, source_dir, deadline).await?;
-        let version = metadata
-            .packages
-            .iter()
-            .find(|package| package.name == "kych-net")
-            .map(|package| package.version.clone())
-            .context("Cargo.toml 中找不到 kych-net 包")?;
-        let binary = metadata
-            .target_directory
-            .join(&host)
-            .join("release")
-            .join(if cfg!(windows) {
-                "kych-net.exe"
-            } else {
-                "kych-net"
-            });
-
+        // 分别更新：未构建的组件沿用上一版产物，元数据按组件合并。
+        let previous = self.artifact.lock().await.clone();
+        let previous_backend = previous
+            .as_ref()
+            .filter(|item| !item.filename.is_empty())
+            .cloned();
         tokio::fs::create_dir_all(&self.out_dir).await?;
-        self.check_disk_space(&metadata.target_directory)?;
-        self.append_log("\n[1/4] 编译 Rust 后端\n").await;
-        let build_started = Instant::now();
-        let mut command = build_command(cargo, source_dir, &host);
-        command.env("RUSTC", rustc);
-        let (status, _) = run_build_command(command, remaining(deadline)?, &self.log).await?;
-        let build_duration_secs = build_started.elapsed().as_secs();
-        if !status.success() {
-            bail!("cargo build 失败（退出码 {}）", status.code().unwrap_or(-1));
-        }
-        if !binary.is_file() {
-            bail!("编译成功但未找到产物 {}", binary.display());
+
+        let mut backend = None;
+        if scope.backend() {
+            let cargo = self.cargo.as_ref().context("cargo 不可用")?;
+            let rustc = self.rustc.as_ref().context("rustc 不可用")?;
+            let host = host_target(rustc, deadline).await?;
+            let metadata = cargo_metadata(cargo, source_dir, deadline).await?;
+            let version = metadata
+                .packages
+                .iter()
+                .find(|package| package.name == "kych-net")
+                .map(|package| package.version.clone())
+                .context("Cargo.toml 中找不到 kych-net 包")?;
+            let binary = metadata
+                .target_directory
+                .join(&host)
+                .join("release")
+                .join(if cfg!(windows) {
+                    "kych-net.exe"
+                } else {
+                    "kych-net"
+                });
+            self.check_disk_space(&metadata.target_directory)?;
+            self.append_log("\n[1/4] 编译 Rust 后端\n").await;
+            let build_started = Instant::now();
+            let mut command = build_command(cargo, source_dir, &host);
+            command.env("RUSTC", rustc);
+            let (status, _) = run_build_command(command, remaining(deadline)?, &self.log).await?;
+            let build_duration_secs = build_started.elapsed().as_secs();
+            if !status.success() {
+                bail!("cargo build 失败（退出码 {}）", status.code().unwrap_or(-1));
+            }
+            if !binary.is_file() {
+                bail!("编译成功但未找到产物 {}", binary.display());
+            }
+
+            let filename = artifact_filename(&version, &host);
+            let destination = self.out_dir.join(&filename);
+            let temporary = self.out_dir.join(format!(".{filename}.part"));
+            let temporary_guard = TemporaryFile(temporary.clone());
+            let prepared = tokio::time::timeout(remaining(deadline)?, async {
+                tokio::fs::copy(&binary, &temporary).await?;
+                set_executable(&temporary).await?;
+                let mut file = tokio::fs::File::open(&temporary).await?;
+                let sha256 = file_sha256(&mut file).await?;
+                let size = file.metadata().await?.len();
+                Ok::<_, anyhow::Error>((sha256, size))
+            })
+            .await;
+            let (sha256, size) = match prepared {
+                Ok(result) => result?,
+                Err(_) => bail!("二进制构建超时"),
+            };
+            remaining(deadline)?;
+            tokio::fs::rename(&temporary, &destination).await?;
+            drop(temporary_guard);
+            created.push(filename.clone());
+            backend = Some((filename, version, host, size, sha256, build_duration_secs));
+        } else {
+            self.append_log("\n[1/4] 跳过 Rust 后端（仅前端构建）\n").await;
         }
 
-        let filename = artifact_filename(&version, &host);
-        let destination = self.out_dir.join(&filename);
-        let temporary = self.out_dir.join(format!(".{filename}.part"));
-        let temporary_guard = TemporaryFile(temporary.clone());
-        let prepared = tokio::time::timeout(remaining(deadline)?, async {
-            tokio::fs::copy(&binary, &temporary).await?;
-            set_executable(&temporary).await?;
-            let mut file = tokio::fs::File::open(&temporary).await?;
-            let sha256 = file_sha256(&mut file).await?;
-            let size = file.metadata().await?.len();
-            Ok::<_, anyhow::Error>((sha256, size))
-        })
-        .await;
-        let (sha256, size) = match prepared {
-            Ok(result) => result?,
-            Err(_) => bail!("二进制构建超时"),
+        let frontends = if scope.frontends() {
+            self.append_log("\n[2/4] 安装依赖并编译管理端\n").await;
+            let admin = self
+                .build_frontend(source_dir, "admin", deadline, created)
+                .await?;
+            self.append_log("\n[3/4] 安装依赖并编译编辑器\n").await;
+            let editor = self
+                .build_frontend(source_dir, "editor", deadline, created)
+                .await?;
+            vec![admin, editor]
+        } else {
+            self.append_log("\n[2/4] 跳过管理端（仅后端构建）\n").await;
+            self.append_log("\n[3/4] 跳过编辑器（仅后端构建）\n").await;
+            previous
+                .as_ref()
+                .map(|item| item.frontends.clone())
+                .unwrap_or_default()
         };
-        remaining(deadline)?;
-        tokio::fs::rename(&temporary, &destination).await?;
-        drop(temporary_guard);
-        created.push(filename.clone());
-
-        self.append_log("\n[2/4] 安装依赖并编译管理端\n").await;
-        let admin = self
-            .build_frontend(source_dir, "admin", deadline, created)
-            .await?;
-        self.append_log("\n[3/4] 安装依赖并编译编辑器\n").await;
-        let editor = self
-            .build_frontend(source_dir, "editor", deadline, created)
-            .await?;
-        let frontends = vec![admin, editor];
-        self.append_log("\n[4/4] 校验并打包前后端产物\n").await;
+        self.append_log("\n[4/4] 校验并打包产物\n").await;
         let total_duration_secs = total_started.elapsed().as_secs();
         let built_at = Utc::now().timestamp();
+        let (filename, version, target, size, sha256, build_duration_secs) = match backend {
+            Some(value) => value,
+            None => match previous_backend {
+                Some(old) => (
+                    old.filename,
+                    old.version,
+                    old.target,
+                    old.size,
+                    old.sha256,
+                    old.build_duration_secs.unwrap_or(0),
+                ),
+                None => (String::new(), String::new(), String::new(), 0, String::new(), 0),
+            },
+        };
         let request = self.auto_deploy.then(|| DeploymentRequest {
             id: Uuid::new_v4().to_string(),
-            filename: filename.clone(),
-            size,
-            sha256: sha256.clone(),
+            filename: if scope.backend() { filename.clone() } else { String::new() },
+            size: if scope.backend() { size } else { 0 },
+            sha256: if scope.backend() { sha256.clone() } else { String::new() },
             requested_at: built_at,
-            frontends: frontends.iter().map(FrontendArtifact::deployment).collect(),
+            frontends: if scope.frontends() {
+                frontends.iter().map(FrontendArtifact::deployment).collect()
+            } else {
+                Vec::new()
+            },
         });
         let artifact = ServerArtifact {
             filename,
             version,
-            target: host,
+            target,
             size,
             sha256,
             built_at,
@@ -721,11 +805,15 @@ impl ServerBuildCtl {
             frontends,
             deployment_request_id: request.as_ref().map(|item| item.id.clone()),
         };
-        self.append_log(&format!(
-            "产物已就绪：后端 {} 字节 · 管理端 {} 字节 · 编辑器 {} 字节\n",
-            artifact.size, artifact.frontends[0].size, artifact.frontends[1].size
-        ))
-        .await;
+        let mut summary = format!("产物已就绪（{}）", scope.label());
+        if artifact.size > 0 {
+            summary.push_str(&format!("：后端 {} 字节", artifact.size));
+        }
+        for frontend in &artifact.frontends {
+            summary.push_str(&format!(" · {} {} 字节", frontend.name, frontend.size));
+        }
+        summary.push('\n');
+        self.append_log(&summary).await;
         Ok((artifact, request))
     }
 
@@ -842,11 +930,24 @@ impl ServerBuildCtl {
         Ok(command)
     }
 
-    async fn remove_previous_artifact(&self, previous: Option<ServerArtifact>) {
+    async fn remove_previous_artifact(
+        &self,
+        previous: Option<ServerArtifact>,
+        keep: Option<&ServerArtifact>,
+    ) {
         if let Some(previous) = previous {
             for filename in std::iter::once(previous.filename)
                 .chain(previous.frontends.iter().map(|item| item.filename.clone()))
             {
+                // 合并保留的组件产物仍被当前版本引用，不能删。
+                if filename.is_empty()
+                    || keep.is_some_and(|item| {
+                        item.filename == filename
+                            || item.frontends.iter().any(|f| f.filename == filename)
+                    })
+                {
+                    continue;
+                }
                 if let Err(error) = tokio::fs::remove_file(self.out_dir.join(filename)).await {
                     tracing::warn!(%error, "清理旧的服务端构建产物失败");
                 }
@@ -854,10 +955,76 @@ impl ServerBuildCtl {
         }
     }
 
+    /// 不重新编译，按组件从当前产物提交部署请求：前后端可分别更新。
+    pub(crate) async fn deploy_components(
+        self: &Arc<Self>,
+        scope: BuildScope,
+    ) -> ApiResult<ServerBuildStatus> {
+        if let Some(reason) = &self.unavailable_reason {
+            api_reject!(StatusCode::CONFLICT, "{reason}");
+        }
+        let artifact = self
+            .artifact
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| {
+                ApiError::with_status(StatusCode::CONFLICT, "还没有构建产物，请先构建")
+            })?;
+        if scope.backend() && artifact.filename.is_empty() {
+            api_reject!(StatusCode::CONFLICT, "当前产物不含后端，请先构建后端");
+        }
+        if scope.frontends() && artifact.frontends.len() != 2 {
+            api_reject!(StatusCode::CONFLICT, "当前产物不含齐两个前端，请先构建前端");
+        }
+        if let Some(request) = self.pending_deployment_request().await {
+            let deployment = self.deployment.lock().await.clone();
+            let settled = deployment.as_ref().is_some_and(|item| {
+                item.id == request.id
+                    && item.artifact_sha256 == request.sha256
+                    && item.state != DeploymentState::Queued
+            });
+            if !settled {
+                api_reject!(StatusCode::CONFLICT, "已有一次部署在进行，请等待其结束");
+            }
+        }
+        let request = DeploymentRequest {
+            id: Uuid::new_v4().to_string(),
+            filename: if scope.backend() {
+                artifact.filename.clone()
+            } else {
+                String::new()
+            },
+            size: if scope.backend() { artifact.size } else { 0 },
+            sha256: if scope.backend() {
+                artifact.sha256.clone()
+            } else {
+                String::new()
+            },
+            requested_at: Utc::now().timestamp(),
+            frontends: if scope.frontends() {
+                artifact
+                    .frontends
+                    .iter()
+                    .map(FrontendArtifact::deployment)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        };
+        request.validate()?;
+        let ctl = Arc::clone(self);
+        tokio::spawn(async move {
+            ctl.deploy_artifact(&request, None, None).await;
+        });
+        Ok(self.status().await)
+    }
+
     async fn deploy_artifact(
         &self,
         request: &DeploymentRequest,
         previous: Option<ServerArtifact>,
+        keep: Option<&ServerArtifact>,
     ) -> String {
         *self.deployment.lock().await = Some(DeploymentResult::queued(request));
         if let Err(error) = self.submit_deployment(request).await {
@@ -865,11 +1032,11 @@ impl ServerBuildCtl {
             tracing::warn!(%message, "前后端部署失败");
             let result = failed_deployment(&request.id, &request.sha256, message.clone());
             self.record_deployment_result(result).await;
-            self.remove_previous_artifact(previous).await;
+            self.remove_previous_artifact(previous, keep).await;
             return format!("\n{message}\n");
         }
 
-        self.remove_previous_artifact(previous).await;
+        self.remove_previous_artifact(previous, keep).await;
         self.append_log("\n部署请求已提交，等待管理员在网站上批准或拒绝\n")
             .await;
         self.wait_for_deployment(request, Some(self.deploy_timeout))
@@ -1482,7 +1649,11 @@ fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
     let artifact = std::fs::read(&metadata)
         .ok()
         .and_then(|data| serde_json::from_slice::<ServerArtifact>(&data).ok())
-        .filter(|item| valid_artifact_filename(&item.filename))
+        .filter(|item| {
+            // 仅前端产物没有后端文件名，但必须带齐两个前端归档。
+            (!item.filename.is_empty() && valid_artifact_filename(&item.filename))
+                || (item.filename.is_empty() && item.frontends.len() == 2)
+        })
         .filter(|item| {
             item.deployment_request_id
                 .as_ref()
@@ -1509,6 +1680,9 @@ fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
                     .map(|frontend| (&frontend.filename, frontend.size)),
             );
             for (filename, size) in files {
+                if filename.is_empty() {
+                    continue;
+                }
                 let path = out_dir.join(filename);
                 let info = std::fs::symlink_metadata(path).ok()?;
                 if !info.is_file() || info.is_symlink() || info.len() != size {
@@ -1722,11 +1896,38 @@ pub(crate) async fn server_build_status(
 pub(crate) async fn start_server_build(
     State(state): State<AppState>,
     session: Session,
+    body: Option<Json<StartBuildBody>>,
 ) -> ApiResult<Json<ServerBuildStatus>> {
     let user = current_admin(&state, &session).await?;
     require_step_up(&session).await?;
     limited(&state, &format!("server-build:{}", user.id), (5, 300))?;
-    Ok(Json(state.server_build_ctl.start(user.id).await?))
+    let scope = body.map(|Json(body)| body.scope).unwrap_or_default();
+    Ok(Json(state.server_build_ctl.start(user.id, scope).await?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StartBuildBody {
+    #[serde(default)]
+    scope: BuildScope,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DeployComponentsBody {
+    #[serde(default)]
+    scope: BuildScope,
+}
+
+pub(crate) async fn deploy_server_build(
+    State(state): State<AppState>,
+    session: Session,
+    Json(body): Json<DeployComponentsBody>,
+) -> ApiResult<Json<ServerBuildStatus>> {
+    let user = current_admin(&state, &session).await?;
+    require_step_up(&session).await?;
+    limited(&state, &format!("server-deploy:{}", user.id), (5, 300))?;
+    Ok(Json(
+        state.server_build_ctl.deploy_components(body.scope).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1746,6 +1947,9 @@ pub(crate) async fn download_server_build(
         let artifact = current
             .clone()
             .ok_or_else(|| ApiError::with_status(StatusCode::NOT_FOUND, "还没有可下载的二进制"))?;
+        if artifact.sha256.is_empty() {
+            api_reject!(StatusCode::CONFLICT, "当前产物仅前端，没有可下载的后端二进制");
+        }
         if artifact.sha256 != expected.sha256 {
             api_reject!(StatusCode::CONFLICT, "构建产物已更新，请重新下载");
         }
@@ -1827,10 +2031,15 @@ mod tests {
             work_dir: root.clone(),
             out_dir: root.join("out"),
             cargo: Some(root.join("missing-cargo")),
+            rustc: Some(root.join("missing-rustc")),
+            node: Some(root.join("missing-node")),
+            pnpm: Some(root.join("missing-pnpm")),
             ..ServerBuildConfig::default()
         });
         assert!(!ctl.status().await.available);
         assert!(ctl.status().await.unavailable_reason.is_some());
+        assert!(!ctl.status().await.backend_ready);
+        assert!(!ctl.status().await.frontends_ready);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2338,7 +2547,7 @@ mod tests {
         assert_eq!(queued.state, DeploymentState::Queued);
         assert_eq!(queued.finished_at, None);
         let error = ctl
-            .start(Uuid::new_v4())
+            .start(Uuid::new_v4(), BuildScope::All)
             .await
             .err()
             .expect("排队部署应拒绝新构建");
@@ -2359,7 +2568,7 @@ mod tests {
         .unwrap();
         ctl.running.store(true, Ordering::SeqCst);
         let error = ctl
-            .start(Uuid::new_v4())
+            .start(Uuid::new_v4(), BuildScope::All)
             .await
             .err()
             .expect("已结算的部署不应阻止运行状态检查");
@@ -2416,7 +2625,7 @@ mod tests {
         .unwrap();
         ctl.running.store(true, Ordering::SeqCst);
         let error = ctl
-            .start(Uuid::new_v4())
+            .start(Uuid::new_v4(), BuildScope::All)
             .await
             .err()
             .expect("已终态的部署意图不应阻止运行状态检查");

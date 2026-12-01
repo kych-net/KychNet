@@ -39,8 +39,12 @@ pub(crate) struct DeployFrontend {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct DeploymentRequest {
     pub(crate) id: String,
+    /// 后端产物三字段留空表示「仅前端」请求；旧请求始终带后端。
+    #[serde(default)]
     pub(crate) filename: String,
+    #[serde(default)]
     pub(crate) size: u64,
+    #[serde(default)]
     pub(crate) sha256: String,
     pub(crate) requested_at: i64,
     #[serde(default)]
@@ -48,16 +52,27 @@ pub(crate) struct DeploymentRequest {
 }
 
 impl DeploymentRequest {
+    pub(crate) fn has_backend(&self) -> bool {
+        !self.filename.is_empty()
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         Uuid::parse_str(&self.id).context("部署请求 ID 不是 UUID")?;
-        if !valid_artifact_filename(&self.filename) {
-            bail!("部署产物文件名不合法");
+        if self.has_backend() {
+            if !valid_artifact_filename(&self.filename) {
+                bail!("部署产物文件名不合法");
+            }
+            if self.size == 0 || self.size > MAX_ARTIFACT_BYTES {
+                bail!("部署产物大小不合法");
+            }
+            if !valid_sha256(&self.sha256) {
+                bail!("部署产物 SHA-256 不合法");
+            }
+        } else if self.size != 0 || !self.sha256.is_empty() {
+            bail!("仅前端部署请求不能携带后端产物字段");
         }
-        if self.size == 0 || self.size > MAX_ARTIFACT_BYTES {
-            bail!("部署产物大小不合法");
-        }
-        if !valid_sha256(&self.sha256) {
-            bail!("部署产物 SHA-256 不合法");
+        if !self.has_backend() && self.frontends.is_empty() {
+            bail!("部署请求至少包含后端或前端产物");
         }
         validate_frontends(&self.frontends)
     }
@@ -117,7 +132,11 @@ impl DeploymentRejection {
         {
             bail!("部署请求 ID 必须使用规范 UUID 格式");
         }
-        if !valid_sha256(&self.artifact_sha256) {
+        if self.artifact_sha256.is_empty() {
+            if self.frontends.is_empty() {
+                bail!("部署拒绝标记缺少产物摘要");
+            }
+        } else if !valid_sha256(&self.artifact_sha256) {
             bail!("部署产物 SHA-256 不合法");
         }
         validate_frontends(&self.frontends)
@@ -391,14 +410,16 @@ pub(crate) fn approve_with_digest(
     request.validate()?;
     validate_confirmed_request(&request, expected_sha256, expected_frontends)?;
     let deadline = Instant::now() + Duration::from_secs(300);
-    verify_approval_artifact(
-        &config.artifact_dir.join(&request.filename),
-        request.size,
-        &request.sha256,
-        MAX_ARTIFACT_BYTES,
-        true,
-        deadline,
-    )?;
+    if request.has_backend() {
+        verify_approval_artifact(
+            &config.artifact_dir.join(&request.filename),
+            request.size,
+            &request.sha256,
+            MAX_ARTIFACT_BYTES,
+            true,
+            deadline,
+        )?;
+    }
     for frontend in &request.frontends {
         verify_approval_artifact(
             &config.artifact_dir.join(&frontend.filename),
@@ -417,10 +438,12 @@ pub(crate) fn approve_with_digest(
         }
         bail!("同一 ID 已批准过不同内容");
     }
-    println!(
-        "后端产物：{}，{} 字节，SHA-256 {}",
-        request.filename, request.size, request.sha256
-    );
+    if request.has_backend() {
+        println!(
+            "后端产物：{}，{} 字节，SHA-256 {}",
+            request.filename, request.size, request.sha256
+        );
+    }
     for frontend in &request.frontends {
         println!(
             "前端产物：{}，{} 字节，SHA-256 {}",
@@ -887,7 +910,7 @@ fn deploy_one(
         .iter()
         .any(|frontend| path_exists(&frontend.backup));
     let mut recovery = match std::fs::symlink_metadata(&backup) {
-        Ok(_) => {
+        Ok(_) if request.has_backend() => {
             ensure_regular_file(&backup)?;
             let current = file_sha256(&config.binary, deadline)?;
             let previous = file_sha256(&backup, deadline)?;
@@ -898,6 +921,7 @@ fn deploy_one(
                 read_phase,
             ))
         }
+        Ok(_) => None,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
@@ -956,7 +980,7 @@ fn deploy_one(
             return Ok(());
         }
     };
-    if recovery.is_none() {
+    if recovery.is_none() && request.has_backend() {
         if let Err(error) = copy_regular_file(&config.binary, &backup, deadline) {
             write_failure(
                 config,
@@ -980,19 +1004,21 @@ fn deploy_one(
         archive_approved_request(config, request_path, id, false)?;
         return Ok(());
     }
-    if let Err(error) = install_binary(&staged, &config.binary, deadline) {
-        let state = rollback_and_record(
-            config,
-            &request,
-            &backup,
-            &frontends,
-            &mut frontend_states,
-            health_url,
-            api_health_url,
-            &format!("安装新二进制失败：{error:#}"),
-        )?;
-        finish_recovery_request(config, request_path, id, state)?;
-        return Ok(());
+    if request.has_backend() {
+        if let Err(error) = install_binary(&staged, &config.binary, deadline) {
+            let state = rollback_and_record(
+                config,
+                &request,
+                &backup,
+                &frontends,
+                &mut frontend_states,
+                health_url,
+                api_health_url,
+                &format!("安装新二进制失败：{error:#}"),
+            )?;
+            finish_recovery_request(config, request_path, id, state)?;
+            return Ok(());
+        }
     }
     if let Err(error) = publish_frontends(
         config,
@@ -1062,13 +1088,15 @@ fn stage_request(
     deadline: Instant,
 ) -> Result<(PathBuf, Vec<StagedFrontend>)> {
     let staged = run_dir.join("kych-net.new");
-    copy_verified_artifact(
-        &config.artifact_dir.join(&request.filename),
-        &staged,
-        request.size,
-        &request.sha256,
-        deadline,
-    )?;
+    if request.has_backend() {
+        copy_verified_artifact(
+            &config.artifact_dir.join(&request.filename),
+            &staged,
+            request.size,
+            &request.sha256,
+            deadline,
+        )?;
+    }
     let mut frontends = Vec::with_capacity(request.frontends.len());
     for frontend in &request.frontends {
         let archive = run_dir.join(format!("{}.tar.gz", frontend.name));
@@ -1159,7 +1187,13 @@ fn finish_installed_deployment(
     deadline: Instant,
 ) -> Result<DeploymentState> {
     let result_path = config.result_dir.join(result_filename(&request.id));
-    match deploy_and_check_health(config, health_url, api_health_url, deadline) {
+    match deploy_and_check_health(
+        config,
+        health_url,
+        api_health_url,
+        deadline,
+        request.has_backend(),
+    ) {
         Ok(()) => {
             write_recovery_marker(config, &request.id, RecoveryPhase::Verified, states)?;
             write_result(
@@ -1168,17 +1202,19 @@ fn finish_installed_deployment(
                     id: request.id.clone(),
                     artifact_sha256: request.sha256.clone(),
                     state: DeploymentState::Succeeded,
-                    message: if request.frontends.is_empty() {
-                        "新二进制已安装，服务已通过健康检查".to_string()
-                    } else {
-                        "后端、admin 和 editor 已发布，服务已通过健康检查".to_string()
+                    message: match (request.has_backend(), request.frontends.is_empty()) {
+                        (true, true) => "新二进制已安装，服务已通过健康检查".to_string(),
+                        (true, false) => "后端、admin 和 editor 已发布，服务已通过健康检查".to_string(),
+                        (false, _) => "admin 和 editor 已发布，未重启后端服务".to_string(),
                     },
                     finished_at: Some(chrono::Utc::now().timestamp()),
                 },
             )?;
             clear_recovery_phase(config, &request.id)?;
-            if let Err(error) = std::fs::remove_file(backup) {
-                tracing::warn!(%error, "清理部署备份失败");
+            if path_exists(backup) {
+                if let Err(error) = std::fs::remove_file(backup) {
+                    tracing::warn!(%error, "清理部署备份失败");
+                }
             }
             for frontend in frontends {
                 if path_exists(&frontend.backup) {
@@ -1230,6 +1266,7 @@ fn rollback_and_record(
         health_url,
         api_health_url,
         install_deadline,
+        request.has_backend(),
     ) {
         Ok(()) => (
             DeploymentState::RolledBack,
@@ -1252,8 +1289,10 @@ fn rollback_and_record(
     )?;
     if state == DeploymentState::RolledBack {
         clear_recovery_phase(config, &request.id)?;
-        if let Err(error) = std::fs::remove_file(backup) {
-            tracing::warn!(%error, "清理回滚备份失败");
+        if path_exists(backup) {
+            if let Err(error) = std::fs::remove_file(backup) {
+                tracing::warn!(%error, "清理回滚备份失败");
+            }
         }
         for frontend in frontends {
             if path_exists(&frontend.backup) {
@@ -1272,26 +1311,30 @@ fn deploy_and_check_health(
     health_url: &str,
     api_health_url: Option<&str>,
     deadline: Instant,
+    backend: bool,
 ) -> Result<()> {
-    if let Some(service) = &config.api_service {
-        systemctl(service, "restart", remaining(deadline)?)?;
+    // 仅前端部署不重启服务：nginx 静态目录换入即生效，只做健康核对。
+    if backend {
+        if let Some(service) = &config.api_service {
+            systemctl(service, "restart", remaining(deadline)?)?;
+            systemctl(
+                service,
+                "is-active",
+                Duration::from_secs(10).min(remaining(deadline)?),
+            )?;
+            wait_healthy(
+                api_health_url.context("缺少部署 API 健康检查地址")?,
+                deadline,
+            )
+            .context("部署 API 健康检查失败")?;
+        }
+        systemctl(&config.service, "restart", remaining(deadline)?)?;
         systemctl(
-            service,
+            &config.service,
             "is-active",
             Duration::from_secs(10).min(remaining(deadline)?),
         )?;
-        wait_healthy(
-            api_health_url.context("缺少部署 API 健康检查地址")?,
-            deadline,
-        )
-        .context("部署 API 健康检查失败")?;
     }
-    systemctl(&config.service, "restart", remaining(deadline)?)?;
-    systemctl(
-        &config.service,
-        "is-active",
-        Duration::from_secs(10).min(remaining(deadline)?),
-    )?;
     wait_healthy(health_url, deadline)
 }
 
@@ -1306,10 +1349,13 @@ fn rollback(
     health_url: &str,
     api_health_url: Option<&str>,
     install_deadline: Instant,
+    backend: bool,
 ) -> Result<()> {
     let mut errors = Vec::new();
-    if let Err(error) = install_binary(backup, binary, install_deadline) {
-        errors.push(error.context("恢复旧二进制失败"));
+    if backend {
+        if let Err(error) = install_binary(backup, binary, install_deadline) {
+            errors.push(error.context("恢复旧二进制失败"));
+        }
     }
     for frontend in frontends {
         let state = states
@@ -1321,26 +1367,28 @@ fn rollback(
             errors.push(error.context(format!("恢复 {} 前端失败", frontend.name)));
         }
     }
-    if let Some(api_service) = &config.api_service {
-        if let Err(error) = systemctl(api_service, "restart", Duration::from_secs(45)) {
-            errors.push(error.context("恢复部署 API 服务失败"));
-        }
-        if let Err(error) = systemctl(api_service, "is-active", Duration::from_secs(10)) {
-            errors.push(error);
-        }
-        if let Some(api_health_url) = api_health_url {
-            if let Err(error) =
-                wait_healthy(api_health_url, Instant::now() + Duration::from_secs(60))
-            {
-                errors.push(error.context("恢复部署 API 健康检查失败"));
+    if backend {
+        if let Some(api_service) = &config.api_service {
+            if let Err(error) = systemctl(api_service, "restart", Duration::from_secs(45)) {
+                errors.push(error.context("恢复部署 API 服务失败"));
+            }
+            if let Err(error) = systemctl(api_service, "is-active", Duration::from_secs(10)) {
+                errors.push(error);
+            }
+            if let Some(api_health_url) = api_health_url {
+                if let Err(error) =
+                    wait_healthy(api_health_url, Instant::now() + Duration::from_secs(60))
+                {
+                    errors.push(error.context("恢复部署 API 健康检查失败"));
+                }
             }
         }
-    }
-    if let Err(error) = systemctl(service, "restart", Duration::from_secs(45)) {
-        errors.push(error);
-    }
-    if let Err(error) = systemctl(service, "is-active", Duration::from_secs(10)) {
-        errors.push(error);
+        if let Err(error) = systemctl(service, "restart", Duration::from_secs(45)) {
+            errors.push(error);
+        }
+        if let Err(error) = systemctl(service, "is-active", Duration::from_secs(10)) {
+            errors.push(error);
+        }
     }
     if let Err(error) = wait_healthy(health_url, Instant::now() + Duration::from_secs(60)) {
         errors.push(error);
@@ -2292,6 +2340,24 @@ mod tests {
             requested_at: 1,
             frontends: Vec::new(),
         }
+    }
+
+    #[test]
+    fn frontends_only_request_validates() {
+        let mut request = request();
+        request.filename = String::new();
+        request.size = 0;
+        request.sha256 = String::new();
+        request.frontends = vec![frontend("admin"), frontend("editor")];
+        assert!(request.validate().is_ok());
+        assert!(!request.has_backend());
+        // 既无后端也无前端：拒绝。
+        request.frontends.clear();
+        assert!(request.validate().is_err());
+        // 仅前端请求不能携带后端字段。
+        request.frontends = vec![frontend("admin"), frontend("editor")];
+        request.size = 4;
+        assert!(request.validate().is_err());
     }
 
     fn frontend(name: &str) -> DeployFrontend {
