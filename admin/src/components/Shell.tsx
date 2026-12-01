@@ -41,13 +41,20 @@ const viewMeta: Record<View, { title: string; subtitle: string }> = {
   logs: { title: "日志中心", subtitle: "系统、部署、构建、认证与网络事件" },
 };
 
+// 地址栏 hash 段使用与顶栏菜单一致的中文；保留英文 view 名做反查，
+// 兼容用户已有的 `#/logs` 书签与历史条目。
+const slugToView: Record<string, View> = {
+  ...Object.fromEntries(validViews.map((v) => [v, v] as const)),
+  ...Object.fromEntries(validViews.map((v) => [viewMeta[v].title, v] as const)),
+};
+
 function hashFor(view: View): string {
-  return `#/${view}`;
+  return `#/${viewMeta[view].title}`;
 }
 
 function viewFromHash(isAdmin: boolean): View {
-  const raw = window.location.hash.replace(/^#\/?/, "");
-  const found = validViews.find((view) => view === raw);
+  const raw = decodeURIComponent(window.location.hash.replace(/^#\/?/, ""));
+  const found = slugToView[raw];
   if (!found) return "contents";
   if (!isAdmin && adminViews.includes(found)) return "contents";
   return found;
