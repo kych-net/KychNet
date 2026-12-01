@@ -661,3 +661,104 @@ main :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 5.5rem; }
   .dir-tree-toggle { padding: 0.42rem 0.6rem; }
   .post-list li { gap: 0.6rem; padding: 0.75rem 0.8rem; }
 }
+
+/* ---------------- 雾雨 · 额外主题（固定外观，不分深浅） ---------------- */
+:root[data-skin="wuyu"] {
+  /* 雨云灰青底 + 雾白字 + 青碧强调 */
+  --bg: #232a2f;
+  --panel: #2b343b;
+  --panel-soft: #313c44;
+  --text: #d9e2e4;
+  --muted: #8ba0a6;
+  --border: #3a4750;
+  --border-strong: #4a5a64;
+  --accent: #8fc7cc;
+  --accent-hover: #aad8dc;
+  --accent-soft: #24343a;
+  --accent-2: #7fa3b8;
+  --dawn: #9fd0d4;
+  --dusk: #6b8ba4;
+  --glow: rgba(143, 199, 204, 0.07);
+  --code-bg: #26303a;
+  --shadow-sm: 0 1px 2px rgba(8, 14, 16, 0.35);
+  --shadow-md: 0 12px 30px rgba(8, 14, 16, 0.45);
+  --shadow-panel: 0 20px 54px rgba(8, 14, 16, 0.55);
+  --rain-near: rgba(190, 218, 222, 0.16);
+  --rain-far: rgba(160, 195, 202, 0.10);
+  --fog: rgba(174, 204, 210, 0.055);
+  color-scheme: dark;
+}
+:root[data-skin="wuyu"] body {
+  background:
+    radial-gradient(900px 380px at 18% -80px, rgba(127, 163, 184, 0.10), transparent 70%),
+    radial-gradient(1000px 420px at 85% 8%, rgba(143, 199, 204, 0.06), transparent 72%),
+    linear-gradient(180deg, #262e34 0%, var(--bg) 34%, #20262b 100%);
+}
+/* 雨丝：两层疏密不同的短划向下坠落，位移取平铺周期整数倍保证无缝循环。 */
+:root[data-skin="wuyu"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background-image:
+    linear-gradient(178deg, transparent 0 38%, var(--rain-near) 38% 62%, transparent 62%),
+    linear-gradient(176deg, transparent 0 42%, var(--rain-far) 42% 58%, transparent 58%);
+  background-size: 3px 140px, 2px 90px;
+  background-position: 0 0, 47px 23px;
+  animation: wuyu-rain 1.15s linear infinite;
+}
+@keyframes wuyu-rain {
+  to { background-position: -15px 140px, 37px 113px; }
+}
+/* 雾带：两团低透明度水汽缓慢横移。 */
+:root[data-skin="wuyu"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(560px 200px at 30% 62%, var(--fog), transparent 70%),
+    radial-gradient(700px 240px at 78% 34%, var(--fog), transparent 72%);
+  animation: wuyu-fog 26s ease-in-out infinite alternate;
+}
+@keyframes wuyu-fog {
+  from { transform: translateX(-2.5%); }
+  to { transform: translateX(2.5%); }
+}
+/* 湿润面板：列表卡片半透明微模糊，雨丝隐约透过来。 */
+:root[data-skin="wuyu"] .topbar {
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+}
+:root[data-skin="wuyu"] .post-list li {
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border-color: color-mix(in srgb, var(--border) 80%, transparent);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-skin="wuyu"] .topbar,
+  :root[data-skin="wuyu"] .post-list li { background: var(--panel); }
+}
+/* 主题按钮图标换成雨滴 */
+:root[data-skin="wuyu"] #theme-toggle::before {
+  border-radius: 0 50% 50% 50%;
+  transform: rotate(45deg);
+  background: var(--accent);
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-skin="wuyu"] body::before,
+  :root[data-skin="wuyu"] body::after { animation: none; }
+}
+@media (max-width: 640px) {
+  /* 雨层动画逐帧全屏重绘代价高：移动端降级为静态雨纹，滚动更稳。 */
+  :root[data-skin="wuyu"] body::before,
+  :root[data-skin="wuyu"] body::after { animation: none; }
+  :root[data-skin="wuyu"] .post-list li {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--panel);
+  }
+}
