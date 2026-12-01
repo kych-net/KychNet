@@ -61,7 +61,7 @@
     <header class="topbar">
       <a class="brand" href="/">
         {% if site.logo_url.is_empty() %}
-        <span class="brand-mark">{{ site.site_name }}</span>
+        <span class="brand-mark">{{ site.site_name|truncate(1) }}</span>
         {% else %}
         <img src="{{ site.logo_url }}" alt="{{ site.site_name }}" />
         {% endif %}
