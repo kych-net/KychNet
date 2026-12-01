@@ -68,8 +68,9 @@
       </nav>
       <div class="actions">
         <div class="theme-picker">
-          <button id="theme-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="theme-menu" title="选择主题">主题</button>
-          <div id="theme-menu" class="theme-menu" role="group" aria-label="选择主题" hidden></div>
+          <button id="theme-toggle" type="button" aria-pressed="false" title="切换深色/浅色主题">主题</button>
+          <button id="theme-caret" class="theme-caret" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="theme-menu" aria-label="选择额外主题" title="选择额外主题" hidden>▾</button>
+          <div id="theme-menu" class="theme-menu" role="group" aria-label="额外主题" hidden></div>
         </div>
         <a class="btn" href="{{ admin_url }}">管理端</a>
       </div>
@@ -104,97 +105,127 @@
       (function () {
         var root = document.documentElement;
         var toggle = document.getElementById("theme-toggle");
+        var caret = document.getElementById("theme-caret");
         var menu = document.getElementById("theme-menu");
-        if (!toggle || !menu) return;
+        if (!toggle) return;
 
         // 额外主题注册表：固定外观、不分深浅。新增主题在此登记，
         // 并在 theme.css 提供 [data-skin="…"] 变量覆盖。
         var EXTRA_SKINS = [{ id: "wuyu", label: "雾雨" }];
 
-        var items = [
-          { skin: "chenhun", mode: "light", label: "晨昏 · 浅色" },
-          { skin: "chenhun", mode: "dark", label: "晨昏 · 深色" }
-        ];
-        EXTRA_SKINS.forEach(function (s) {
-          items.push({ skin: s.id, mode: null, label: s.label });
-        });
+        function savedMode() {
+          var saved = null;
+          try { saved = localStorage.getItem("kych-net-theme"); } catch (e) {}
+          if (saved === "light" || saved === "dark") return saved;
+          return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+
+        function labelOf(id) {
+          var found = EXTRA_SKINS.filter(function (s) { return s.id === id; })[0];
+          return found ? found.label : id;
+        }
+
+        function applyChenhun(mode) {
+          root.removeAttribute("data-skin");
+          root.setAttribute("data-theme", mode);
+          try {
+            localStorage.setItem("kych-net-theme", mode);
+            localStorage.setItem("kych-net-skin", "chenhun");
+          } catch (e) {}
+          sync();
+        }
+
+        function applyExtra(id) {
+          root.setAttribute("data-skin", id);
+          // 额外主题不分深浅，统一落在深色底上。
+          root.setAttribute("data-theme", "dark");
+          try { localStorage.setItem("kych-net-skin", id); } catch (e) {}
+          sync();
+        }
 
         // 首屏 bootstrap 会原样应用存储里的 skin；未登记的皮肤回退晨昏，
         // 避免停在一套没有样式的空外观上。
         var skin = root.getAttribute("data-skin");
-        if (skin && !items.some(function (it) { return it.skin === skin; })) {
-          root.removeAttribute("data-skin");
-          var saved = null;
-          try { saved = localStorage.getItem("kych-net-theme"); } catch (e) {}
-          root.setAttribute("data-theme", saved === "dark" ? "dark" : "light");
-          try { localStorage.setItem("kych-net-skin", "chenhun"); } catch (e) {}
-        }
-
-        function apply(skin, mode) {
-          if (skin === "chenhun") {
-            root.removeAttribute("data-skin");
-            root.setAttribute("data-theme", mode === "dark" ? "dark" : "light");
-            try { localStorage.setItem("kych-net-theme", mode === "dark" ? "dark" : "light"); } catch (e) {}
-          } else {
-            root.setAttribute("data-skin", skin);
-            root.setAttribute("data-theme", "dark");
-          }
-          try { localStorage.setItem("kych-net-skin", skin); } catch (e) {}
-          sync();
+        if (skin && !EXTRA_SKINS.some(function (s) { return s.id === skin; })) {
+          applyChenhun(savedMode());
         }
 
         function sync() {
-          var skin = root.getAttribute("data-skin") || "chenhun";
+          var skin = root.getAttribute("data-skin");
           var dark = root.getAttribute("data-theme") === "dark";
-          var activeLabel = "";
-          items.forEach(function (it) {
-            var on = it.skin === skin && (it.mode === null || (it.mode === "dark") === dark);
-            it.el.setAttribute("aria-pressed", String(on));
-            if (on) activeLabel = it.label;
-          });
-          toggle.title = activeLabel ? "当前主题：" + activeLabel : "选择主题";
-        }
-
-        items.forEach(function (it) {
-          var button = document.createElement("button");
-          button.type = "button";
-          button.textContent = it.label;
-          button.setAttribute("aria-pressed", "false");
-          button.addEventListener("click", function () {
-            apply(it.skin, it.mode);
-            setOpen(false);
-            toggle.focus();
-          });
-          menu.appendChild(button);
-          it.el = button;
-        });
-
-        function setOpen(open) {
-          menu.hidden = !open;
-          toggle.setAttribute("aria-expanded", String(open));
-          if (open) {
-            var selected = menu.querySelector('[aria-pressed="true"]') || menu.querySelector("button");
-            if (selected) selected.focus();
+          toggle.setAttribute("aria-pressed", String(!skin && dark));
+          toggle.title = skin
+            ? "当前：" + labelOf(skin) + " · 点击返回晨昏"
+            : (dark ? "切换到浅色主题" : "切换到深色主题");
+          if (menu) {
+            Array.prototype.forEach.call(menu.querySelectorAll("button"), function (button) {
+              button.setAttribute("aria-pressed", String(button.getAttribute("data-skin-id") === skin));
+            });
           }
         }
 
-        toggle.addEventListener("click", function (event) {
-          event.stopPropagation();
-          setOpen(menu.hidden);
+        // 主按钮保持一键深浅切换；额外主题生效时点击返回晨昏。
+        toggle.addEventListener("click", function () {
+          if (root.getAttribute("data-skin")) {
+            applyChenhun(savedMode());
+          } else {
+            applyChenhun(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+          }
         });
 
-        // 点击菜单外部关闭；Esc 关闭并把焦点还给触发按钮。
-        document.addEventListener("click", function (event) {
-          if (menu.hidden) return;
-          if (menu.contains(event.target) || toggle.contains(event.target)) return;
-          setOpen(false);
-        });
+        // 没有登记额外主题时不显示下拉箭头，主按钮恢复完整胶囊。
+        if (!EXTRA_SKINS.length) {
+          toggle.classList.add("solo");
+        }
 
-        document.addEventListener("keydown", function (event) {
-          if (event.key !== "Escape" || menu.hidden) return;
-          setOpen(false);
-          toggle.focus();
-        });
+        if (caret && menu && EXTRA_SKINS.length) {
+          caret.hidden = false;
+          EXTRA_SKINS.forEach(function (s) {
+            var button = document.createElement("button");
+            button.type = "button";
+            button.textContent = s.label;
+            button.setAttribute("data-skin-id", s.id);
+            button.setAttribute("aria-pressed", "false");
+            button.addEventListener("click", function () {
+              // 再点一次当前生效的额外主题即返回晨昏。
+              if (root.getAttribute("data-skin") === s.id) {
+                applyChenhun(savedMode());
+              } else {
+                applyExtra(s.id);
+              }
+              setOpen(false);
+              caret.focus();
+            });
+            menu.appendChild(button);
+          });
+
+          function setOpen(open) {
+            menu.hidden = !open;
+            caret.setAttribute("aria-expanded", String(open));
+            if (open) {
+              var selected = menu.querySelector('[aria-pressed="true"]') || menu.querySelector("button");
+              if (selected) selected.focus();
+            }
+          }
+
+          caret.addEventListener("click", function (event) {
+            event.stopPropagation();
+            setOpen(menu.hidden);
+          });
+
+          // 点击菜单外部关闭；Esc 关闭并把焦点还给触发按钮。
+          document.addEventListener("click", function (event) {
+            if (menu.hidden) return;
+            if (menu.contains(event.target) || caret.contains(event.target)) return;
+            setOpen(false);
+          });
+
+          document.addEventListener("keydown", function (event) {
+            if (event.key !== "Escape" || menu.hidden) return;
+            setOpen(false);
+            caret.focus();
+          });
+        }
 
         sync();
       })();
