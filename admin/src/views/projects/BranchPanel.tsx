@@ -1,14 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, type BranchCompare, type CommitSummary } from "../../api";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { draftKey, flushPersist, loadChanges } from "@shared/lib/drafts";
-import { Button, Field, Input, Select } from "@shared/ui/controls";
-import { Badge } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { Dialog } from "@shared/ui/Dialog";
-import { DiffView, firstLine, formatTime, type BusyLock, type Workspace } from "./common";
+import { api, type BranchCompare, type CommitSummary } from "../../lib/api";
+import { Badge, Btn, ErrorState, Inp, Lbl, Modal, Sel, useConfirm, useToast } from "../../ui/primitives";
+import { draftKey, flushPersist, loadChanges } from "../../lib/drafts";
+import { DataTable, DiffView, firstLine, formatTime, type Column, type BusyLock, type Workspace } from "./common";
 
 /** 分支页：固定工具条（新建 / 对比入口）＋满高内滚分支表；对比结果走 Dialog。 */
 export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: BusyLock }) {
@@ -41,7 +35,7 @@ export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: Bus
       if (
         !(await confirm(`删除分支 ${name}？`, {
           title: "删除分支",
-          confirmLabel: "删除",
+          okLabel: "删除",
           danger: true,
         }))
       ) {
@@ -74,8 +68,8 @@ export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: Bus
       key: "name",
       head: "分支",
       render: (name) => (
-        <span className="k-row-tight">
-          <code className="k-small">{name}</code>
+        <span className="row-tight">
+          <code style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>{name}</code>
           {name === ws.project.default_branch && <Badge tone="accent">默认</Badge>}
           {name === ws.branch && <Badge tone="ok">当前</Badge>}
         </span>
@@ -86,22 +80,22 @@ export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: Bus
       head: "操作",
       width: "170px",
       render: (name) => (
-        <span className="k-row-tight">
+        <span className="row-tight">
           {name !== ws.branch && (
-            <Button size="sm" variant="ghost" onClick={() => void ws.switchBranch(name)}>
+            <Btn size="sm" variant="ghost" onClick={() => void ws.switchBranch(name)}>
               切换
-            </Button>
+            </Btn>
           )}
           {name !== ws.project.default_branch && (
-            <Button
+            <Btn
               size="sm"
               variant="ghost"
-              className="k-danger-text"
+              style={{ color: "var(--danger)" }}
               disabled={branchBusy.busy}
               onClick={() => void removeBranch(name)}
             >
               删除
-            </Button>
+            </Btn>
           )}
         </span>
       ),
@@ -109,29 +103,31 @@ export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: Bus
   ];
 
   return (
-    <div className="k-pane">
-      <form className="k-view-bar" onSubmit={createBranch}>
+    <div className="ws-pane">
+      <form className="ws-bar" onSubmit={createBranch}>
         <strong>分支管理</strong>
-        <Input
+        <Inp
           value={newBranch}
           onChange={(e) => setNewBranch(e.target.value)}
           placeholder="新分支名 feature/…"
           aria-label="新分支名"
           style={{ width: 200 }}
         />
-        <Button type="submit" disabled={branchBusy.busy || !newBranch.trim()}>
+        <Btn type="submit" disabled={branchBusy.busy || !newBranch.trim()}>
           {branchBusy.busy ? "创建中…" : `基于 ${ws.branch} 创建`}
-        </Button>
-        <span className="k-muted k-small">默认分支为 {ws.project.default_branch}，不能删除。</span>
-        <span className="k-grow" />
-        <Button onClick={() => setCompareOpen(true)}>分支对比</Button>
+        </Btn>
+        <span className="hint">默认分支为 {ws.project.default_branch}，不能删除。</span>
+        <span style={{ marginLeft: "auto" }} />
+        <Btn onClick={() => setCompareOpen(true)}>分支对比</Btn>
       </form>
-      <DataTable
-        columns={columns}
-        rows={ws.branches}
-        rowKey={(name) => name}
-        empty="暂无分支。"
-      />
+      <div className="ws-scroll">
+        <DataTable
+          columns={columns}
+          rows={ws.branches}
+          rowKey={(name) => name}
+          empty="暂无分支。"
+        />
+      </div>
       {/* 常驻挂载：对比的来源 / 目标与结果在 Dialog 关闭后仍保留。 */}
       <CompareSection ws={ws} open={compareOpen} onClose={() => setCompareOpen(false)} />
     </div>
@@ -210,34 +206,34 @@ function CompareSection({ ws, open, onClose }: { ws: Workspace; open: boolean; o
     {
       key: "message",
       head: "提交信息",
-      render: (row) => <span className="k-truncate">{firstLine(row.message)}</span>,
+      render: (row) => <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{firstLine(row.message)}</span>,
     },
     {
       key: "oid",
       head: "提交",
       width: "100px",
-      render: (row) => <code className="k-small k-muted">{row.oid.slice(0, 8)}</code>,
+      render: (row) => <code style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--muted)" }}>{row.oid.slice(0, 8)}</code>,
     },
     {
       key: "author",
       head: "作者",
       width: "140px",
-      render: (row) => <span className="k-muted k-small">{row.author_name}</span>,
+      render: (row) => <span className="hint">{row.author_name}</span>,
     },
     {
       key: "time",
       head: "时间",
       width: "170px",
-      render: (row) => <span className="k-muted k-small">{formatTime(row.committed_at)}</span>,
+      render: (row) => <span className="hint">{formatTime(row.committed_at)}</span>,
     },
   ];
 
   return (
-    <Dialog open={open} onClose={onClose} label="分支对比" wide>
-      <h3 className="k-dialog-title">分支对比</h3>
-      <div className="k-row" style={{ alignItems: "flex-end" }}>
-        <Field label="来源（领先方）">
-          <Select
+    <Modal open={open} onClose={onClose} label="分支对比" wide>
+      <h3 className="modal-title" style={{ margin: 0 }}>分支对比</h3>
+      <div className="row" style={{ alignItems: "flex-end", display: "flex", gap: 12, flexWrap: "wrap" }}>
+        <Lbl label="来源（领先方）">
+          <Sel
             value={source}
             onChange={(e) => {
               invalidate();
@@ -250,10 +246,10 @@ function CompareSection({ ws, open, onClose }: { ws: Workspace; open: boolean; o
                 {name}
               </option>
             ))}
-          </Select>
-        </Field>
-        <Field label="目标（基准方）">
-          <Select
+          </Sel>
+        </Lbl>
+        <Lbl label="目标（基准方）">
+          <Sel
             value={target}
             onChange={(e) => {
               invalidate();
@@ -266,26 +262,26 @@ function CompareSection({ ws, open, onClose }: { ws: Workspace; open: boolean; o
                 {name}
               </option>
             ))}
-          </Select>
-        </Field>
-        <Button
+          </Sel>
+        </Lbl>
+        <Btn
           variant="primary"
           disabled={busy || !source || !target || source === target}
           onClick={() => void runCompare()}
         >
           {busy ? "对比中…" : "开始对比"}
-        </Button>
+        </Btn>
         {source === target && (
-          <span className="k-muted k-small">来源与目标相同，请选择不同分支。</span>
+          <span className="hint">来源与目标相同，请选择不同分支。</span>
         )}
       </div>
       {error && <ErrorState message={error} onRetry={() => void runCompare()} />}
       {result && (
         <>
-          <div className="k-spread">
+          <div className="spread">
             <strong>领先提交（{result.commits.length}）</strong>
             {result.merge_base && (
-              <span className="k-muted k-small">合并基点 {result.merge_base.slice(0, 8)}</span>
+              <span className="hint">合并基点 {result.merge_base.slice(0, 8)}</span>
             )}
           </div>
           <DataTable
@@ -296,7 +292,7 @@ function CompareSection({ ws, open, onClose }: { ws: Workspace; open: boolean; o
           />
           <strong>文件差异（{result.files.length}）</strong>
           {result.files.length === 0 ? (
-            <p className="k-muted k-small">
+            <p className="hint">
               两个分支的文件内容完全一致（可能只有空的快进关系）。
             </p>
           ) : (
@@ -305,11 +301,11 @@ function CompareSection({ ws, open, onClose }: { ws: Workspace; open: boolean; o
         </>
       )}
       {!result && !busy && !error && (
-        <p className="k-muted k-small">选择两个分支后开始对比。</p>
+        <p className="hint">选择两个分支后开始对比。</p>
       )}
-      <div className="k-dialog-actions">
-        <Button onClick={onClose}>关闭</Button>
+      <div className="modal-acts">
+        <Btn onClick={onClose}>关闭</Btn>
       </div>
-    </Dialog>
+    </Modal>
   );
 }

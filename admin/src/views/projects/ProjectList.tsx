@@ -1,12 +1,21 @@
 import { useState, type FormEvent } from "react";
-import { api, type Project } from "../../api";
-import type { Resource } from "@shared/hooks/useResource";
-import { useToast } from "@shared/ui/Toast";
-import { Button, Checkbox, Field, Input, Select, Textarea } from "@shared/ui/controls";
-import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { Dialog } from "@shared/ui/Dialog";
-import { Menu } from "@shared/ui/Menu";
+import { api, type Project } from "../../lib/api";
+import type { Resource } from "../../hooks/useResource";
+import {
+  Badge,
+  Btn,
+  Ck,
+  EmptyState,
+  ErrorState,
+  Inp,
+  Lbl,
+  MenuPop,
+  Modal,
+  Sel,
+  Skeleton,
+  Txt,
+  useToast,
+} from "../../ui/primitives";
 import { formatTime, type BusyLock } from "./common";
 
 /** 从仓库地址里推断项目名：取最后一段路径，去掉 .git 后缀。 */
@@ -19,7 +28,7 @@ function slugFromUrl(value: string): string {
 type FormMode = "none" | "create" | "import";
 
 /**
- * 新建 / 导入表单（Dialog 内滚，不占栏宽）：
+ * 新建 / 导入表单（Modal 内滚，不占栏宽）：
  * 左栏与窄屏导航条共用一份逻辑，创建成功后直接选中新项目。
  */
 function useProjectForms(
@@ -96,16 +105,18 @@ function useProjectForms(
   }
 
   const dialog = (
-    <Dialog
-      open={mode !== "none"}
-      onClose={resetForm}
-      label={mode === "create" ? "新建项目" : "从 Git 导入"}
-    >
-      <form className="k-stack" style={{ gap: "var(--k-space-3)" }} onSubmit={mode === "create" ? createProject : importProject}>
-        <h3 className="k-dialog-title">{mode === "create" ? "新建项目" : "从 Git 导入"}</h3>
+    <Modal open={mode !== "none"} onClose={resetForm} label={mode === "create" ? "新建项目" : "从 Git 导入"}>
+      <form
+        style={{ display: "grid", gap: 12 }}
+        onSubmit={mode === "create" ? createProject : importProject}
+      >
+        <h3 className="modal-title" style={{ margin: 0 }}>{mode === "create" ? "新建项目" : "从 Git 导入"}</h3>
         {mode === "import" && (
-          <Field label="仓库地址" hint="只支持 http/https 公开仓库，且历史里不能包含二进制文件（站内 Git 仅存 UTF-8 文本）。">
-            <Input
+          <Lbl
+            label="仓库地址"
+            hint="只支持 http/https 公开仓库，且历史里不能包含二进制文件（站内 Git 仅存 UTF-8 文本）。"
+          >
+            <Inp
               value={importUrl}
               onChange={(e) => {
                 const value = e.target.value;
@@ -116,22 +127,29 @@ function useProjectForms(
               placeholder="https://github.com/owner/repo.git"
               required
             />
-          </Field>
+          </Lbl>
         )}
-        <Field label="项目名">
-          <Input
+        <Lbl label="项目名">
+          <Inp
             value={newSlug}
             onChange={(e) => setNewSlug(e.target.value)}
             placeholder={mode === "create" ? "kych-net 或 我的项目" : "repo"}
             required
           />
-        </Field>
-        <Field label="描述">
-          <Textarea value={newDescription} onChange={(e) => setNewDescription(e.target.value)} rows={2} />
-        </Field>
+        </Lbl>
+        <Lbl label="描述">
+          <Txt value={newDescription} onChange={(e) => setNewDescription(e.target.value)} rows={2} />
+        </Lbl>
         {mode === "create" ? (
-          <Field label="模板（可选）" hint={templateSlug ? `将以浅克隆方式复制模板「${templateSlug}」默认分支的最新文件快照，不带模板的提交历史。` : undefined}>
-            <Select value={templateSlug} onChange={(e) => setTemplateSlug(e.target.value)}>
+          <Lbl
+            label="模板（可选）"
+            hint={
+              templateSlug
+                ? `将以浅克隆方式复制模板「${templateSlug}」默认分支的最新文件快照，不带模板的提交历史。`
+                : undefined
+            }
+          >
+            <Sel value={templateSlug} onChange={(e) => setTemplateSlug(e.target.value)}>
               <option value="">空白项目</option>
               {projects
                 .filter((project) => !project.archived_at)
@@ -141,38 +159,44 @@ function useProjectForms(
                     {project.description ? ` — ${project.description}` : ""}
                   </option>
                 ))}
-            </Select>
-          </Field>
+            </Sel>
+          </Lbl>
         ) : (
-          <Field label="分支（可选）" hint="服务端会克隆该公开仓库的分支与完整提交历史，导入后可直接用站内 Git 地址继续推送。">
-            <Input
+          <Lbl
+            label="分支（可选）"
+            hint="服务端会克隆该公开仓库的分支与完整提交历史，导入后可直接用站内 Git 地址继续推送。"
+          >
+            <Inp
               value={importBranch}
               onChange={(e) => setImportBranch(e.target.value)}
               placeholder="留空导入全部分支"
             />
-          </Field>
+          </Lbl>
         )}
         {mode === "create" && (
-          <span className="k-muted k-small">
-            项目会出现在 <code>/项目/{newSlug || "<项目名>"}/</code>，仓库地址为 <code>/git/</code>。
+          <span style={{ color: "var(--muted)", fontSize: 12 }}>
+            项目会出现在 <code style={{ fontFamily: "var(--font-mono)" }}>/项目/{newSlug || "<项目名>"}/</code>
+            ，仓库地址为 <code style={{ fontFamily: "var(--font-mono)" }}>/git/</code>。
           </span>
         )}
-        <div className="k-dialog-actions">
-          <Button onClick={resetForm}>取消</Button>
-          <Button
+        <div className="modal-acts">
+          <Btn onClick={resetForm}>取消</Btn>
+          <Btn
             variant="primary"
             type="submit"
-            disabled={
-              formBusy.busy ||
-              !newSlug.trim() ||
-              (mode === "import" && !importUrl.trim())
-            }
+            disabled={formBusy.busy || !newSlug.trim() || (mode === "import" && !importUrl.trim())}
           >
-            {formBusy.busy ? (mode === "create" ? "创建中…" : "克隆中…") : mode === "create" ? "创建" : "开始导入"}
-          </Button>
+            {formBusy.busy
+              ? mode === "create"
+                ? "创建中…"
+                : "克隆中…"
+              : mode === "create"
+                ? "创建"
+                : "开始导入"}
+          </Btn>
         </div>
       </form>
-    </Dialog>
+    </Modal>
   );
 
   return {
@@ -182,7 +206,7 @@ function useProjectForms(
   };
 }
 
-/** 列表项：项目名＋默认分支 Badge；描述与状态徽章截断在第二行；选中项高亮（光谱竖线）。 */
+/** 列表项（prj-item）：项目名＋分支 Badge＋描述截断＋隐藏 / 归档徽章，选中光谱竖线。 */
 function ProjectRow({
   project,
   active,
@@ -199,39 +223,43 @@ function ProjectRow({
   return (
     <button
       type="button"
-      className={active ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+      className={`prj-item${active ? " on" : ""}`}
       title={title}
       aria-current={active ? "true" : undefined}
       onClick={() => onSelect(project)}
     >
-      <span style={{ minWidth: 0, flex: 1, display: "grid", gap: 2 }}>
-        <span className="k-row-tight" style={{ minWidth: 0 }}>
-          <span className="k-truncate" style={{ fontWeight: 600, minWidth: 0 }}>
-            {project.slug}
-          </span>
-          {/* 全局 CSS：.k-nav-item .k-badge { margin-left: auto } 把徽章推到行尾。 */}
-          <Badge tone="accent">
-            <span className="k-truncate" style={{ maxWidth: 92, display: "inline-block" }}>
-              {project.default_branch}
-            </span>
-          </Badge>
+      <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+        <span
+          className="name"
+          style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+        >
+          {project.slug}
         </span>
-        {(project.description || project.hidden || project.archived_at) && (
-          <span className="k-row-tight" style={{ minWidth: 0 }}>
-            {project.description && (
-              <span className="k-muted k-small k-truncate" style={{ minWidth: 0 }}>
-                {project.description}
-              </span>
-            )}
-            {(project.hidden || project.archived_at) && (
-              <span className="k-row-tight" style={{ flex: "none", marginLeft: "auto" }}>
-                {project.hidden && <Badge tone="warn">隐藏</Badge>}
-                {project.archived_at && <Badge tone="danger">归档</Badge>}
-              </span>
-            )}
+        <Badge tone="accent">
+          <span
+            style={{
+              display: "inline-block",
+              maxWidth: 92,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {project.default_branch}
           </span>
-        )}
+        </Badge>
       </span>
+      {project.description && (
+        <span className="desc" title={project.description}>
+          {project.description}
+        </span>
+      )}
+      {(project.hidden || project.archived_at) && (
+        <span className="badges">
+          {project.hidden && <Badge tone="warn">隐藏</Badge>}
+          {project.archived_at && <Badge tone="danger">归档</Badge>}
+        </span>
+      )}
     </button>
   );
 }
@@ -247,8 +275,8 @@ export interface ProjectSidebarProps {
 }
 
 /**
- * 左侧项目列表栏（邮箱式常驻）：顶部搜索行折叠新建 / 导入入口，
- * 归档 / 隐藏过滤与计数，列表内滚、选中项即时切换右侧工作区。
+ * 左侧项目列表栏（邮箱式常驻 260px）：搜索行＋新建 / 导入菜单，
+ * 归档 / 隐藏过滤与计数，列表内滚、选中即切换右侧工作区。
  */
 export function ProjectSidebar({
   resource,
@@ -275,10 +303,10 @@ export function ProjectSidebar({
   );
 
   return (
-    <section className="k-pane" aria-label="项目列表">
-      {/* 顶部搜索行：新建 / 导入折叠进菜单，不占列表高度。 */}
-      <div className="k-pane-bar">
-        <Input
+    <aside className="ws-pane" aria-label="项目列表">
+      {/* 搜索行：新建 / 导入折叠进菜单，不占列表高度。 */}
+      <div className="ws-bar">
+        <Inp
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -293,7 +321,7 @@ export function ProjectSidebar({
           style={{ flex: 1, minWidth: 0 }}
         />
         <div style={{ position: "relative", flex: "none" }}>
-          <Button
+          <Btn
             size="sm"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
@@ -301,8 +329,8 @@ export function ProjectSidebar({
             onClick={() => setMenuOpen((value) => !value)}
           >
             ＋ 新建 ▾
-          </Button>
-          <Menu open={menuOpen} onClose={() => setMenuOpen(false)} label="新建或导入项目">
+          </Btn>
+          <MenuPop open={menuOpen} onClose={() => setMenuOpen(false)} label="新建或导入项目">
             <button
               type="button"
               role="menuitem"
@@ -323,17 +351,17 @@ export function ProjectSidebar({
             >
               从 Git 导入
             </button>
-          </Menu>
+          </MenuPop>
         </div>
       </div>
-      <div className="k-pane-bar">
-        <Checkbox label="归档" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
-        <Checkbox label="隐藏" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
-        <span className="k-xs k-faint" style={{ marginLeft: "auto", flex: "none" }}>
+      <div className="ws-bar">
+        <Ck label="归档" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+        <Ck label="隐藏" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
+        <span style={{ marginLeft: "auto", flex: "none", fontSize: 11, color: "var(--faint)" }}>
           {filtered.length} 个项目
         </span>
       </div>
-      <div className="k-scroll k-scroll-y">
+      <div className="ws-scroll">
         {resource.loading && projects.length === 0 ? (
           <Skeleton rows={6} />
         ) : resource.error && projects.length === 0 ? (
@@ -344,10 +372,14 @@ export function ProjectSidebar({
             {filtered.length === 0 ? (
               <EmptyState
                 title={keyword ? "没有匹配的项目" : "还没有项目"}
-                hint={keyword ? "换个关键词试试，或新建 / 导入项目。" : "新建一个项目，或从外部 Git 仓库导入。"}
+                hint={
+                  keyword
+                    ? "换个关键词试试，或新建 / 导入项目。"
+                    : "新建一个项目，或从外部 Git 仓库导入。"
+                }
               />
             ) : (
-              <div className="k-stack" style={{ gap: 2 }}>
+              <div style={{ display: "grid", gap: 2 }}>
                 {filtered.map((project) => (
                   <ProjectRow
                     key={project.id}
@@ -362,7 +394,7 @@ export function ProjectSidebar({
         )}
       </div>
       {forms.dialog}
-    </section>
+    </aside>
   );
 }
 
@@ -374,16 +406,11 @@ export interface ProjectNavProps {
 }
 
 /**
- * 窄屏（≤860px）顶部导航条：项目选择用「项目 ▾」大触控按钮＋向上弹出的菜单
+ * 窄屏（≤860px）顶部导航条：项目选择收成「项目 ▾」大触控按钮＋弹出菜单
  * （当前项高亮、列表内滚），新建 / 导入折叠进「＋」菜单；按钮文案直接跟随
  * 真实选中项，守卫拒绝切换后无需重挂即自动回到当前项目。
  */
-export function ProjectNav({
-  resource,
-  selectedId,
-  onSelect,
-  formBusy,
-}: ProjectNavProps) {
+export function ProjectNav({ resource, selectedId, onSelect, formBusy }: ProjectNavProps) {
   const forms = useProjectForms(resource, formBusy, onSelect);
   const [projectOpen, setProjectOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -397,51 +424,67 @@ export function ProjectNav({
       : "选择项目";
 
   return (
-    <div className="k-view-bar">
+    <div className="ws-bar">
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-        <Button
+        <Btn
           aria-haspopup="menu"
           aria-expanded={projectOpen}
           onClick={() => setProjectOpen((value) => !value)}
           title={selected ? `切换项目（当前：${selected.slug}）` : "选择项目"}
           style={{ width: "100%", justifyContent: "space-between", gap: 8 }}
         >
-          <span className="k-truncate" style={{ minWidth: 0 }}>{buttonLabel}</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
+            {buttonLabel}
+          </span>
           <span aria-hidden="true">▾</span>
-        </Button>
-        <Menu open={projectOpen} onClose={() => setProjectOpen(false)} label="选择项目">
-          {projects.length === 0 ? (
-            <button type="button" role="menuitem" disabled>
-              {resource.loading ? "加载项目…" : "还没有项目，点右侧 ＋ 新建"}
-            </button>
-          ) : (
-            projects.map((project) => (
-              <button
-                key={project.id}
-                type="button"
-                role="menuitem"
-                className={project.id === selectedId ? "k-menu-current" : undefined}
-                aria-current={project.id === selectedId ? "true" : undefined}
-                title={
-                  `${project.slug} · 默认分支 ${project.default_branch}` +
-                  (project.description ? `\n${project.description}` : "") +
-                  `\n更新于 ${formatTime(project.updated_at)}`
-                }
-                onClick={() => {
-                  setProjectOpen(false);
-                  onSelect(project);
-                }}
-              >
-                {project.slug}
-                {project.hidden && "（已隐藏）"}
-                {project.archived_at && "（已归档）"}
+        </Btn>
+        <MenuPop open={projectOpen} onClose={() => setProjectOpen(false)} label="选择项目">
+          <div
+            style={{
+              maxHeight: "56dvh",
+              overflow: "auto",
+              display: "grid",
+              gap: 2,
+              minWidth: "min(320px, 72vw)",
+            }}
+          >
+            {projects.length === 0 ? (
+              <button type="button" role="menuitem" disabled>
+                {resource.loading ? "加载项目…" : "还没有项目，点右侧 ＋ 新建"}
               </button>
-            ))
-          )}
-        </Menu>
+            ) : (
+              projects.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  role="menuitem"
+                  aria-current={project.id === selectedId ? "true" : undefined}
+                  title={
+                    `${project.slug} · 默认分支 ${project.default_branch}` +
+                    (project.description ? `\n${project.description}` : "") +
+                    `\n更新于 ${formatTime(project.updated_at)}`
+                  }
+                  style={
+                    project.id === selectedId
+                      ? { color: "var(--accent)", fontWeight: 600 }
+                      : undefined
+                  }
+                  onClick={() => {
+                    setProjectOpen(false);
+                    onSelect(project);
+                  }}
+                >
+                  {project.slug}
+                  {project.hidden && "（已隐藏）"}
+                  {project.archived_at && "（已归档）"}
+                </button>
+              ))
+            )}
+          </div>
+        </MenuPop>
       </div>
       <div style={{ position: "relative", flex: "none" }}>
-        <Button
+        <Btn
           aria-haspopup="menu"
           aria-expanded={plusOpen}
           aria-label="新建或导入项目"
@@ -449,8 +492,8 @@ export function ProjectNav({
           onClick={() => setPlusOpen((value) => !value)}
         >
           ＋
-        </Button>
-        <Menu open={plusOpen} onClose={() => setPlusOpen(false)} label="新建或导入项目">
+        </Btn>
+        <MenuPop open={plusOpen} onClose={() => setPlusOpen(false)} label="新建或导入项目">
           <button
             type="button"
             role="menuitem"
@@ -471,7 +514,7 @@ export function ProjectNav({
           >
             从 Git 导入
           </button>
-        </Menu>
+        </MenuPop>
       </div>
       {forms.dialog}
     </div>

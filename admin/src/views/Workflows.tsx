@@ -1,11 +1,8 @@
-import { api, type WorkflowItem, type WorkflowRun } from "../api";
-import { useResource } from "@shared/hooks/useResource";
-import { useBusy } from "@shared/hooks/useBusy";
-import { useToast } from "@shared/ui/Toast";
-import { ErrorState } from "@shared/ui/States";
-import { Button } from "@shared/ui/controls";
-import { Badge, Card } from "@shared/ui/surfaces";
-import { DataTable, type Column } from "@shared/ui/DataTable";
+import { api, type WorkflowItem, type WorkflowRun } from "../lib/api";
+import { useResource } from "../hooks/useResource";
+import { useBusy } from "./projects/hooks";
+import { Badge, Btn, ErrorState, useToast } from "../ui/primitives";
+import { Table, type Column } from "./common";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "—";
@@ -23,9 +20,9 @@ type WorkflowsData = {
 };
 
 /**
- * 项目级工作流面板。工作流定义与运行记录都属于项目，因此由 ProjectsView
+ * 项目级工作流面板。工作流定义与运行记录都属于项目，因此由 Projects
  * 传入当前选中的项目，不再自带项目选择器，也不会一次加载全部项目的数据。
- * 执行器是站点级资源，放在独立的 RunnersView 中管理。
+ * 执行器是站点级资源，放在独立的 Runners 视图中管理。
  */
 export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
   const toast = useToast();
@@ -34,7 +31,6 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
     // 切换项目时清掉上一个项目的旧数据，保持原有的「换项目即清屏」语义。
     workflows.setData(() => null);
     if (!projectId) return { workflowDir: "", items: [], runs: [] };
-    // 只请求当前项目的工作流与运行记录。
     const [wf, runResult] = await Promise.all([
       api.projectWorkflows(projectId),
       api.projectRuns(projectId),
@@ -75,7 +71,7 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
     {
       key: "path",
       head: "定义",
-      render: (row) => <code className="k-small">{row.path}</code>,
+      render: (row) => <code style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>{row.path}</code>,
     },
     {
       key: "enabled",
@@ -89,9 +85,9 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
       head: "操作",
       width: "90px",
       render: (row) => (
-        <Button size="sm" disabled={actionBusy.busy} onClick={() => void toggle(row)}>
+        <Btn size="sm" disabled={actionBusy.busy} onClick={() => void toggle(row)}>
           {row.enabled ? "停用" : "启用"}
-        </Button>
+        </Btn>
       ),
     },
   ];
@@ -100,7 +96,7 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
     {
       key: "path",
       head: "工作流",
-      render: (row) => <code className="k-small">{row.workflow_path}</code>,
+      render: (row) => <code style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>{row.workflow_path}</code>,
     },
     { key: "event", head: "事件", width: "120px", render: (row) => row.event_kind },
     {
@@ -108,16 +104,12 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
       head: "状态",
       width: "180px",
       render: (row) => (
-        <span className="k-row-tight">
-          <Badge
-            tone={
-              row.conclusion === "success" ? "ok" : row.conclusion ? "danger" : "neutral"
-            }
-          >
+        <span className="row-tight">
+          <Badge tone={row.conclusion === "success" ? "ok" : row.conclusion ? "danger" : ""}>
             {row.conclusion || row.status}
           </Badge>
           {row.skipped_reason && (
-            <span className="k-muted k-xs">{row.skipped_reason}</span>
+            <span className="hint" style={{ fontSize: 12 }}>{row.skipped_reason}</span>
           )}
         </span>
       ),
@@ -126,50 +118,51 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
       key: "created",
       head: "创建时间",
       width: "170px",
-      render: (row) => <span className="k-muted k-small">{fmt(row.created_at)}</span>,
+      render: (row) => <span className="hint">{fmt(row.created_at)}</span>,
     },
   ];
 
   return (
-    <div className="k-pane">
-      <div className="k-view-bar">
-        <span className="k-muted k-small">
+    <div className="ws-pane">
+      <div className="ws-bar">
+        <span className="hint">
           项目 <strong>{projectSlug}</strong> 的工作流目录：
-          <code>{workflowDir || "—"}</code>
+          <code style={{ fontFamily: "var(--font-mono)" }}>{workflowDir || "—"}</code>
         </span>
-        <span className="k-grow" />
-        <Button size="sm" onClick={() => void dispatch()} disabled={!projectId || actionBusy.busy}>
-          手动触发一次
-        </Button>
-        <Button size="sm" onClick={() => workflows.refresh()} disabled={!projectId}>
-          刷新
-        </Button>
+        <span style={{ marginLeft: "auto" }} className="row-tight">
+          <Btn size="sm" onClick={() => void dispatch()} disabled={!projectId || actionBusy.busy}>
+            手动触发一次
+          </Btn>
+          <Btn size="sm" onClick={() => workflows.refresh()} disabled={!projectId}>
+            刷新
+          </Btn>
+        </span>
       </div>
       {workflows.error && (
         <ErrorState message={workflows.error} onRetry={workflows.retry} />
       )}
-      <div className="k-scroll k-scroll-y">
-        <div className="k-stack">
-          <Card>
+      <div className="ws-scroll">
+        <div style={{ display: "grid", gap: 16 }}>
+          <section style={{ display: "grid", gap: 8 }}>
             <strong>工作流定义</strong>
-            <DataTable
+            <Table
               columns={itemColumns}
               rows={items}
               rowKey={(row) => row.path}
               loading={workflows.loading}
               empty="默认分支下没有找到 YAML 工作流。"
             />
-          </Card>
-          <Card>
+          </section>
+          <section style={{ display: "grid", gap: 8 }}>
             <strong>最近运行</strong>
-            <DataTable
+            <Table
               columns={runColumns}
               rows={runs}
               rowKey={(row) => row.id}
               loading={workflows.loading}
               empty="暂无运行记录。"
             />
-          </Card>
+          </section>
         </div>
       </div>
     </div>

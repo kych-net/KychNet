@@ -1,13 +1,8 @@
-import { api, type ContentFormat } from "../../api";
-import { CodeEditor } from "../../components/CodeEditor";
-import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { useMediaQuery } from "@shared/hooks/useMediaQuery";
-import { normalizeChange, type LocalChange } from "@shared/lib/drafts";
-import { Button, Input, Select } from "@shared/ui/controls";
-import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
-import { EDITOR_FONT_SIZES, useEditorFontSize } from "../../hooks/useEditorFontSize";
-import { useSaveShortcut } from "../../hooks/useSaveShortcut";
+import { api, type ContentFormat } from "../../lib/api";
+import { CodeEditor } from "./CodeEditor";
+import { Badge, Btn, EmptyState, Inp, Sel, Skeleton, useConfirm, usePrompt, useToast } from "../../ui/primitives";
+import { EDITOR_FONT_SIZES, useEditorFontSize, useMediaQuery, useSaveShortcut } from "./hooks";
+import { normalizeChange, type LocalChange } from "../../lib/drafts";
 import { useCommitProject } from "./CommitPanel";
 import type { BusyLock, Workspace } from "./common";
 
@@ -59,12 +54,12 @@ function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${clean}` : clean;
 }
 
-/** 文件页：k-split 左树内滚＋右编辑内滚；提交条固定在编辑 pane 底部。 */
+/** 文件页：左树内滚＋右编辑内滚；提交条固定在编辑 pane 底部。 */
 export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLock }) {
   const confirm = useConfirm();
   const promptText = usePrompt();
   const toast = useToast();
-  // 与 k-split 的单列断点一致：窄屏不并排 SVG 预览。
+  // 窄屏不并排 SVG 预览。
   const narrow = useMediaQuery("(max-width: 860px)");
   const { commitProject } = useCommitProject(ws, commitBusy);
   const { file, draftPath, content, changes } = ws;
@@ -79,7 +74,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
       title: "新建文件",
       label: "文件路径",
       initial: "untitled.md",
-      confirmLabel: "创建",
+      okLabel: "创建",
       validate: (value) => (value.trim() ? null : "请填写文件路径"),
     });
     if (name === null) return;
@@ -105,7 +100,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
     if (
       !(await confirm(`将 ${file.path} 标记为删除？提交项目时生效。`, {
         title: "删除文件",
-        confirmLabel: "标记删除",
+        okLabel: "标记删除",
         danger: true,
       }))
     ) {
@@ -133,7 +128,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
       title: "重命名文件",
       label: "新路径",
       initial: source,
-      confirmLabel: "重命名",
+      okLabel: "重命名",
       validate: (value) => {
         const next = value.trim();
         if (!next) return "请填写新路径";
@@ -198,73 +193,74 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
   const showPreview = isSvg && ws.svgPreviewOn && !narrow;
 
   return (
-    <div className="k-split">
+    <div className="ws-split" style={{ flex: 1, minHeight: 0 }}>
       {/* 左树：导航固定，文件列表内滚。 */}
-      <div className="k-pane">
-        <div className="k-pane-bar">
+      <div className="ws-pane">
+        <div className="ws-bar">
           <strong>目录</strong>
-          <span className="k-grow" />
-          <Button size="sm" onClick={() => void newFile()}>
+          <Btn size="sm" style={{ marginLeft: "auto" }} onClick={() => void newFile()}>
             新建文件
-          </Button>
+          </Btn>
         </div>
-        <div className="k-pane-bar">
-          <Button size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, "")}>
+        <div className="ws-bar">
+          <Btn size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, "")}>
             根目录
-          </Button>
+          </Btn>
           {crumbs.map((crumb, index) => {
             const path = crumbs.slice(0, index + 1).join("/");
             return (
-              <Button key={path} size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, path)}>
+              <Btn key={path} size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, path)}>
                 / {crumb}
-              </Button>
+              </Btn>
             );
           })}
         </div>
-        <div className="k-scroll k-scroll-y">
+        <div className="ws-scroll">
           {ws.treeLoading && ws.items.length === 0 ? (
             <Skeleton rows={5} />
           ) : (
-            <div className="k-stack" style={{ gap: 2 }}>
+            <ul className="tree">
               {ws.items.map((item) => (
-                <button
-                  key={item.path}
-                  type="button"
-                  className={`k-nav-item${file?.path === item.path ? " k-nav-item-active" : ""}`}
-                  onClick={() =>
-                    item.is_dir ? void ws.loadTree(ws.project, ws.branch, item.path) : void ws.openFile(item.path)
-                  }
-                >
-                  <span aria-hidden="true">{item.is_dir ? "▸" : "·"}</span>
-                  <span className="k-truncate">{item.name}</span>
-                  {!item.is_dir && (
-                    <small className="k-faint k-xs" style={{ marginLeft: "auto" }}>
-                      {item.size} B
-                    </small>
-                  )}
-                </button>
+                <li key={item.path}>
+                  <button
+                    type="button"
+                    className={`tree-item${file?.path === item.path ? " on" : ""}`}
+                    onClick={() =>
+                      item.is_dir ? void ws.loadTree(ws.project, ws.branch, item.path) : void ws.openFile(item.path)
+                    }
+                  >
+                    <span aria-hidden="true" className="tree-arrow">{item.is_dir ? "▸" : "·"}</span>
+                    <span className="tree-label">{item.name}</span>
+                    {!item.is_dir && (
+                      <small className="hint" style={{ marginLeft: "auto", flex: "none" }}>
+                        {item.size} B
+                      </small>
+                    )}
+                  </button>
+                </li>
               ))}
-              {ws.items.length === 0 && <p className="k-muted k-small">空目录</p>}
-            </div>
+              {ws.items.length === 0 && <p className="hint">空目录</p>}
+            </ul>
           )}
         </div>
       </div>
 
       {/* 右编辑：文件路径 / 操作固定顶部，编辑区内滚，提交条固定底部。 */}
-      <div className="k-pane">
+      <div className="ws-pane">
         {draftPath ? (
           <>
-            <div className="k-pane-bar">
-              <span className="k-row-tight" style={{ minWidth: 0 }}>
-                <code className="k-small k-truncate">{draftPath}</code>
+            <div className="ws-bar">
+              <span className="row-tight" style={{ minWidth: 0 }}>
+                <code style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{draftPath}</code>
                 {Object.prototype.hasOwnProperty.call(changes, draftPath) && (
                   <Badge tone="warn">待提交</Badge>
                 )}
               </span>
-              <span className="k-grow" />
-              <span className="k-row-tight k-xs k-muted">
-                {currentFormat} · {content.length} 字符
-                <Select
+              <span className="row-tight" style={{ marginLeft: "auto", flex: "none" }}>
+                <span className="hint" style={{ fontSize: 12 }}>
+                  {currentFormat} · {content.length} 字符
+                </span>
+                <Sel
                   value={fontSize}
                   onChange={(event) => changeFontSize(Number(event.target.value))}
                   aria-label="编辑器字号"
@@ -274,109 +270,105 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
                   {EDITOR_FONT_SIZES.map((size) => (
                     <option key={size} value={size}>{size}px</option>
                   ))}
-                </Select>
+                </Sel>
                 {isSvg && (
-                  <Button size="sm" variant="ghost" onClick={() => ws.setSvgPreviewOn((value) => !value)}>
+                  <Btn size="sm" variant="ghost" onClick={() => ws.setSvgPreviewOn((value) => !value)}>
                     {ws.svgPreviewOn ? "隐藏预览" : "预览"}
-                  </Button>
+                  </Btn>
                 )}
                 {file && (
                   <>
-                    <Button size="sm" variant="ghost" onClick={() => void renameFile()}>
+                    <Btn size="sm" variant="ghost" onClick={() => void renameFile()}>
                       重命名
-                    </Button>
-                    <Button size="sm" variant="ghost" className="k-danger-text" onClick={() => void removeFile()}>
+                    </Btn>
+                    <Btn size="sm" variant="ghost" style={{ color: "var(--danger)" }} onClick={() => void removeFile()}>
                       标记删除
-                    </Button>
+                    </Btn>
                   </>
                 )}
-                <Button size="sm" variant="ghost" onClick={ws.closeEditor}>
+                <Btn size="sm" variant="ghost" onClick={ws.closeEditor}>
                   关闭
-                </Button>
+                </Btn>
               </span>
             </div>
-            <div className="k-scroll">
-              {showPreview ? (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                    gap: "var(--k-space-3)",
-                    height: "100%",
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
-                  </div>
-                  <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
-                    <div className="k-xs k-muted">SVG 预览</div>
-                    <iframe
-                      title="SVG 预览"
-                      sandbox=""
-                      srcDoc={svgPreviewDocument(content)}
-                      style={{
-                        flex: 1,
-                        minHeight: 320,
-                        width: "100%",
-                        border: "1px solid var(--k-border)",
-                        borderRadius: "var(--k-r-md)",
-                        background: "#fff",
-                      }}
-                    />
-                  </div>
+            {showPreview ? (
+              <div
+                className="ws-scroll"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+                  gap: 12,
+                }}
+              >
+                <div style={{ minWidth: 0, minHeight: 0, display: "grid" }}>
+                  <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
                 </div>
-              ) : (
+                <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+                  <div className="hint" style={{ fontSize: 12 }}>SVG 预览</div>
+                  <iframe
+                    title="SVG 预览"
+                    sandbox=""
+                    srcDoc={svgPreviewDocument(content)}
+                    style={{
+                      flex: 1,
+                      minHeight: 320,
+                      width: "100%",
+                      border: "1px solid var(--border)",
+                      borderRadius: "var(--r)",
+                      background: "#fff",
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="ws-scroll" style={{ display: "grid" }}>
                 <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
-              )}
-            </div>
+              </div>
+            )}
           </>
         ) : (
-          <div className="k-scroll">
+          <div className="ws-scroll">
             <EmptyState
               title="选择一个文件"
               hint="从目录树打开文件，或新建一个文件开始编辑。"
               action={
-                <Button size="sm" onClick={() => void newFile()}>
+                <Btn size="sm" onClick={() => void newFile()}>
                   新建文件
-                </Button>
+                </Btn>
               }
             />
           </div>
         )}
         {/* 固定 pane 底部的提交条：dirty Badge＋提交信息＋提交按钮，滚动长文件时始终可见。 */}
-        <div
-          className="k-pane-bar"
-          style={{ borderTop: "1px solid var(--k-border)", paddingTop: "var(--k-space-2)" }}
-        >
+        <div className="ws-save" style={{ border: "1px solid var(--border)", borderRadius: "var(--r2)" }}>
           {pendingCount > 0 ? (
             <Badge tone="warn">{pendingCount} 个文件待提交</Badge>
           ) : (
             <Badge>没有待提交的更改</Badge>
           )}
-          <span className="k-muted k-small">
-            提交到 <code>{ws.branch}</code>
+          <span className="hint" style={{ flex: "none" }}>
+            提交到 <code style={{ fontFamily: "var(--font-mono)" }}>{ws.branch}</code>
           </span>
-          <Input
+          <Inp
             value={ws.commitMessage}
             onChange={(e) => ws.setCommitMessage(e.target.value)}
             placeholder="提交信息（可选，留空自动生成）"
             aria-label="提交信息"
             title="修改会存入本机草稿，在「更改」页或这里统一提交。"
-            style={{ flex: 1, minWidth: 140 }}
           />
           {pendingCount > 0 && (
-            <Button size="sm" variant="ghost" onClick={() => ws.gotoTab("changes")}>
+            <Btn size="sm" variant="ghost" onClick={() => ws.gotoTab("changes")}>
               更改明细
-            </Button>
+            </Btn>
           )}
-          <Button
+          <Btn
             size="sm"
             variant="primary"
             onClick={() => void commitProject()}
             disabled={commitBusy.busy || pendingCount === 0}
           >
             {commitBusy.busy ? "提交中…" : `提交 ${pendingCount > 0 ? `${pendingCount} 个文件` : ""}`}
-          </Button>
+          </Btn>
         </div>
       </div>
     </div>

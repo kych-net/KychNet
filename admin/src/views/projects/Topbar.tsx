@@ -1,10 +1,6 @@
 import { useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
-import { api, gitUrl, sshGitUrl, type Project } from "../../api";
-import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { Button, Select } from "@shared/ui/controls";
-import { Badge } from "@shared/ui/surfaces";
-import { Menu } from "@shared/ui/Menu";
+import { api, gitUrl, sshGitUrl, type Project } from "../../lib/api";
+import { Badge, Btn, MenuPop, Sel, useConfirm, usePrompt, useToast } from "../../ui/primitives";
 import type { BusyLock, Workspace } from "./common";
 
 export interface ProjectActions {
@@ -48,7 +44,7 @@ export function useProjectActions({
         label: "项目描述",
         initial: project.description,
         placeholder: "留空表示没有描述",
-        confirmLabel: "保存",
+        okLabel: "保存",
       });
       if (description === null) return;
       try {
@@ -80,7 +76,7 @@ export function useProjectActions({
       if (
         !(await confirm(`归档项目「${project.slug}」？归档后不再出现在列表和站点中。`, {
           title: "归档项目",
-          confirmLabel: "归档",
+          okLabel: "归档",
         }))
       ) {
         return;
@@ -121,7 +117,7 @@ export function useProjectActions({
       if (hidden) {
         const ok = await confirm(
           `隐藏项目「${project.slug}」？隐藏后仅从公开站点移除，Git / MCP / 编辑等照旧。`,
-          { title: "隐藏项目", confirmLabel: "隐藏" },
+          { title: "隐藏项目", okLabel: "隐藏" },
         );
         if (!ok) return;
       }
@@ -147,7 +143,7 @@ export function useProjectActions({
           title: "删除项目",
           label: "项目名",
           placeholder: slug,
-          confirmLabel: "永久删除",
+          okLabel: "永久删除",
         },
       );
       if (typed === null) return;
@@ -173,8 +169,8 @@ export function useProjectActions({
 }
 
 /**
- * 工作区头部（邮箱式，无独立 view-bar）：项目名 / 分支 Select / 隐藏与归档 Badge /
- * 操作 Menu 与 Tabs 合入同一 k-row，直接铺满右栏、不返回列表。
+ * 工作区头部（邮箱式，无独立 view-bar）：项目名 / 分支 Sel / 隐藏与归档 Badge /
+ * 操作菜单与 Tabs 合入同一行，直接铺满右栏、不返回列表。
  */
 export function ProjectWorkspaceHeader({
   ws,
@@ -197,38 +193,38 @@ export function ProjectWorkspaceHeader({
   }
 
   return (
-    <div className="k-row" style={{ flex: "none" }}>
+    <div className="ws-bar" style={{ flex: "none" }}>
       <h2
-        className="k-truncate"
-        style={{ fontSize: "var(--k-font-lg)" }}
+        style={{ fontSize: 17, margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
         title={selected.description || selected.slug}
       >
         {selected.slug}
       </h2>
       {selected.hidden && <Badge tone="warn">已隐藏</Badge>}
       {selected.archived_at && <Badge tone="danger">已归档</Badge>}
-      <Select
+      <Sel
         key={`topbar-branch-${ws.branchSelectKey}`}
         value={ws.branch}
         onChange={(e) => void ws.switchBranch(e.target.value)}
         aria-label="分支"
         title="切换分支"
-        style={{ width: "auto", minWidth: 140 }}
+        style={{ width: "auto", minWidth: 140, flex: "none" }}
       >
         {ws.branches.map((name) => (
           <option key={name} value={name}>
             {name}
           </option>
         ))}
-      </Select>
+      </Sel>
       <span
-        className="k-grow k-xs k-muted k-mono k-truncate"
+        className="hint"
+        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 }}
         title={`${gitUrl(selected.slug)}\n${sshGitUrl(selected.slug)}`}
       >
-        <code>{gitUrl(selected.slug)}</code>
+        <code style={{ fontFamily: "var(--font-mono)" }}>{gitUrl(selected.slug)}</code>
       </span>
       <div style={{ position: "relative", flex: "none" }}>
-        <Button
+        <Btn
           size="sm"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
@@ -236,8 +232,8 @@ export function ProjectWorkspaceHeader({
           onClick={() => setMenuOpen((value) => !value)}
         >
           {busy.busy ? "处理中…" : "操作 ▾"}
-        </Button>
-        <Menu open={menuOpen} onClose={() => setMenuOpen(false)} label="项目操作">
+        </Btn>
+        <MenuPop open={menuOpen} onClose={() => setMenuOpen(false)} label="项目操作">
           <button type="button" role="menuitem" onClick={() => run(actions.editProject)}>
             编辑信息
           </button>
@@ -258,7 +254,7 @@ export function ProjectWorkspaceHeader({
               <button
                 type="button"
                 role="menuitem"
-                className="k-danger-text"
+                className="danger"
                 onClick={() => run(actions.deleteProject)}
               >
                 永久删除…
@@ -269,7 +265,7 @@ export function ProjectWorkspaceHeader({
               归档项目…
             </button>
           )}
-        </Menu>
+        </MenuPop>
       </div>
       {tabs}
     </div>

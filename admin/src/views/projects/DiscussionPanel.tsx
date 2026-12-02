@@ -7,14 +7,9 @@ import {
   type FormEvent,
   type SetStateAction,
 } from "react";
-import { api, type Discussion, type DiscussionDetail } from "../../api";
-import { useToast } from "@shared/ui/Toast";
-import { Button, Field, Input, Textarea } from "@shared/ui/controls";
-import { Badge, Skeleton } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { Dialog } from "@shared/ui/Dialog";
-import { CommentList, formatTime, type BusyLock, type Workspace } from "./common";
+import { api, type Discussion, type DiscussionDetail } from "../../lib/api";
+import { Badge, Btn, ErrorState, Inp, Lbl, Modal, Skeleton, Txt, useToast } from "../../ui/primitives";
+import { CommentList, DataTable, formatTime, type Column, type BusyLock, type Workspace } from "./common";
 
 /** 讨论表单字段跨选项卡保留（由主视图持有）。 */
 export type DiscussionForm = { title: string; body: string; comment: string };
@@ -168,7 +163,7 @@ export function DiscussionPanel({
     {
       key: "title",
       head: "标题",
-      render: (row) => <span className="k-truncate">{row.title}</span>,
+      render: (row) => <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.title}</span>,
     },
     {
       key: "status",
@@ -182,14 +177,14 @@ export function DiscussionPanel({
       head: "评论",
       width: "70px",
       align: "right",
-      render: (row) => <span className="k-muted k-small">{row.comment_count}</span>,
+      render: (row) => <span className="hint">{row.comment_count}</span>,
     },
     {
       key: "author",
       head: "作者 / 时间",
       width: "200px",
       render: (row) => (
-        <span className="k-muted k-small">
+        <span className="hint">
           {row.author_name} · {formatTime(row.created_at)}
         </span>
       ),
@@ -199,102 +194,103 @@ export function DiscussionPanel({
   const closed = detail?.closed_at != null;
 
   return (
-    <div className="k-pane">
-      <div className="k-view-bar">
+    <div className="ws-pane">
+      <div className="ws-bar">
         <strong>讨论</strong>
-        <span className="k-grow" />
-        <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+        <Btn variant="primary" size="sm" style={{ marginLeft: "auto" }} onClick={() => setCreateOpen(true)}>
           + 新建讨论
-        </Button>
+        </Btn>
       </div>
       {listError && <ErrorState message={listError} onRetry={() => void loadDiscussions()} />}
-      <DataTable
-        columns={columns}
-        rows={discussions}
-        rowKey={(row) => row.id}
-        loading={loading}
-        empty="暂无讨论。"
-        onRowClick={(row) => void openDiscussion(row.id)}
-      />
+      <div className="ws-scroll">
+        <DataTable
+          columns={columns}
+          rows={discussions}
+          rowKey={(row) => row.id}
+          loading={loading}
+          empty="暂无讨论。"
+          onRowClick={(row) => void openDiscussion(row.id)}
+        />
+      </div>
 
-      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} label="新建讨论">
-        <form className="k-stack" style={{ gap: "var(--k-space-3)" }} onSubmit={createDiscussion}>
-          <h3 className="k-dialog-title">新建讨论</h3>
-          <Field label="标题">
-            <Input
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} label="新建讨论">
+        <form style={{ display: "grid", gap: 12 }} onSubmit={createDiscussion}>
+          <h3 className="modal-title" style={{ margin: 0 }}>新建讨论</h3>
+          <Lbl label="标题">
+            <Inp
               value={form.title}
               onChange={(e) => setForm((current) => ({ ...current, title: e.target.value }))}
               required
             />
-          </Field>
-          <Field label="正文">
-            <Textarea
+          </Lbl>
+          <Lbl label="正文">
+            <Txt
               value={form.body}
               onChange={(e) => setForm((current) => ({ ...current, body: e.target.value }))}
               rows={4}
             />
-          </Field>
-          <div className="k-dialog-actions">
-            <Button onClick={() => setCreateOpen(false)}>取消</Button>
-            <Button
+          </Lbl>
+          <div className="modal-acts">
+            <Btn onClick={() => setCreateOpen(false)}>取消</Btn>
+            <Btn
               variant="primary"
               type="submit"
               disabled={createBusy.busy || !form.title.trim() || !form.body.trim()}
             >
               {createBusy.busy ? "创建中…" : "创建"}
-            </Button>
+            </Btn>
           </div>
         </form>
-      </Dialog>
+      </Modal>
 
-      <Dialog open={openId !== null} onClose={closeDetail} label="讨论详情" wide>
+      <Modal open={openId !== null} onClose={closeDetail} label="讨论详情" wide>
         {detailError && <ErrorState message={detailError} />}
         {!detail && !detailError && <Skeleton rows={5} />}
         {detail && (
           <>
-            <div className="k-spread">
-              <h3 className="k-dialog-title">{detail.title}</h3>
+            <div className="spread">
+              <h3 className="modal-title" style={{ margin: 0 }}>{detail.title}</h3>
               {closed ? <Badge>已关闭</Badge> : <Badge tone="ok">进行中</Badge>}
             </div>
-            <p className="k-muted k-small">
+            <p className="hint">
               {detail.author_name} · {formatTime(detail.created_at)}
               {detail.closed_at ? ` · 关闭于 ${formatTime(detail.closed_at)}` : ""}
             </p>
-            <p className="k-small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            <p style={{ fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: 0 }}>
               {detail.body}
             </p>
-            <div className="k-row">
-              <Button
+            <div className="row" style={{ display: "flex", gap: 8 }}>
+              <Btn
                 onClick={() => void closeDiscussion()}
                 disabled={actionBusy.busy || closed}
               >
                 {actionBusy.busy ? "关闭中…" : "关闭讨论"}
-              </Button>
+              </Btn>
             </div>
-            <h4>评论</h4>
+            <h4 style={{ margin: "8px 0 0" }}>评论</h4>
             <CommentList comments={detail.comments} />
-            <form className="k-stack" style={{ gap: "var(--k-space-2)" }} onSubmit={commentDiscussion}>
-              <Textarea
+            <form style={{ display: "grid", gap: 8 }} onSubmit={commentDiscussion}>
+              <Txt
                 value={form.comment}
                 onChange={(e) => setForm((current) => ({ ...current, comment: e.target.value }))}
                 rows={3}
                 placeholder={closed ? "讨论已关闭" : "发表评论"}
                 disabled={closed}
               />
-              <div className="k-dialog-actions">
-                <Button onClick={closeDetail}>关闭详情</Button>
-                <Button
+              <div className="modal-acts">
+                <Btn onClick={closeDetail}>关闭详情</Btn>
+                <Btn
                   variant="primary"
                   type="submit"
                   disabled={commentBusy.busy || closed || !form.comment.trim()}
                 >
                   {commentBusy.busy ? "发表中…" : "发表评论"}
-                </Button>
+                </Btn>
               </div>
             </form>
           </>
         )}
-      </Dialog>
+      </Modal>
     </div>
   );
 }

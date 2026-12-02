@@ -1,14 +1,10 @@
 import { useState, type FormEvent } from "react";
-import { api, LogEntry, LogsResponse } from "../api";
-import { useResource } from "@shared/hooks/useResource";
-import { usePolling } from "@shared/hooks/useMediaQuery";
-import { useToast } from "@shared/ui/Toast";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { Button, Checkbox, Field, Input, Select } from "@shared/ui/controls";
-import { Badge } from "@shared/ui/surfaces";
+import { api, type LogEntry, type LogsResponse } from "../lib/api";
+import { useResource } from "../hooks/useResource";
+import { Badge, Btn, Ck, ErrorState, Inp, Lbl, Sel, useToast } from "../ui/primitives";
+import { Table, usePolling, type Column } from "./common";
 
-const SERVICES = [
+const SERVICES: [string, string][] = [
   ["all", "全部服务"],
   ["kych-net.service", "网站后端"],
   ["kych-net-deploy-api.service", "部署批准 API"],
@@ -19,7 +15,7 @@ const SERVICES = [
   ["ssh.service", "SSH"],
 ];
 const SERVICE_LABELS: Record<string, string> = Object.fromEntries(SERVICES);
-const LEVELS = [
+const LEVELS: [string, string][] = [
   ["debug", "调试及以上"], ["info", "信息及以上"], ["notice", "通知及以上"],
   ["warning", "警告及以上"], ["err", "错误及以上"], ["crit", "严重及以上"], ["alert", "警报及以上"], ["emerg", "紧急"],
 ];
@@ -39,13 +35,13 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function priorityTone(priority: string): "danger" | "warn" | "neutral" {
+function priorityTone(priority: string): "danger" | "warn" | "" {
   if (priority === "emerg" || priority === "alert" || priority === "crit" || priority === "err") return "danger";
   if (priority === "warning") return "warn";
-  return "neutral";
+  return "";
 }
 
-export function LogsView() {
+export function Logs() {
   const [service, setService] = useState("all");
   const [level, setLevel] = useState("info");
   const [hours, setHours] = useState(24);
@@ -103,12 +99,12 @@ export function LogsView() {
     rowId: `${index}-${entry.timestamp}-${entry.service}`,
   }));
   const columns: Column<Row>[] = [
-    { key: "time", head: "时间", width: "160px", render: (e) => <span className="k-small">{formatTime(e.timestamp)}</span> },
+    { key: "time", head: "时间", width: "160px", render: (e) => <span style={{ fontSize: 13 }}>{formatTime(e.timestamp)}</span> },
     {
       key: "service",
       head: "来源",
       width: "130px",
-      render: (e) => <span className="k-small">{SERVICE_LABELS[e.service] ?? e.service}</span>,
+      render: (e) => <span style={{ fontSize: 13 }}>{SERVICE_LABELS[e.service] ?? e.service}</span>,
     },
     {
       key: "level",
@@ -120,11 +116,11 @@ export function LogsView() {
       key: "message",
       head: "内容",
       render: (e) => (
-        <div className="k-stack" style={{ gap: 2 }}>
-          <span className="k-mono k-small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+        <div style={{ display: "grid", gap: 2 }}>
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {e.message}
           </span>
-          {e.request_id && <code className="k-xs k-faint">请求 ID：{e.request_id}</code>}
+          {e.request_id && <code style={{ fontSize: 11, color: "var(--faint)" }}>请求 ID：{e.request_id}</code>}
         </div>
       ),
     },
@@ -134,71 +130,58 @@ export function LogsView() {
       align: "right",
       width: "70px",
       render: (e) => (
-        <Button size="sm" variant="ghost" onClick={() => void copy(e)}>复制</Button>
+        <Btn size="sm" variant="ghost" onClick={() => void copy(e)}>复制</Btn>
       ),
     },
   ];
 
   return (
-    <div className="k-view">
-      <form className="k-view-bar" onSubmit={submit}>
-        <Field label="日志来源">
-          <Select value={service} onChange={(event) => setService(event.target.value)}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+      <form className="row" onSubmit={submit} style={{ flex: "none" }}>
+        <Lbl label="日志来源">
+          <Sel value={service} onChange={(e) => setService(e.target.value)} style={{ width: 170 }}>
             {SERVICES.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </Select>
-        </Field>
-        <Field label="级别">
-          <Select value={level} onChange={(event) => setLevel(event.target.value)}>
+          </Sel>
+        </Lbl>
+        <Lbl label="级别">
+          <Sel value={level} onChange={(e) => setLevel(e.target.value)} style={{ width: 130 }}>
             {LEVELS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </Select>
-        </Field>
-        <Field label="时间范围">
-          <Select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
+          </Sel>
+        </Lbl>
+        <Lbl label="时间范围">
+          <Sel value={hours} onChange={(e) => setHours(Number(e.target.value))} style={{ width: 130 }}>
             <option value={1}>最近 1 小时</option>
             <option value={24}>最近 24 小时</option>
             <option value={168}>最近 7 天</option>
-          </Select>
-        </Field>
-        <div className="k-grow" style={{ minWidth: 180 }}>
-          <Field label="关键词">
-            <Input
-              value={keyword}
-              maxLength={100}
-              onChange={(event) => setKeyword(event.target.value)}
-              placeholder="服务名、请求 ID 或日志内容"
-            />
-          </Field>
+          </Sel>
+        </Lbl>
+        <div className="grow" style={{ minWidth: 180 }}>
+          <Lbl label="关键词">
+            <Inp value={keyword} maxLength={100} onChange={(e) => setKeyword(e.target.value)}
+              placeholder="服务名、请求 ID 或日志内容" />
+          </Lbl>
         </div>
-        <Button variant="primary" type="submit" disabled={loading}>
+        <Btn variant="primary" type="submit" disabled={loading}>
           {loading ? "查询中…" : "查询"}
-        </Button>
+        </Btn>
       </form>
-      <div className="k-view-bar">
-        <Checkbox
-          label="每 15 秒刷新"
-          checked={autoRefresh}
-          onChange={(event) => setAutoRefresh(event.target.checked)}
-        />
-        <span className="k-small k-faint">
+      <div className="row" style={{ flex: "none" }}>
+        <Ck label="每 15 秒刷新" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
+        <span style={{ color: "var(--faint)", fontSize: 11 }}>
           {result ? `${result.items.length} 条 · 最多显示 500 条` : "正在加载…"}
         </span>
         {result?.retention_hint && (
-          <span className="k-xs k-faint">保留策略：{result.retention_hint}</span>
+          <span style={{ color: "var(--faint)", fontSize: 11 }}>保留策略：{result.retention_hint}</span>
         )}
-        <span className="k-grow" />
-        <Button size="sm" onClick={() => logs.refresh()} disabled={loading}>刷新</Button>
-        <Button size="sm" onClick={exportLogs} disabled={!result || result.items.length === 0}>
+        <span className="grow" />
+        <Btn size="sm" onClick={() => logs.refresh()} disabled={loading}>刷新</Btn>
+        <Btn size="sm" onClick={exportLogs} disabled={!result || result.items.length === 0}>
           导出筛选结果
-        </Button>
+        </Btn>
       </div>
       {logs.error && <ErrorState message={logs.error} onRetry={logs.retry} />}
-      <DataTable
-        columns={columns}
-        rows={rows}
-        rowKey={(e) => e.rowId}
-        loading={loading}
-        empty="当前筛选条件下没有日志。"
-      />
+      <Table columns={columns} rows={rows} rowKey={(e) => e.rowId} loading={loading}
+        empty="当前筛选条件下没有日志。" />
     </div>
   );
 }

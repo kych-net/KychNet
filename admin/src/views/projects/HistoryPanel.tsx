@@ -1,20 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, type CommitDetail, type CommitSummary } from "../../api";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { Button } from "@shared/ui/controls";
-import { Badge, Skeleton } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { Dialog } from "@shared/ui/Dialog";
-import {
-  COMMIT_PAGE,
-  DiffView,
-  firstLine,
-  formatTime,
-  type BusyLock,
-  type Workspace,
-} from "./common";
+import { api, type CommitDetail, type CommitSummary } from "../../lib/api";
+import { Badge, Btn, ErrorState, Modal, Skeleton, useConfirm, useToast } from "../../ui/primitives";
+import { COMMIT_PAGE, DataTable, DiffView, firstLine, formatTime, type Column, type BusyLock, type Workspace } from "./common";
 
 /** 历史页：提交 DataTable＋加载更多＋详情 Dialog（含还原）。 */
 export function HistoryPanel({
@@ -119,7 +106,7 @@ export function HistoryPanel({
       if (
         !(await confirm(`在 ${targetBranch} 上反向应用提交 ${short}？`, {
           title: "反向应用提交",
-          confirmLabel: "反向应用",
+          okLabel: "反向应用",
           danger: true,
         }))
       ) {
@@ -149,25 +136,25 @@ export function HistoryPanel({
     {
       key: "message",
       head: "提交信息",
-      render: (row) => <span className="k-truncate">{firstLine(row.message)}</span>,
+      render: (row) => <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{firstLine(row.message)}</span>,
     },
     {
       key: "oid",
       head: "提交",
       width: "100px",
-      render: (row) => <code className="k-small k-muted">{row.oid.slice(0, 8)}</code>,
+      render: (row) => <code style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--muted)" }}>{row.oid.slice(0, 8)}</code>,
     },
     {
       key: "author",
       head: "作者",
       width: "140px",
-      render: (row) => <span className="k-muted k-small">{row.author_name}</span>,
+      render: (row) => <span className="hint">{row.author_name}</span>,
     },
     {
       key: "time",
       head: "时间",
       width: "170px",
-      render: (row) => <span className="k-muted k-small">{formatTime(row.committed_at)}</span>,
+      render: (row) => <span className="hint">{formatTime(row.committed_at)}</span>,
     },
   ];
 
@@ -175,72 +162,72 @@ export function HistoryPanel({
     commits.length > 0 && commits.length === offset && commits.length % COMMIT_PAGE === 0;
 
   return (
-    <div className="k-pane">
+    <div className="ws-pane">
       {listError && <ErrorState message={listError} onRetry={() => void loadCommits()} />}
-      <DataTable
-        columns={columns}
-        rows={commits}
-        rowKey={(row) => row.oid}
-        loading={loading}
-        empty="暂无提交。"
-        onRowClick={(row) => void openCommit(row.oid)}
-      />
+      <div className="ws-scroll">
+        <DataTable
+          columns={columns}
+          rows={commits}
+          rowKey={(row) => row.oid}
+          loading={loading}
+          empty="暂无提交。"
+          onRowClick={(row) => void openCommit(row.oid)}
+        />
+      </div>
       {/* 加载更多固定在底部：滚到列表末端即可继续翻页。 */}
       {hasMore && (
-        <div
-          className="k-pane-bar"
-          style={{ borderTop: "1px solid var(--k-border)", paddingTop: "var(--k-space-2)" }}
-        >
-          <span className="k-muted k-small">已加载 {commits.length} 条提交</span>
-          <span className="k-grow" />
-          <Button
+        <div className="ws-bar" style={{ borderTop: "1px solid var(--border)", paddingTop: 8 }}>
+          <span className="hint">已加载 {commits.length} 条提交</span>
+          <span style={{ marginLeft: "auto" }} />
+          <Btn
             onClick={() => void loadMoreBusy.run(() => loadCommits(true))}
             disabled={loadMoreBusy.busy}
           >
             {loadMoreBusy.busy ? "加载中…" : "加载更多"}
-          </Button>
+          </Btn>
         </div>
       )}
 
-      <Dialog open={openOid !== null} onClose={closeDetail} label="提交详情" wide>
+      <Modal open={openOid !== null} onClose={closeDetail} label="提交详情" wide>
         {detailError && <ErrorState message={detailError} />}
         {!detail && !detailError && <Skeleton rows={5} />}
         {detail && (
           <>
-            <div className="k-spread">
-              <h3 className="k-dialog-title">{firstLine(detail.message)}</h3>
+            <div className="spread">
+              <h3 className="modal-title" style={{ margin: 0 }}>{firstLine(detail.message)}</h3>
               <Badge>{detail.oid.slice(0, 8)}</Badge>
             </div>
-            <p className="k-muted k-small">
+            <p className="hint">
               {detail.author_name} · {formatTime(detail.committed_at)} · 父提交{" "}
               {detail.parent_oid ? detail.parent_oid.slice(0, 8) : "无（根提交）"}
             </p>
             <pre
-              className="k-mono k-small"
               style={{
                 margin: 0,
                 padding: "10px 12px",
-                background: "var(--k-surface-2)",
-                borderRadius: "var(--k-r-md)",
+                background: "var(--panel2)",
+                borderRadius: "var(--r)",
                 whiteSpace: "pre-wrap",
                 overflowWrap: "anywhere",
+                fontFamily: "var(--font-mono)",
+                fontSize: 12.5,
               }}
             >
               {detail.message}
             </pre>
-            <div className="k-row">
-              <Button onClick={() => void revertCommit()} disabled={revertBusy.busy}>
+            <div className="row">
+              <Btn onClick={() => void revertCommit()} disabled={revertBusy.busy}>
                 {revertBusy.busy ? "还原中…" : "还原此提交"}
-              </Button>
+              </Btn>
             </div>
-            <h4>文件差异</h4>
+            <h4 style={{ margin: "8px 0 0" }}>文件差异</h4>
             <DiffView files={detail.files} />
-            <div className="k-dialog-actions">
-              <Button onClick={closeDetail}>关闭</Button>
+            <div className="modal-acts">
+              <Btn onClick={closeDetail}>关闭</Btn>
             </div>
           </>
         )}
-      </Dialog>
+      </Modal>
     </div>
   );
 }

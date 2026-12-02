@@ -1,8 +1,6 @@
-import { editorPath, type ContentSummary } from "../../api";
-import { Badge } from "@shared/ui/surfaces";
-import { Button } from "@shared/ui/controls";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { ErrorState } from "@shared/ui/States";
+import { editorPath, type ContentSummary } from "../../lib/api";
+import { Badge, Btn, ErrorState } from "../../ui/primitives";
+import { Table, type Column } from "../common";
 import { formatLabel } from "./helpers";
 
 type Props = {
@@ -15,13 +13,13 @@ type Props = {
   onClose: () => void;
 };
 
-/** 全站内容清单（Dialog 内满高 pane）：DataTable 内滚 + sticky 表头；主页不可删除。 */
+/** 全站内容清单（Dialog 内满高 pane）：Table 内滚 + sticky 表头；主页不可删除。 */
 export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onClose }: Props) {
   const columns: Column<ContentSummary>[] = [
     {
       key: "path",
       head: "路径",
-      render: (item) => <span className="k-mono k-small">{editorPath(item)}</span>,
+      render: (item) => <code style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>{editorPath(item)}</code>,
     },
     {
       key: "format",
@@ -41,16 +39,16 @@ export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onC
       head: "操作",
       width: "170px",
       render: (item) => (
-        <div className="k-row-tight">
-          <Button size="sm" onClick={() => onEdit(item)}>
+        <div className="row-tight">
+          <Btn size="sm" onClick={() => onEdit(item)}>
             编辑
-          </Button>
+          </Btn>
           {item.slug === "index.html" ? (
-            <span className="k-xs k-faint">主页不可删除</span>
+            <span className="hint" style={{ fontSize: 12 }}>主页不可删除</span>
           ) : (
-            <Button size="sm" variant="danger" onClick={() => onRemove(item.id, editorPath(item))}>
+            <Btn size="sm" variant="danger" onClick={() => onRemove(item.id, editorPath(item))}>
               删除
-            </Button>
+            </Btn>
           )}
         </div>
       ),
@@ -58,30 +56,32 @@ export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onC
   ];
 
   return (
-    <section className="k-pane kc-fill">
-      <div className="k-pane-bar k-spread">
+    <section className="ws-pane" aria-label="全部内容">
+      <div className="ws-bar">
         <strong>全部内容（{items.length}）</strong>
-        <div className="k-row-tight">
+        <div className="row-tight" style={{ marginLeft: "auto" }}>
           {error && items.length > 0 && (
-            <Button size="sm" onClick={onRetry}>
+            <Btn size="sm" onClick={onRetry}>
               刷新
-            </Button>
+            </Btn>
           )}
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Btn size="sm" variant="ghost" onClick={onClose}>
             关闭
-          </Button>
+          </Btn>
         </div>
       </div>
       {error && items.length === 0 ? (
         <ErrorState message={error} onRetry={onRetry} />
       ) : (
-        <DataTable
-          columns={columns}
-          rows={items}
-          rowKey={(item) => item.id}
-          loading={loading}
-          empty="还没有内容：在编辑器填写路径与正文即可创建第一篇。"
-        />
+        <div className="ws-scroll">
+          <Table
+            columns={columns}
+            rows={items}
+            rowKey={(item) => item.id}
+            loading={loading}
+            empty="还没有内容：在编辑器填写路径与正文即可创建第一篇。"
+          />
+        </div>
       )}
     </section>
   );

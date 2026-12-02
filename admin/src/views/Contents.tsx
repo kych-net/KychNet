@@ -1,20 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
-import { api, type ContentSummary } from "../api";
-import { useResource } from "@shared/hooks/useResource";
-import { useMediaQuery } from "@shared/hooks/useMediaQuery";
-import { useToast } from "@shared/ui/Toast";
-import { Tabs } from "@shared/ui/Tabs";
-import { Dialog } from "@shared/ui/Dialog";
-import { useSaveShortcut } from "../hooks/useSaveShortcut";
+import { api, type ContentSummary } from "../lib/api";
+import { useResource } from "../hooks/useResource";
+import { useMediaQuery, useSaveShortcut } from "./projects/hooks";
+import { Modal, Tabs, useToast } from "../ui/primitives";
 import { supportsPreview } from "./contents/helpers";
-import { useEditorSession } from "./contents/useEditorSession";
+import { useContentSession } from "./contentsSession";
 import { TreePane } from "./contents/TreePane";
 import { EditorPane } from "./contents/EditorPane";
 import { PreviewPane } from "./contents/PreviewPane";
 import { ListPane } from "./contents/ListPane";
 import { HistoryPane } from "./contents/HistoryPane";
-import "./contents/contents.css";
 
 type Pane = "tree" | "edit" | "preview";
 
@@ -26,11 +22,11 @@ const PANES: { key: Pane; label: string }[] = [
 
 /**
  * 内容视图：零页面滚动的满高工作区（编辑器最大化）。
- * 宽屏三栏（树 / 编辑 / 预览），<=1100px 预览收进 Dialog，
- * <=860px 用选项卡在三块之间切换（编辑态合入编辑区顶部元数据行右侧）；
- * 全站清单与版本历史走 Dialog 内滚。编辑会话的守卫与代际语义全部集中在 useEditorSession。
+ * 宽屏三栏（树 / 编辑 / 预览），≤1100px 预览收进 Dialog，
+ * ≤860px 用选项卡在三块之间切换；全站清单与版本历史走 Dialog 内滚。
+ * 编辑会话的守卫与代际语义全部集中在 contentsSession。
  */
-export function ContentsView({
+export function Contents({
   initialPageId,
   onInitialConsumed,
 }: {
@@ -40,7 +36,7 @@ export function ContentsView({
 }) {
   const toast = useToast();
   const list = useResource(() => api.contentSummaries().then((result) => result.items));
-  const session = useEditorSession(list.refresh);
+  const session = useContentSession(list.refresh);
   const narrow = useMediaQuery("(max-width: 860px)");
   const medium = useMediaQuery("(max-width: 1100px)");
   const [pane, setPane] = useState<Pane>("edit");
@@ -62,7 +58,7 @@ export function ContentsView({
     if (!initialPageId || deepLinkDone.current || list.loading || list.error) return;
     deepLinkDone.current = true;
     onInitialConsumed?.();
-    const found = (list.data ?? []).find((item) => item.id === initialPageId);
+    const found = (list.data ?? []).find((item: ContentSummary) => item.id === initialPageId);
     if (found) {
       void session.edit(found);
     } else {
@@ -145,68 +141,56 @@ export function ContentsView({
   // Dialog 关闭时子面板不挂载：请求与在途动作随卸载被代际守卫作废。
   const dialogs = (
     <>
-      <Dialog open={listOpen} onClose={() => setListOpen(false)} label="全部内容" wide>
-        <div className="kc-dialog-fill">
-          <ListPane
-            items={items}
-            loading={list.loading}
-            error={list.error}
-            onRetry={list.retry}
-            onEdit={(item) => {
-              setListOpen(false);
-              editFromTree(item);
-            }}
-            onRemove={(id, label) => void session.remove(id, label)}
-            onClose={() => setListOpen(false)}
-          />
-        </div>
-      </Dialog>
-      <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} label="版本历史" wide>
-        <div className="kc-dialog-fill">
-          <HistoryPane
-            contentId={session.contentId}
-            refreshKey={session.historyKey}
-            beforeRevert={session.discardOk}
-            onReverted={session.handleReverted}
-            onClose={() => setHistoryOpen(false)}
-          />
-        </div>
-      </Dialog>
+      <Modal open={listOpen} onClose={() => setListOpen(false)} label="全部内容" wide>
+        <ListPane
+          items={items}
+          loading={list.loading}
+          error={list.error}
+          onRetry={list.retry}
+          onEdit={(item) => {
+            setListOpen(false);
+            editFromTree(item);
+          }}
+          onRemove={(id, label) => void session.remove(id, label)}
+          onClose={() => setListOpen(false)}
+        />
+      </Modal>
+      <Modal open={historyOpen} onClose={() => setHistoryOpen(false)} label="版本历史" wide>
+        <HistoryPane
+          contentId={session.contentId}
+          refreshKey={session.historyKey}
+          beforeRevert={session.discardOk}
+          onReverted={session.handleReverted}
+          onClose={() => setHistoryOpen(false)}
+        />
+      </Modal>
       {medium && !narrow && (
-        <Dialog
+        <Modal
           open={previewDialog && previewSupported}
           onClose={() => setPreviewDialog(false)}
           label="实时预览"
           wide
         >
-          <div className="kc-dialog-fill">
-            <PreviewPane
-              body={session.body}
-              format={session.format}
-              editorView={editorView}
-              onClose={() => setPreviewDialog(false)}
-            />
-          </div>
-        </Dialog>
+          <PreviewPane
+            body={session.body}
+            format={session.format}
+            editorView={editorView}
+            onClose={() => setPreviewDialog(false)}
+          />
+        </Modal>
       )}
     </>
   );
 
   if (narrow) {
     return (
-      <div className="k-view">
+      <div className="ws">
         {/* 编辑态的选项卡已合入编辑区顶部行；树/预览态保留切换行，
             否则切出去就回不到编辑器。 */}
         {pane !== "edit" && (
-          <div className="k-view-bar">
-            <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
-          </div>
+          <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
         )}
-        <div
-          role="tabpanel"
-          className="k-panes"
-          aria-label={PANES.find((item) => item.key === pane)?.label}
-        >
+        <div className="ws-body" role="tabpanel" aria-label={PANES.find((item) => item.key === pane)?.label}>
           {pane === "tree" && tree}
           {pane === "edit" && editor}
           {pane === "preview" && preview}
@@ -217,8 +201,8 @@ export function ContentsView({
   }
 
   return (
-    <div className="k-view">
-      <div className={previewColumn ? "k-split-3" : "k-split-3 kc-cols-2"}>
+    <div className="ws">
+      <div className={`ws-body cnt-split${previewColumn ? "" : " cnt-cols-2"}`}>
         {tree}
         {editor}
         {previewColumn && preview}

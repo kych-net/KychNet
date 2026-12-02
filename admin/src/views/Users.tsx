@@ -1,15 +1,11 @@
 import { useState } from "react";
-import { api, User } from "../api";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useResource } from "@shared/hooks/useResource";
-import { useToast } from "@shared/ui/Toast";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { Button } from "@shared/ui/controls";
-import { Badge } from "@shared/ui/surfaces";
+import { api, type User } from "../lib/api";
+import { useResource } from "../hooks/useResource";
+import { Badge, Btn, ErrorState, useConfirm, useToast } from "../ui/primitives";
+import { Table, errMsg, type Column } from "./common";
 
-export function UsersView() {
-  const users = useResource<User[]>(() => api.users().then((result) => result.items));
+export function Users() {
+  const users = useResource<User[]>(() => api.users().then((r) => r.items));
   const toast = useToast();
   const confirm = useConfirm();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -20,7 +16,7 @@ export function UsersView() {
       !target.disabled &&
       !(await confirm(`禁用用户「${target.username}」？该用户将立即无法登录。`, {
         title: "禁用用户",
-        confirmLabel: "禁用",
+        okLabel: "禁用",
         danger: true,
       }))
     ) {
@@ -32,7 +28,7 @@ export function UsersView() {
       toast(target.disabled ? `已启用「${target.username}」` : `已禁用「${target.username}」`, "ok");
       users.refresh();
     } catch (e) {
-      toast((e as Error).message, "danger");
+      toast(errMsg(e), "danger");
     } finally {
       setBusyId(null);
     }
@@ -54,27 +50,30 @@ export function UsersView() {
       key: "actions",
       head: "操作",
       align: "right",
+      width: "90px",
       render: (u) => (
-        <Button
+        <Btn
           size="sm"
-          variant={u.disabled ? "outline" : "danger"}
+          variant={u.disabled ? "default" : "danger"}
           onClick={() => void toggle(u)}
           disabled={busyId === u.id}
         >
           {busyId === u.id ? "处理中…" : u.disabled ? "启用" : "禁用"}
-        </Button>
+        </Btn>
       ),
     },
   ];
 
   return (
-    <div className="k-view">
-      <div className="k-view-bar">
-        <h2 style={{ fontSize: "var(--k-font-lg)" }}>账号列表</h2>
-        <Badge>{(users.data ?? []).length}</Badge>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+      <div className="spread" style={{ flex: "none" }}>
+        <div className="row-tight">
+          <h2 className="card-title" style={{ margin: 0, fontSize: 16 }}>账号列表</h2>
+          <Badge>{(users.data ?? []).length}</Badge>
+        </div>
       </div>
       {users.error && <ErrorState message={users.error} onRetry={users.retry} />}
-      <DataTable
+      <Table
         columns={columns}
         rows={users.data ?? []}
         rowKey={(u) => u.id}

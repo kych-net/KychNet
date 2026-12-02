@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { marked } from "marked";
-import { api, type ContentFormat } from "../../api";
-import { Badge, EmptyState } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { Button } from "@shared/ui/controls";
+import { api, type ContentFormat } from "../../lib/api";
+import { Badge, Btn, EmptyState, ErrorState } from "../../ui/primitives";
 import { formatLabel, normalizeHeading, previewDocument, stripPreviewHeader, supportsPreview } from "./helpers";
 
 type Props = {
@@ -15,7 +13,7 @@ type Props = {
   onClose?: () => void;
 };
 
-/** 右栏实时预览 pane：防抖渲染 + 编辑器→预览滚动同步。只在需要时挂载。 */
+/** 实时预览 pane：防抖渲染 + 编辑器→预览滚动同步。只在需要时挂载。 */
 export function PreviewPane({ body, format, editorView, onClose }: Props) {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
@@ -44,7 +42,7 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
             html = source;
           } else if (/\$|\\\(|\\\[/.test(source)) {
             // 只有正文出现公式标记时才加载 Temml（约 200 KB），结果仍是 MathML，与线上一致。
-            const { embedLatexMath } = await import("../../components/markdownMath");
+            const { embedLatexMath } = await import("../../lib/markdownMath");
             if (cancelled) return;
             html = marked.parse(embedLatexMath(source), { async: false, gfm: true, breaks: false }) as string;
           } else {
@@ -202,11 +200,11 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
 
   if (!previewSupported) {
     return (
-      <section className="k-pane kc-pane-card kc-fill">
-        <div className="k-pane-bar k-spread">
+      <section className="ws-pane" aria-label="预览">
+        <div className="ws-bar">
           <strong>预览</strong>
           {onClose && (
-            <Button size="sm" variant="ghost" onClick={onClose}>关闭</Button>
+            <Btn size="sm" variant="ghost" onClick={onClose} style={{ marginLeft: "auto" }}>关闭</Btn>
           )}
         </div>
         <EmptyState
@@ -217,30 +215,28 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
     );
   }
   return (
-    <section className="k-pane kc-pane-card kc-fill">
-      <div className="k-pane-bar k-spread">
-        <span className="k-row-tight">
+    <section className="ws-pane" aria-label="预览">
+      <div className="ws-bar">
+        <span className="row-tight">
           <strong>预览</strong>
           {previewLoading ? <Badge tone="accent">渲染中…</Badge> : <Badge>{formatLabel(format)}</Badge>}
         </span>
         {onClose && (
-          <Button size="sm" variant="ghost" onClick={onClose}>关闭</Button>
+          <Btn size="sm" variant="ghost" onClick={onClose} style={{ marginLeft: "auto" }}>关闭</Btn>
         )}
       </div>
       {previewError ? (
-        <div className="k-scroll k-scroll-y">
+        <div className="ws-scroll">
           <ErrorState message={previewError} />
         </div>
       ) : (
-        <div className="k-scroll kc-preview-body">
-          <iframe
-            ref={frameRef}
-            className="kc-preview-frame"
-            title="内容预览"
-            sandbox="allow-same-origin"
-            srcDoc={previewDocument(previewHtml)}
-          />
-        </div>
+        <iframe
+          ref={frameRef}
+          className="cnt-preview-frame"
+          title="内容预览"
+          sandbox="allow-same-origin"
+          srcDoc={previewDocument(previewHtml)}
+        />
       )}
     </section>
   );

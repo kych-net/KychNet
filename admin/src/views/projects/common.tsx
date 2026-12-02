@@ -1,11 +1,11 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { Project, ProjectDirItem, ProjectFile, PrFileDiff, PullRequest } from "../../api";
-import type { ChangeMap } from "@shared/lib/drafts";
-import type { useBusy } from "@shared/hooks/useBusy";
-import { Badge } from "@shared/ui/surfaces";
+import type { CSSProperties, Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
+import type { Project, ProjectDirItem, ProjectFile, PrFileDiff, PullRequest } from "../../lib/api";
+import type { ChangeMap } from "../../lib/drafts";
+import { Badge, Skeleton } from "../../ui/primitives";
+import type { BusyLock } from "./hooks";
 
-/** useBusy 返回的锁：busy 供按钮禁用，run 防连点。 */
-export type BusyLock = ReturnType<typeof useBusy>;
+export type { BusyLock } from "./hooks";
+
 /** 代际守卫 ref：异步响应回来比对，不一致就丢弃。 */
 export type GenRef = MutableRefObject<number>;
 
@@ -66,6 +66,7 @@ export type Workspace = {
   refreshProjects: () => void;
   switchBranch: (next: string) => Promise<void>;
   setBranches: Dispatch<SetStateAction<string[]>>;
+  /** 同步分支名：state 与 branchRef 一起更新（当前分支被删后回默认分支用）。 */
   setBranch: (value: string) => void;
   openFile: (path: string) => Promise<void>;
   closeEditor: () => void;
@@ -81,10 +82,10 @@ export const PR_STATUS_LABEL: Record<PullRequest["status"], string> = {
   closed: "已关闭",
 };
 
-export const PR_STATUS_TONE: Record<PullRequest["status"], "ok" | "accent" | "neutral"> = {
+export const PR_STATUS_TONE: Record<PullRequest["status"], "ok" | "accent" | ""> = {
   open: "ok",
   merged: "accent",
-  closed: "neutral",
+  closed: "",
 };
 
 export const CHANGE_KIND_LABEL: Record<"add" | "modify" | "delete", string> = {
@@ -107,49 +108,52 @@ export function firstLine(value: string): string {
   return value.split("\n")[0] || "(无提交信息)";
 }
 
-/** PR / 提交 / 分支对比共用的行级差异展示（k- token 内联样式，无旧 class）。 */
+const ellipsis: CSSProperties = {
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  minWidth: 0,
+};
+
+/** PR / 提交 / 分支对比共用的行级差异展示。 */
 export function DiffView({ files }: { files: PrFileDiff[] }) {
   if (files.length === 0) {
-    return <p className="k-muted k-small">没有文件差异。</p>;
+    return <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>没有文件差异。</p>;
   }
   return (
-    <div className="k-stack" style={{ gap: "var(--k-space-3)" }}>
+    <div style={{ display: "grid", gap: 12 }}>
       {files.map((file) => (
         <div
           key={file.path}
-          style={{
-            border: "1px solid var(--k-border)",
-            borderRadius: "var(--k-r-md)",
-            overflow: "hidden",
-          }}
+          style={{ border: "1px solid var(--border)", borderRadius: "var(--r)", overflow: "hidden", background: "var(--panel)" }}
         >
-          <div
-            className="k-spread"
-            style={{ padding: "8px 12px", background: "var(--k-surface-2)" }}
-          >
-            <span className="k-row-tight" style={{ minWidth: 0 }}>
+          <div className="spread" style={{ padding: "8px 12px", background: "var(--panel2)", fontSize: 13 }}>
+            <span className="row-tight" style={{ minWidth: 0 }}>
               <Badge tone={CHANGE_KIND_TONE[file.status]}>{CHANGE_KIND_LABEL[file.status]}</Badge>
-              <code className="k-small k-truncate">{file.path}</code>
+              <code style={{ fontFamily: "var(--font-mono)", fontSize: 12, ...ellipsis }}>{file.path}</code>
             </span>
-            <span className="k-small k-mono">
-              <span style={{ color: "var(--k-ok)" }}>+{file.additions}</span>{" "}
-              <span style={{ color: "var(--k-danger)" }}>-{file.deletions}</span>
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, flex: "none" }}>
+              <span style={{ color: "var(--ok)" }}>+{file.additions}</span>{" "}
+              <span style={{ color: "var(--danger)" }}>-{file.deletions}</span>
             </span>
           </div>
           {file.truncated ? (
-            <p className="k-muted k-small" style={{ padding: "8px 12px" }}>
+            <p style={{ color: "var(--muted)", fontSize: 13, margin: 0, padding: "8px 12px" }}>
               文件过大或不是文本，未显示行级差异。
             </p>
           ) : file.hunks.length === 0 ? (
-            <p className="k-muted k-small" style={{ padding: "8px 12px" }}>
-              没有可见的行级变化。
-            </p>
+            <p style={{ color: "var(--muted)", fontSize: 13, margin: 0, padding: "8px 12px" }}>没有可见的行级变化。</p>
           ) : (
             file.hunks.map((hunk, hunkIndex) => (
               <div key={hunkIndex}>
                 <div
-                  className="k-xs k-muted k-mono"
-                  style={{ padding: "4px 12px", background: "var(--k-surface-2)" }}
+                  style={{
+                    padding: "4px 12px",
+                    background: "var(--panel2)",
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 11,
+                    color: "var(--muted)",
+                  }}
                 >
                   {hunk.header}
                 </div>
@@ -157,27 +161,21 @@ export function DiffView({ files }: { files: PrFileDiff[] }) {
                   {hunk.lines.map((line, lineIndex) => (
                     <div
                       key={lineIndex}
-                      className="k-mono k-xs"
                       style={{
                         display: "grid",
                         gridTemplateColumns: "4ch 4ch 2ch minmax(max-content, 1fr)",
                         gap: "0 6px",
                         padding: "0 12px",
                         whiteSpace: "pre",
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 12,
+                        lineHeight: 1.6,
                         background:
-                          line.kind === "add"
-                            ? "var(--k-ok-soft)"
-                            : line.kind === "del"
-                              ? "var(--k-danger-soft)"
-                              : undefined,
+                          line.kind === "add" ? "var(--ok-bg)" : line.kind === "del" ? "var(--danger-bg)" : undefined,
                       }}
                     >
-                      <span className="k-faint" style={{ textAlign: "right" }}>
-                        {line.old_line ?? ""}
-                      </span>
-                      <span className="k-faint" style={{ textAlign: "right" }}>
-                        {line.new_line ?? ""}
-                      </span>
+                      <span style={{ color: "var(--faint)", textAlign: "right" }}>{line.old_line ?? ""}</span>
+                      <span style={{ color: "var(--faint)", textAlign: "right" }}>{line.new_line ?? ""}</span>
                       <span>{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
                       <span>{line.text || " "}</span>
                     </div>
@@ -202,27 +200,91 @@ export type CommentLike = {
 /** PR 与讨论共用的评论列表。 */
 export function CommentList({ comments }: { comments: CommentLike[] }) {
   if (comments.length === 0) {
-    return <p className="k-muted k-small">还没有评论。</p>;
+    return <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>还没有评论。</p>;
   }
   return (
-    <div className="k-stack" style={{ gap: "var(--k-space-2)" }}>
+    <div style={{ display: "grid", gap: 8 }}>
       {comments.map((comment) => (
-        <div
-          key={comment.id}
-          style={{
-            background: "var(--k-surface-2)",
-            borderRadius: "var(--k-r-md)",
-            padding: "10px 12px",
-          }}
-        >
-          <div className="k-xs k-faint">
+        <div key={comment.id} style={{ background: "var(--panel2)", borderRadius: "var(--r)", padding: "10px 12px" }}>
+          <div style={{ fontSize: 11, color: "var(--faint)" }}>
             {comment.author_name} · {formatTime(comment.created_at)}
           </div>
-          <p className="k-small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-            {comment.body}
-          </p>
+          <p style={{ margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{comment.body}</p>
         </div>
       ))}
+    </div>
+  );
+}
+
+/* ============ 表格 ============ */
+export type Column<T> = {
+  key: string;
+  head: ReactNode;
+  width?: string;
+  align?: "left" | "right";
+  render: (row: T) => ReactNode;
+};
+
+/** 满高内滚 DataTable：th 吸顶；行可点击；加载 / 空态就位。 */
+export function DataTable<T>({
+  columns,
+  rows,
+  rowKey,
+  loading = false,
+  empty,
+  onRowClick,
+  style,
+}: {
+  columns: Column<T>[];
+  rows: T[];
+  rowKey: (row: T) => string;
+  loading?: boolean;
+  empty: ReactNode;
+  onRowClick?: (row: T) => void;
+  style?: CSSProperties;
+}) {
+  const cellStyle = (c: Column<T>): CSSProperties | undefined =>
+    c.align === "right" ? { textAlign: "right", width: c.width } : c.width ? { width: c.width } : undefined;
+  return (
+    <div className="tbl-wrap" style={style}>
+      <table className="tbl">
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column.key} style={cellStyle(column)}>
+                {column.head}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr
+              key={rowKey(row)}
+              style={onRowClick ? { cursor: "pointer" } : undefined}
+              onClick={onRowClick ? () => onRowClick(row) : undefined}
+            >
+              {columns.map((column) => (
+                <td key={column.key} style={cellStyle(column)}>{column.render(row)}</td>
+              ))}
+            </tr>
+          ))}
+          {loading && rows.length === 0 && (
+            <tr>
+              <td colSpan={columns.length}>
+                <Skeleton rows={4} />
+              </td>
+            </tr>
+          )}
+          {!loading && rows.length === 0 && (
+            <tr>
+              <td colSpan={columns.length} className="tbl-empty">
+                {empty}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }

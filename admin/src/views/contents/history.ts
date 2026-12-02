@@ -1,4 +1,4 @@
-import { api, type ContentRevision } from "../../api";
+import { api, type ContentRevision } from "../../lib/api";
 
 export type Snapshot = { seq: number; format: string; body: string };
 export type Blame = {

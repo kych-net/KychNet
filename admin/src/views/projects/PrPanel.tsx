@@ -7,23 +7,9 @@ import {
   type FormEvent,
   type SetStateAction,
 } from "react";
-import { api, type PrDetail, type PullRequest } from "../../api";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { Button, Field, Input, Select, Textarea } from "@shared/ui/controls";
-import { Badge, Skeleton } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { Dialog } from "@shared/ui/Dialog";
-import {
-  CommentList,
-  DiffView,
-  formatTime,
-  PR_STATUS_LABEL,
-  PR_STATUS_TONE,
-  type BusyLock,
-  type Workspace,
-} from "./common";
+import { api, type PrDetail, type PullRequest } from "../../lib/api";
+import { Badge, Btn, ErrorState, Inp, Lbl, Modal, Sel, Skeleton, Txt, useConfirm, useToast } from "../../ui/primitives";
+import { CommentList, DataTable, DiffView, formatTime, PR_STATUS_LABEL, PR_STATUS_TONE, type Column, type BusyLock, type Workspace } from "./common";
 
 /** PR 表单字段跨选项卡保留（由主视图持有）。 */
 export type PrForm = {
@@ -183,7 +169,7 @@ export function PrPanel({
       if (
         !(await confirm(`合并 PR #${pr.number} 到 ${pr.target_branch}？${warning}`, {
           title: "合并 Pull Request",
-          confirmLabel: "合并",
+          okLabel: "合并",
         }))
       ) {
         return;
@@ -238,8 +224,8 @@ export function PrPanel({
       key: "title",
       head: "标题",
       render: (row) => (
-        <span className="k-truncate">
-          <span className="k-muted">#{row.number}</span> {row.title}
+        <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <span style={{ color: "var(--muted)" }}>#{row.number}</span> {row.title}
         </span>
       ),
     },
@@ -254,7 +240,7 @@ export function PrPanel({
       head: "分支",
       width: "200px",
       render: (row) => (
-        <span className="k-muted k-small k-truncate">
+        <span className="hint" style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {row.source_branch} → {row.target_branch}
         </span>
       ),
@@ -264,7 +250,7 @@ export function PrPanel({
       head: "作者 / 时间",
       width: "200px",
       render: (row) => (
-        <span className="k-muted k-small">
+        <span className="hint">
           {row.author_name} · {formatTime(row.created_at)}
         </span>
       ),
@@ -278,117 +264,118 @@ export function PrPanel({
   ));
 
   return (
-    <div className="k-pane">
-      <div className="k-view-bar">
+    <div className="ws-pane">
+      <div className="ws-bar">
         <strong>Pull Requests</strong>
-        <span className="k-grow" />
-        <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+        <Btn variant="primary" size="sm" style={{ marginLeft: "auto" }} onClick={() => setCreateOpen(true)}>
           + 新建 PR
-        </Button>
+        </Btn>
       </div>
       {listError && <ErrorState message={listError} onRetry={() => void loadPrs()} />}
-      <DataTable
-        columns={columns}
-        rows={prs}
-        rowKey={(row) => row.id}
-        loading={loading}
-        empty="暂无 Pull Request。"
-        onRowClick={(row) => void openPr(row.number)}
-      />
+      <div className="ws-scroll">
+        <DataTable
+          columns={columns}
+          rows={prs}
+          rowKey={(row) => row.id}
+          loading={loading}
+          empty="暂无 Pull Request。"
+          onRowClick={(row) => void openPr(row.number)}
+        />
+      </div>
 
-      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} label="新建 Pull Request">
-        <form className="k-stack" style={{ gap: "var(--k-space-3)" }} onSubmit={createPr}>
-          <h3 className="k-dialog-title">新建 Pull Request</h3>
-          <Field label="标题">
-            <Input
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} label="新建 Pull Request">
+        <form style={{ display: "grid", gap: 12 }} onSubmit={createPr}>
+          <h3 className="modal-title" style={{ margin: 0 }}>新建 Pull Request</h3>
+          <Lbl label="标题">
+            <Inp
               value={form.title}
               onChange={(e) => setForm((current) => ({ ...current, title: e.target.value }))}
               required
             />
-          </Field>
-          <Field label="说明">
-            <Textarea
+          </Lbl>
+          <Lbl label="说明">
+            <Txt
               value={form.body}
               onChange={(e) => setForm((current) => ({ ...current, body: e.target.value }))}
               rows={3}
             />
-          </Field>
-          <div className="k-row">
-            <Field label="来源分支">
-              <Select
+          </Lbl>
+          <div className="row" style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <Lbl label="来源分支">
+              <Sel
                 value={form.source}
                 onChange={(e) => setForm((current) => ({ ...current, source: e.target.value }))}
               >
                 {branchOptions}
-              </Select>
-            </Field>
-            <Field label="目标分支">
-              <Select
+              </Sel>
+            </Lbl>
+            <Lbl label="目标分支">
+              <Sel
                 value={form.target}
                 onChange={(e) => setForm((current) => ({ ...current, target: e.target.value }))}
               >
                 {branchOptions}
-              </Select>
-            </Field>
+              </Sel>
+            </Lbl>
           </div>
-          <div className="k-dialog-actions">
-            <Button onClick={() => setCreateOpen(false)}>取消</Button>
-            <Button
+          <div className="modal-acts">
+            <Btn onClick={() => setCreateOpen(false)}>取消</Btn>
+            <Btn
               variant="primary"
               type="submit"
               disabled={createBusy.busy || !form.title.trim() || form.source === form.target}
             >
               {createBusy.busy ? "创建中…" : "创建"}
-            </Button>
+            </Btn>
           </div>
         </form>
-      </Dialog>
+      </Modal>
 
-      <Dialog open={openNumber !== null} onClose={closeDetail} label="PR 详情" wide>
+      <Modal open={openNumber !== null} onClose={closeDetail} label="PR 详情" wide>
         {detailError && <ErrorState message={detailError} />}
         {!detail && !detailError && <Skeleton rows={5} />}
         {detail && (
           <>
-            <div className="k-spread">
-              <h3 className="k-dialog-title">
+            <div className="spread">
+              <h3 className="modal-title" style={{ margin: 0 }}>
                 #{detail.number} {detail.title}
               </h3>
               <Badge tone={PR_STATUS_TONE[detail.status]}>{PR_STATUS_LABEL[detail.status]}</Badge>
             </div>
-            <p className="k-muted k-small">
+            <p className="hint">
               {detail.source_branch} → {detail.target_branch} · {detail.author_name} ·{" "}
               {formatTime(detail.created_at)}
               {detail.merged_at ? ` · 合并于 ${formatTime(detail.merged_at)}` : ""}
             </p>
             {detail.body && (
-              <p className="k-small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              <p style={{ fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", margin: 0 }}>
                 {detail.body}
               </p>
             )}
-            <div className="k-row">
-              <Button
+            <div className="row" style={{ display: "flex", gap: 8 }}>
+              <Btn
                 variant="primary"
                 onClick={() => void mergePr()}
                 disabled={actionBusy.busy || detail.status !== "open" || !detail.mergeable}
               >
                 {actionBusy.busy ? "处理中…" : "合并"}
-              </Button>
-              <Button
+              </Btn>
+              <Btn
                 onClick={() => void closePr()}
                 disabled={actionBusy.busy || detail.status !== "open"}
               >
                 关闭 PR
-              </Button>
+              </Btn>
             </div>
             {detail.status === "open" && !detail.mergeable && (
-              <p className="k-small k-danger-text">
+              <p style={{ fontSize: 13, color: "var(--danger)", margin: 0 }}>
                 {detail.conflicts?.length
                   ? `存在冲突，无法合并：${detail.conflicts.join("、")}。请先把 ${detail.target_branch} 合并到 ${detail.source_branch}。`
                   : "来源分支或目标分支不存在，无法合并。"}
               </p>
             )}
             {detail.status === "open" && detail.mergeable && (
-              <p className="k-muted k-small">
+              <p className="hint">
                 {detail.is_fast_forward
                   ? "可以快进合并，目标分支不会丢失改动。"
                   : "不是快进合并：会生成双亲 merge commit，并逐文件三方合并，两侧改动都会保留。"}
@@ -397,31 +384,31 @@ export function PrPanel({
                   : " 两个分支没有共同历史。"}
               </p>
             )}
-            <h4>文件差异</h4>
+            <h4 style={{ margin: "8px 0 0" }}>文件差异</h4>
             <DiffView files={detail.files} />
-            <h4>评论</h4>
+            <h4 style={{ margin: "8px 0 0" }}>评论</h4>
             <CommentList comments={detail.comments} />
-            <form className="k-stack" style={{ gap: "var(--k-space-2)" }} onSubmit={commentPr}>
-              <Textarea
+            <form style={{ display: "grid", gap: 8 }} onSubmit={commentPr}>
+              <Txt
                 value={form.comment}
                 onChange={(e) => setForm((current) => ({ ...current, comment: e.target.value }))}
                 rows={3}
                 placeholder="发表评论"
               />
-              <div className="k-dialog-actions">
-                <Button onClick={closeDetail}>关闭详情</Button>
-                <Button
+              <div className="modal-acts">
+                <Btn onClick={closeDetail}>关闭详情</Btn>
+                <Btn
                   variant="primary"
                   type="submit"
                   disabled={commentBusy.busy || !form.comment.trim()}
                 >
                   {commentBusy.busy ? "发表中…" : "发表评论"}
-                </Button>
+                </Btn>
               </div>
             </form>
           </>
         )}
-      </Dialog>
+      </Modal>
     </div>
   );
 }

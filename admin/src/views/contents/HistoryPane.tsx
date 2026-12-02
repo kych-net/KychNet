@@ -1,14 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Content, type ContentRevision } from "../../api";
-import { useResource } from "@shared/hooks/useResource";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
-import { Button, Select } from "@shared/ui/controls";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { ErrorState } from "@shared/ui/States";
-import { buildBlame, type Blame, type Snapshot } from "./history";
-import { BlameView, DiffView, SnapshotView } from "./historyViews";
+import { api, type Content, type ContentRevision } from "../../lib/api";
+import { useResource } from "../../hooks/useResource";
+import { Badge, Btn, EmptyState, ErrorState, Sel, Skeleton, useConfirm, useToast } from "../../ui/primitives";
+import { Table, type Column } from "../common";
+import { buildBlame, downloadSnapshot, type Blame, type Snapshot } from "./history";
 
 type Mode =
   | { kind: "list" }
@@ -26,6 +21,90 @@ type Props = {
 };
 
 const EMPTY: { items: ContentRevision[]; current_seq: number } = { items: [], current_seq: 0 };
+
+/** 把 unified diff 按行染色。后端用 similar 输出标准 unified diff。 */
+function DiffView({ diff }: { diff: string }) {
+  if (!diff) return <p className="hint">两个版本内容相同。</p>;
+  const lines = diff.split("\n");
+  return (
+    <pre className="cnt-pre">
+      {lines.map((line, index) => {
+        const cls = line.startsWith("+")
+          ? "cnt-diff-add"
+          : line.startsWith("-")
+            ? "cnt-diff-del"
+            : line.startsWith("@@")
+              ? "cnt-diff-hunk"
+              : line.startsWith("---") || line.startsWith("+++")
+                ? "cnt-diff-head"
+                : "";
+        return (
+          <span key={index} className={cls}>
+            {line || " "}
+            {"\n"}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
+/** git show：版本快照（只读全文 + 复制 / 下载）。 */
+function SnapshotView({
+  snapshot,
+  items,
+  onCopy,
+}: {
+  snapshot: Snapshot;
+  items: ContentRevision[];
+  onCopy: (text: string, label: string) => void;
+}) {
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      <div className="spread">
+        <span className="hint" style={{ fontFamily: "var(--font-mono)" }}>
+          v{snapshot.seq} · {snapshot.format} · 只读
+        </span>
+        <div className="row-tight">
+          <Btn size="sm" onClick={() => onCopy(snapshot.body, "快照")}>
+            复制全文
+          </Btn>
+          <Btn size="sm" onClick={() => downloadSnapshot(snapshot, items)}>
+            下载快照
+          </Btn>
+        </div>
+      </div>
+      <pre className="cnt-pre">{snapshot.body}</pre>
+    </div>
+  );
+}
+
+/** git blame：逐行追溯，每行标注最后修改它的版本。 */
+function BlameView({ blame, seq }: { blame: Blame; seq: number }) {
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      <p className="hint" style={{ margin: 0 }}>
+        v{seq} 每行最后由哪个版本修改
+        {blame.truncated ? `（版本较多，仅追溯最近 30 个，自 v${blame.from} 起）` : ""}
+      </p>
+      <div className="tbl-wrap" style={{ maxHeight: 420, overflowY: "auto" }}>
+        <table className="tbl">
+          <tbody>
+            {blame.lines.map((line, index) => (
+              <tr key={index}>
+                <td style={{ width: 64, fontFamily: "var(--font-mono)", fontSize: 12 }}>v{blame.origins[index]}</td>
+                <td style={{ width: 56, fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--faint)" }}>{index + 1}</td>
+                <td style={{ fontFamily: "var(--font-mono)", fontSize: 12, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                  {line || " "}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
 /**
  * 版本历史面板（Dialog 内满高 pane）：log / diff / show / blame / revert / 快照复制与下载。
@@ -169,7 +248,7 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
     if (
       !(await confirm(`回滚到版本 ${seq}？指针将直接移动，之后的版本仍保留在历史中。`, {
         title: "回滚版本",
-        confirmLabel: "回滚",
+        okLabel: "回滚",
         danger: true,
       }))
     ) {
@@ -215,8 +294,8 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
       head: "版本",
       width: "92px",
       render: (item) => (
-        <span className="k-row-tight">
-          <span className="k-mono">v{item.seq}</span>
+        <span className="row-tight">
+          <span style={{ fontFamily: "var(--font-mono)" }}>v{item.seq}</span>
           {item.seq === currentSeq && <Badge tone="accent">当前</Badge>}
         </span>
       ),
@@ -225,9 +304,9 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
       key: "message",
       head: "说明",
       render: (item) => (
-        <div className="k-stack" style={{ gap: 2 }}>
-          <span className="k-small">{item.message || "（无提交说明）"}</span>
-          <span className="k-xs k-faint">
+        <div style={{ display: "grid", gap: 2 }}>
+          <span style={{ fontSize: 13 }}>{item.message || "（无提交说明）"}</span>
+          <span className="hint" style={{ fontSize: 12 }}>
             {item.author_name ?? "未知"} · {new Date(item.created_at).toLocaleString()} ·{" "}
             {item.kind === "full" ? "全文检查点" : "增量"} · {item.byte_size} B · 父 v{item.parent_seq ?? "—"}
           </span>
@@ -239,9 +318,9 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
       head: "变更",
       width: "92px",
       render: (item) => (
-        <span className="k-mono k-small">
-          <span style={{ color: "var(--k-ok)" }}>+{item.added}</span>{" "}
-          <span style={{ color: "var(--k-danger)" }}>-{item.removed}</span>
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>
+          <span style={{ color: "var(--ok)" }}>+{item.added}</span>{" "}
+          <span style={{ color: "var(--danger)" }}>-{item.removed}</span>
         </span>
       ),
     },
@@ -250,15 +329,15 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
       head: "操作",
       width: "300px",
       render: (item) => (
-        <div className="k-row-tight" style={{ flexWrap: "wrap" }}>
-          <Button size="sm" variant="ghost" onClick={() => setBase(item.seq)}>基准</Button>
-          <Button size="sm" variant="ghost" onClick={() => setTarget(item.seq)}>目标</Button>
-          <Button size="sm" disabled={actionBusy} onClick={() => void showSnapshot(item.seq)}>快照</Button>
-          <Button size="sm" disabled={actionBusy} onClick={() => void showBlame(item.seq)}>追溯</Button>
+        <div className="row-tight" style={{ flexWrap: "wrap" }}>
+          <Btn size="sm" variant="ghost" onClick={() => setBase(item.seq)}>基准</Btn>
+          <Btn size="sm" variant="ghost" onClick={() => setTarget(item.seq)}>目标</Btn>
+          <Btn size="sm" disabled={actionBusy} onClick={() => void showSnapshot(item.seq)}>快照</Btn>
+          <Btn size="sm" disabled={actionBusy} onClick={() => void showBlame(item.seq)}>追溯</Btn>
           {item.seq !== currentSeq && (
-            <Button size="sm" variant="danger" disabled={actionBusy} onClick={() => void revert(item.seq)}>
+            <Btn size="sm" variant="danger" disabled={actionBusy} onClick={() => void revert(item.seq)}>
               回滚
-            </Button>
+            </Btn>
           )}
         </div>
       ),
@@ -273,26 +352,26 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
   ));
 
   return (
-    <section className="k-pane kc-fill">
-      <div className="k-pane-bar k-spread">
-        <span className="k-row-tight">
+    <section className="ws-pane" aria-label="版本历史">
+      <div className="ws-bar">
+        <span className="row-tight">
           <strong>版本历史</strong>
           <Badge>{items.length}</Badge>
         </span>
-        <div className="k-row-tight">
+        <div className="row-tight" style={{ marginLeft: "auto" }}>
           {contentId && mode.kind !== "list" && (
-            <Button size="sm" variant="ghost" onClick={() => setMode({ kind: "list" })}>
+            <Btn size="sm" variant="ghost" onClick={() => setMode({ kind: "list" })}>
               返回列表
-            </Button>
+            </Btn>
           )}
           {contentId && (
-            <Button size="sm" variant="ghost" disabled={actionBusy} onClick={res.refresh}>
+            <Btn size="sm" variant="ghost" disabled={actionBusy} onClick={res.refresh}>
               刷新
-            </Button>
+            </Btn>
           )}
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Btn size="sm" variant="ghost" onClick={onClose}>
             关闭
-          </Button>
+          </Btn>
         </div>
       </div>
       {!contentId ? (
@@ -303,33 +382,33 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
         <ErrorState message={res.error} onRetry={res.retry} />
       ) : (
         <>
-          <div className="k-pane-bar">
-            <span className="k-small k-muted">对比</span>
-            <Select
+          <div className="ws-bar">
+            <span className="hint">对比</span>
+            <Sel
               aria-label="基准版本"
               style={{ width: 110 }}
               value={base}
               onChange={(event) => setBase(event.target.value ? Number(event.target.value) : "")}
             >
               {versionOptions}
-            </Select>
-            <span aria-hidden="true" className="k-faint">→</span>
-            <Select
+            </Sel>
+            <span aria-hidden="true" className="hint">→</span>
+            <Sel
               aria-label="目标版本"
               style={{ width: 110 }}
               value={target}
               onChange={(event) => setTarget(event.target.value ? Number(event.target.value) : "")}
             >
               {versionOptions}
-            </Select>
-            <Button
+            </Sel>
+            <Btn
               size="sm"
               disabled={actionBusy || base === "" || target === "" || base === target}
               onClick={() => void runDiff(Number(base), Number(target))}
             >
               对比
-            </Button>
-            <Button
+            </Btn>
+            <Btn
               size="sm"
               variant="ghost"
               disabled={actionBusy || base === "" || target === ""}
@@ -339,22 +418,22 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
               }}
             >
               交换
-            </Button>
+            </Btn>
             {currentSeq !== null && latestSeq !== undefined && currentSeq !== latestSeq && (
-              <Button size="sm" variant="ghost" disabled={actionBusy} onClick={() => void runDiff(currentSeq, latestSeq)}>
+              <Btn size="sm" variant="ghost" disabled={actionBusy} onClick={() => void runDiff(currentSeq, latestSeq)}>
                 当前 → 最新
-              </Button>
+              </Btn>
             )}
           </div>
 
-          <div className="k-scroll k-scroll-y kc-history-body">
+          <div className="ws-scroll">
             {actionBusy && busyLabel && (
-              <p className="k-small k-muted" role="status">{busyLabel}</p>
+              <p className="hint" role="status">{busyLabel}</p>
             )}
 
             {mode.kind === "list" && (
               <>
-                <DataTable
+                <Table
                   columns={columns}
                   rows={visible}
                   rowKey={(item) => String(item.seq)}
@@ -362,23 +441,23 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, o
                   empty="暂无版本。"
                 />
                 {items.length > 12 && (
-                  <Button size="sm" variant="ghost" onClick={() => setExpanded((value) => !value)}>
+                  <Btn size="sm" variant="ghost" style={{ marginTop: 8 }} onClick={() => setExpanded((value) => !value)}>
                     {expanded ? "收起" : `显示全部 ${items.length} 个版本`}
-                  </Button>
+                  </Btn>
                 )}
               </>
             )}
             {mode.kind === "diff" && (
-              <div className="k-stack">
-                <div className="k-spread">
-                  <span className="k-mono k-small k-muted">v{mode.from} → v{mode.to}</span>
-                  <div className="k-row-tight">
-                    <Button size="sm" variant="ghost" disabled={actionBusy} onClick={() => void runDiff(mode.to, mode.from)}>
+              <div style={{ display: "grid", gap: 10 }}>
+                <div className="spread">
+                  <span className="hint" style={{ fontFamily: "var(--font-mono)" }}>v{mode.from} → v{mode.to}</span>
+                  <div className="row-tight">
+                    <Btn size="sm" variant="ghost" disabled={actionBusy} onClick={() => void runDiff(mode.to, mode.from)}>
                       反向对比
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={!diff} onClick={() => void copyText(diff, " diff")}>
+                    </Btn>
+                    <Btn size="sm" variant="ghost" disabled={!diff} onClick={() => void copyText(diff, " diff")}>
                       复制 diff
-                    </Button>
+                    </Btn>
                   </div>
                 </div>
                 <DiffView diff={diff} />

@@ -1,4 +1,4 @@
-import type { ContentFormat } from "../../api";
+import type { ContentFormat } from "../../lib/api";
 
 /** 把标题文本规范化，用于源码标题与预览标题的匹配。 */
 export function normalizeHeading(text: string): string {
@@ -30,10 +30,6 @@ export function rendersHtml(format: ContentFormat): boolean {
   return (
     format === "markdown" || format === "html" || format === "wikidot" || format === "typst"
   );
-}
-
-export function extensionFor(format: ContentFormat): string {
-  return format === "markdown" ? ".md" : format === "typst" ? ".typ" : format === "wikidot" ? ".wj" : format === "css" ? ".css" : format === "svg" ? ".svg" : ".html";
 }
 
 /// 支持实时预览的格式；Typst / CSS 需保存后查看正式页面。

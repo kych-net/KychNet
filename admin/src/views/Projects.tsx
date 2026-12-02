@@ -1,32 +1,28 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type Project, type ProjectDirItem, type ProjectFile } from "../api";
-import { useBusy } from "@shared/hooks/useBusy";
-import { useMediaQuery } from "@shared/hooks/useMediaQuery";
-import { useResource } from "@shared/hooks/useResource";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
-import { useToast } from "@shared/ui/Toast";
-import { draftKey, flushPersist, loadChanges, persistChanges, type ChangeMap } from "@shared/lib/drafts";
-import { Tabs, type TabItem } from "@shared/ui/Tabs";
-import { Badge, EmptyState } from "@shared/ui/surfaces";
+import { api, type Project, type ProjectDirItem, type ProjectFile } from "../lib/api";
+import { useBusy, useMediaQuery } from "./projects/hooks";
+import { useResource } from "../hooks/useResource";
+import { useGuardCtx } from "../hooks/useGuard";
+import { Badge, EmptyState, Tabs, useConfirm, useToast, type TabItem } from "../ui/primitives";
+import { draftKey, flushPersist, loadChanges, persistChanges, type ChangeMap } from "../lib/drafts";
 import type { Locks, Workspace, WorkspaceTab } from "./projects/common";
 import { ProjectNav, ProjectSidebar } from "./projects/ProjectList";
-import { ProjectWorkspaceHeader, useProjectActions } from "./projects/ProjectTopbar";
+import { ProjectWorkspaceHeader, useProjectActions } from "./projects/Topbar";
 import { FilePane } from "./projects/FilePane";
 import { CommitPanel } from "./projects/CommitPanel";
 import { HistoryPanel } from "./projects/HistoryPanel";
 import { BranchPanel } from "./projects/BranchPanel";
 import { PrPanel, type PrForm } from "./projects/PrPanel";
 import { DiscussionPanel, type DiscussionForm } from "./projects/DiscussionPanel";
-import { ProjectWorkflowsPanel } from "./WorkflowsView";
+import { ProjectWorkflowsPanel } from "./Workflows";
 
 /**
- * 项目视图（邮箱式布局，不跳页）：左侧项目列表常驻（280px 紧凑列表＋折叠的
+ * 项目视图（邮箱式布局，不跳页）：左侧项目列表常驻（260px＋折叠的
  * 新建 / 导入入口），右侧为当前选中项目的工作区（信息行与 Tabs 同行、面板满高）。
  * 窄屏（≤860px）左列收成顶部「项目 ▾」菜单按钮（大触控目标）。未选项目时右侧为空态提示。
  * 草稿与编辑器共用 localStorage 分桶存储；跨面板状态与代际守卫集中在这里。
  */
-export function ProjectsView({
+export function Projects({
   isAdmin,
   initialProjectId,
   initialRef,
@@ -44,7 +40,7 @@ export function ProjectsView({
   const confirm = useConfirm();
   const [showArchived, setShowArchived] = useState(false);
   const projects = useResource(async () => (await api.projects(showArchived)).items, [showArchived]);
-  // 邮箱式分栏断点：窄屏左列收成顶部 Select。
+  // 邮箱式分栏断点：窄屏左列收成顶部菜单。
   const narrow = useMediaQuery("(max-width: 860px)");
 
   // 动作按面板拆分 busy：某个面板在跑时不影响其他面板；面板卸载重挂也不解锁在途动作。
@@ -107,7 +103,7 @@ export function ProjectsView({
   const pendingCount = Object.keys(changes).length;
   const pendingRef = useRef(0);
   pendingRef.current = pendingCount;
-  const { setGuard, setDirty: setGlobalDirty } = useNavigationGuard();
+  const { setGuard, setDirty: setGlobalDirty } = useGuardCtx();
 
   // 草稿随改动节流落盘；桶 key 跟随当前项目 / 分支，切换时不会串写。
   useEffect(() => {
@@ -123,7 +119,7 @@ export function ProjectsView({
       if (pendingRef.current === 0) return true;
       return confirm("当前项目有待提交的更改，草稿会保留在本机，回来后还能继续提交。确定离开吗？", {
         title: "未提交的更改",
-        confirmLabel: "离开",
+        okLabel: "离开",
         cancelLabel: "继续编辑",
         danger: true,
       });
@@ -245,7 +241,7 @@ export function ProjectsView({
       pendingCount > 0 &&
       !(await confirm("待提交的更改会保留为本机草稿，重新打开这个项目可以继续提交。继续切换？", {
         title: "未提交的更改",
-        confirmLabel: "继续切换",
+        okLabel: "继续切换",
         danger: true,
       }))
     ) {
@@ -288,7 +284,7 @@ export function ProjectsView({
       pendingCount > 0 &&
       !(await confirm("待提交的更改会留在原分支的本机草稿里，切回来可以继续提交。继续切换？", {
         title: "未提交的更改",
-        confirmLabel: "继续切换",
+        okLabel: "继续切换",
         danger: true,
       }))
     ) {
@@ -329,7 +325,7 @@ export function ProjectsView({
   });
 
   // 邮箱式右栏：选中项目 → 工作区（头部信息与 Tabs 同行，面板直接铺满）；
-  // 未选中 → 空态提示。flex:1 兼顾窄屏 k-view 的满高（宽屏下是 grid 子项，无副作用）。
+  // 未选中 → 空态提示。
   let workspace: ReactNode;
   if (selected) {
     const ws: Workspace = {
@@ -361,7 +357,10 @@ export function ProjectsView({
       refreshProjects: projects.refresh,
       switchBranch,
       setBranches,
-      setBranch,
+      setBranch: (value: string) => {
+        setBranch(value);
+        branchRef.current = value;
+      },
       openFile,
       closeEditor,
       gotoTab: setTab,
@@ -372,7 +371,7 @@ export function ProjectsView({
       {
         key: "changes",
         label: (
-          <span className="k-row-tight">
+          <span className="row-tight">
             更改{pendingCount > 0 && <Badge tone="warn">{pendingCount}</Badge>}
           </span>
         ),
@@ -385,8 +384,8 @@ export function ProjectsView({
     ];
 
     workspace = (
-      <div className="k-pane" style={{ flex: 1 }}>
-        {/* 项目信息 / 分支 / 操作与 Tabs 合入同一 k-row，不再有独立 view-bar 与返回列表。 */}
+      <div className="ws-pane" style={{ flex: 1, minHeight: 0 }}>
+        {/* 项目信息 / 分支 / 操作与 Tabs 合入同一行，不再有独立 view-bar 与返回列表。 */}
         <ProjectWorkspaceHeader
           ws={ws}
           actions={actions}
@@ -394,7 +393,7 @@ export function ProjectsView({
           tabs={<Tabs items={tabItems} value={tab} onChange={setTab} label="项目工作区" />}
         />
         {/* 面板区满高，各面板内部滚动，页面零滚动。 */}
-        <div className="k-panes">
+        <div className="ws-body">
           {tab === "files" && <FilePane ws={ws} commitBusy={locks.commit} />}
           {tab === "changes" && <CommitPanel ws={ws} commitBusy={locks.commit} />}
           {tab === "history" && (
@@ -431,8 +430,8 @@ export function ProjectsView({
     );
   } else {
     workspace = (
-      <div className="k-pane" style={{ flex: 1 }}>
-        <div className="k-scroll k-scroll-y">
+      <div className="ws-pane" style={{ flex: 1, minHeight: 0 }}>
+        <div className="ws-scroll">
           <EmptyState
             title="从左侧选择一个项目"
             hint={
@@ -451,7 +450,7 @@ export function ProjectsView({
   // 窄屏：左列收成顶部「项目 ▾」菜单按钮＋新建 / 导入，工作区占满剩余高度。
   if (narrow) {
     return (
-      <div className="k-view">
+      <div className="ws">
         <ProjectNav
           resource={projects}
           selectedId={selected?.id ?? null}
@@ -464,9 +463,9 @@ export function ProjectsView({
   }
 
   return (
-    <div className="k-view">
-      {/* 邮箱式分栏：左 280px 项目列表常驻，右为当前项目工作区，切换不跳页。 */}
-      <div className="k-split" style={{ gridTemplateColumns: "280px minmax(0, 1fr)" }}>
+    <div className="ws">
+      {/* 邮箱式分栏：左 260px 项目列表常驻，右为当前项目工作区，切换不跳页。 */}
+      <div className="ws-split">
         <ProjectSidebar
           resource={projects}
           showArchived={showArchived}

@@ -1,8 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { editorPath, sourcePath, type ContentSummary } from "../../api";
-import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { Button, Input } from "@shared/ui/controls";
+import { editorPath, sourcePath, type ContentSummary } from "../../lib/api";
+import { Badge, Btn, EmptyState, ErrorState, Inp, Skeleton } from "../../ui/primitives";
 
 type FileNode = { name: string; content: ContentSummary };
 type Node = { dirs: Record<string, Node>; files: FileNode[] };
@@ -63,12 +61,12 @@ function FileItem({ file, ctx }: { file: FileNode; ctx: TreeCtx }) {
     <li>
       <button
         type="button"
-        className={active ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+        className={`tree-item${active ? " on" : ""}`}
         title={editorPath(file.content)}
         aria-current={active ? "true" : undefined}
         onClick={() => ctx.onEdit(file.content)}
       >
-        <span className="k-truncate">{highlight(file.name, ctx.query)}</span>
+        <span className="tree-label">{highlight(file.name, ctx.query)}</span>
         {!file.content.published && <Badge tone="warn">草稿</Badge>}
       </button>
     </li>
@@ -83,17 +81,17 @@ function DirNode({ name, node, ctx }: { name: string; node: Node; ctx: TreeCtx }
     <li>
       <button
         type="button"
-        className="k-nav-item"
+        className="tree-item tree-dir"
         aria-expanded={expanded}
         // 搜索中展开状态由匹配结果决定，禁用手动折叠，免得给出错误暗示。
         disabled={ctx.searching}
         onClick={() => setOpen((value) => !value)}
       >
-        <span aria-hidden="true" className="k-faint">{expanded ? "▾" : "▸"}</span>
+        <span aria-hidden="true" className="tree-arrow">{expanded ? "▾" : "▸"}</span>
         {highlight(name, ctx.query)}
       </button>
       {expanded && (
-        <ul className="kc-tree kc-tree-child">
+        <ul className="tree tree-child">
           {Object.keys(node.dirs)
             .sort()
             .filter((child) => !ctx.searching || subtreeMatches(node.dirs[child], ctx.query))
@@ -120,7 +118,7 @@ type Props = {
   onRetry: () => void;
   activeId: string | null;
   onEdit: (item: ContentSummary) => void;
-  /** 打开全站清单 Dialog（DataTable 内滚）。 */
+  /** 打开全站清单 Dialog。 */
   onOpenList: () => void;
 };
 
@@ -138,34 +136,33 @@ export function TreePane({ items, loading, error, onRetry, activeId, onEdit, onO
   const ctx: TreeCtx = { query, searching, activeId, onEdit };
 
   return (
-    <section className="k-pane kc-pane-card kc-fill">
-      <div className="k-pane-bar k-spread">
-        <span className="k-row-tight">
+    <section className="ws-pane" aria-label="内容树">
+      <div className="ws-bar">
+        <span className="row-tight">
           <strong>内容树</strong>
           <Badge>{items.length}</Badge>
         </span>
-        <Button size="sm" variant="ghost" onClick={onOpenList}>
+        <Btn size="sm" variant="ghost" onClick={onOpenList} style={{ marginLeft: "auto" }}>
           清单
-        </Button>
+        </Btn>
       </div>
-      <div className="k-pane-bar">
-        <div className="k-grow">
-          <Input
-            type="search"
-            value={rawQuery}
-            placeholder="搜索文件名或路径…"
-            aria-label="搜索内容树"
-            onChange={(event) => setRawQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setRawQuery("");
-              }
-            }}
-          />
-        </div>
+      <div className="ws-bar">
+        <Inp
+          type="search"
+          value={rawQuery}
+          placeholder="搜索文件名或路径…"
+          aria-label="搜索内容树"
+          style={{ flex: 1, minWidth: 0 }}
+          onChange={(event) => setRawQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setRawQuery("");
+            }
+          }}
+        />
       </div>
-      <div className="k-scroll k-scroll-y">
+      <div className="ws-scroll">
         {loading && items.length === 0 ? (
           <Skeleton rows={6} />
         ) : error && items.length === 0 ? (
@@ -175,14 +172,14 @@ export function TreePane({ items, loading, error, onRetry, activeId, onEdit, onO
         ) : (
           <>
             {searching && (
-              <p className="k-xs k-faint" role="status">
+              <p className="hint" role="status">
                 {matchCount > 0 ? `找到 ${matchCount} 项` : "没有匹配的内容"}
               </p>
             )}
             {searching && matchCount === 0 ? (
-              <p className="k-small k-muted">换个关键词试试，例如目录名或 index.md。</p>
+              <p className="hint">换个关键词试试，例如目录名或 index.md。</p>
             ) : (
-              <ul className="kc-tree">
+              <ul className="tree">
                 {Object.keys(root.dirs)
                   .sort()
                   .filter((name) => !searching || subtreeMatches(root.dirs[name], query))

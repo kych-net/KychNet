@@ -1,10 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "./styles.css";
 import { App } from "./App";
-import { ErrorBoundary } from "./components/ErrorBoundary";
-import "@shared/styles/tokens.css";
-import "@shared/styles/base.css";
-import "@shared/styles/components.css";
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

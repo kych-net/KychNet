@@ -1,13 +1,8 @@
 import { useState } from "react";
-import { api } from "../../api";
-import { draftKey, removeChanges, changeStats, type LocalChange } from "@shared/lib/drafts";
-import { useConfirm } from "@shared/ui/ConfirmProvider";
-import { useToast } from "@shared/ui/Toast";
-import { Button, Input } from "@shared/ui/controls";
-import { Badge, EmptyState } from "@shared/ui/surfaces";
-import { ErrorState } from "@shared/ui/States";
-import { DataTable, type Column } from "@shared/ui/DataTable";
-import { CHANGE_KIND_LABEL, CHANGE_KIND_TONE, type BusyLock, type Workspace } from "./common";
+import { api } from "../../lib/api";
+import { draftKey, removeChanges, changeStats, type LocalChange } from "../../lib/drafts";
+import { Badge, Btn, EmptyState, ErrorState, Inp, useConfirm, useToast } from "../../ui/primitives";
+import { CHANGE_KIND_LABEL, CHANGE_KIND_TONE, DataTable, type Column, type BusyLock, type Workspace } from "./common";
 
 /**
  * 提交动作（文件页吸顶条与更改页共用）。
@@ -86,7 +81,7 @@ export function CommitPanel({ ws, commitBusy }: { ws: Workspace; commitBusy: Bus
     if (
       !(await confirm(`放弃对 ${change.path} 的本机草稿改动？此操作不可恢复。`, {
         title: "放弃改动",
-        confirmLabel: "放弃",
+        okLabel: "放弃",
         danger: true,
       }))
     ) {
@@ -106,7 +101,7 @@ export function CommitPanel({ ws, commitBusy }: { ws: Workspace; commitBusy: Bus
     {
       key: "path",
       head: "路径",
-      render: (row) => <code className="k-small">{row.path}</code>,
+      render: (row) => <code style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>{row.path}</code>,
     },
     {
       key: "kind",
@@ -119,9 +114,9 @@ export function CommitPanel({ ws, commitBusy }: { ws: Workspace; commitBusy: Bus
       head: "操作",
       width: "150px",
       render: (row) => (
-        <span className="k-row-tight">
+        <span className="row-tight">
           {row.kind !== "delete" && (
-            <Button
+            <Btn
               size="sm"
               variant="ghost"
               onClick={() => {
@@ -130,56 +125,54 @@ export function CommitPanel({ ws, commitBusy }: { ws: Workspace; commitBusy: Bus
               }}
             >
               打开
-            </Button>
+            </Btn>
           )}
-          <Button size="sm" variant="ghost" className="k-danger-text" onClick={() => void discard(row)}>
+          <Btn size="sm" variant="ghost" style={{ color: "var(--danger)" }} onClick={() => void discard(row)}>
             放弃
-          </Button>
+          </Btn>
         </span>
       ),
     },
   ];
 
   return (
-    <div className="k-pane">
-      <div className="k-pane-bar">
+    <div className="ws-pane">
+      <div className="ws-bar">
         <strong>待提交的更改</strong>
-        <span className="k-row-tight">
+        <span className="row-tight" style={{ marginLeft: "auto" }}>
           {stats.added > 0 && <Badge tone="ok">新增 {stats.added}</Badge>}
           {stats.modified > 0 && <Badge tone="warn">修改 {stats.modified}</Badge>}
           {stats.deleted > 0 && <Badge tone="danger">删除 {stats.deleted}</Badge>}
           {rows.length === 0 && <Badge>0</Badge>}
         </span>
       </div>
-      <DataTable
-        columns={columns}
-        rows={rows}
-        rowKey={(row) => row.path}
-        empty={
-          <EmptyState
-            title="没有待提交的更改"
-            hint="在「文件」页编辑、删除或重命名后会出现在这里。"
-          />
-        }
-      />
+      <div className="ws-scroll">
+        <DataTable
+          columns={columns}
+          rows={rows}
+          rowKey={(row) => row.path}
+          empty={
+            <EmptyState
+              title="没有待提交的更改"
+              hint="在「文件」页编辑、删除或重命名后会出现在这里。"
+            />
+          }
+        />
+      </div>
       {commitError && <ErrorState message={commitError} />}
       {/* 固定底部提交条：提交信息＋提交按钮＋待提交计数。 */}
-      <div
-        className="k-pane-bar"
-        style={{ borderTop: "1px solid var(--k-border)", paddingTop: "var(--k-space-2)" }}
-      >
-        <Badge tone={rows.length > 0 ? "warn" : "neutral"}>{rows.length} 个文件待提交</Badge>
-        <Input
+      <div className="ws-save" style={{ border: "1px solid var(--border)", borderRadius: "var(--r2)" }}>
+        <Badge tone={rows.length > 0 ? "warn" : ""}>{rows.length} 个文件待提交</Badge>
+        <Inp
           value={ws.commitMessage}
           onChange={(e) => ws.setCommitMessage(e.target.value)}
           placeholder="提交说明（可选，留空自动生成）"
           aria-label="提交信息"
-          style={{ flex: 1, minWidth: 160 }}
         />
-        <span className="k-muted k-small">
-          提交到 <code>{ws.branch}</code>，成功后只清掉本次提交路径的本机草稿。
+        <span className="hint" style={{ flex: "none" }}>
+          提交到 <code style={{ fontFamily: "var(--font-mono)" }}>{ws.branch}</code>，成功后只清掉本次提交路径的本机草稿。
         </span>
-        <Button
+        <Btn
           variant="primary"
           onClick={() => void commitProject()}
           disabled={commitBusy.busy || rows.length === 0}
@@ -187,7 +180,7 @@ export function CommitPanel({ ws, commitBusy }: { ws: Workspace; commitBusy: Bus
           {commitBusy.busy
             ? "提交中…"
             : `提交 ${rows.length > 0 ? `${rows.length} 个文件` : "项目更改"}`}
-        </Button>
+        </Btn>
       </div>
     </div>
   );

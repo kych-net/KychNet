@@ -2,30 +2,21 @@ import { useEffect, useRef } from "react";
 import { basicSetup } from "codemirror";
 import { Annotation, Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import {
-  HighlightStyle,
-  StreamLanguage,
-  syntaxHighlighting,
-  type StreamParser,
-} from "@codemirror/language";
+import { HighlightStyle, StreamLanguage, syntaxHighlighting, type StreamParser } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { indentWithTab } from "@codemirror/commands";
-import { autocompletion, completionKeymap, type CompletionSource } from "@codemirror/autocomplete";
-import type { ContentFormat } from "../api";
-import { buildCompletionSource, type PageLink } from "./editorCompletions";
+import type { ContentFormat } from "../../lib/api";
 
 type Props = {
   value: string;
   format: ContentFormat;
   onChange: (value: string) => void;
-  /** 暴露 EditorView 给外壳（格式工具栏直接 dispatch 命令）；卸载时回传 null。 */
-  onViewReady?: (view: EditorView | null) => void;
-  /** 正文字号（px）；移动端外壳传更大值提升可读性。 */
-  fontSize?: number;
-  /** 站内页面链接补全候选。 */
-  pages?: PageLink[];
-  /** 只读模式：禁止编辑（用于预览 / 对比等场景），仍可选中复制。 */
+  /** 正文字号（px）；持久化在外层 hook。 */
+  fontSize: number;
+  /** 只读（内容加载期间锁编辑，防止「新路径+旧正文」窗口内输入）。 */
   readOnly?: boolean;
+  /** 编辑器实例回调：预览滚动同步需要拿到滚动容器。 */
+  onViewReady?: (view: EditorView | null) => void;
 };
 
 // 标记「由外部 setValue 引起的文档变更」。
@@ -37,7 +28,7 @@ const highlightStyle = HighlightStyle.define([
   { tag: t.heading, color: "var(--accent)", fontWeight: "700" },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
-  { tag: t.monospace, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", background: "var(--bg)" },
+  { tag: t.monospace, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", background: "var(--panel2)" },
   { tag: [t.link, t.url], color: "var(--accent)", textDecoration: "underline" },
   { tag: t.keyword, color: "#7c3aed" },
   { tag: t.string, color: "#0f766e" },
@@ -47,7 +38,7 @@ const highlightStyle = HighlightStyle.define([
   { tag: [t.tagName, t.attributeName], color: "#b91c1c" },
   { tag: t.quote, color: "var(--muted)" },
   { tag: t.list, color: "var(--accent)" },
-  { tag: t.invalid, color: "#dc2626" },
+  { tag: t.invalid, color: "var(--danger)" },
 ]);
 
 const tokenTable = {
@@ -132,27 +123,30 @@ async function loadLanguage(format: ContentFormat): Promise<Extension> {
   }
 }
 
+// 满高布局：编辑器填满 pane，内部自滚（旧版 maxHeight 58vh 属于滚动页面时代）。
 const editorTheme = EditorView.theme(
   {
     "&": {
       color: "var(--text)",
       backgroundColor: "var(--panel)",
       fontSize: "0.9rem",
+      height: "100%",
     },
     ".cm-content": {
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-      padding: "0.75rem 0",
-      minHeight: "20rem",
+      padding: "12px 0",
+      minHeight: "100%",
       caretColor: "var(--accent)",
     },
     ".cm-scroller": {
-      maxHeight: "58vh",
-      lineHeight: "1.65",
+      overflow: "auto",
+      lineHeight: "1.7",
     },
     ".cm-gutters": {
-      backgroundColor: "var(--bg)",
+      backgroundColor: "var(--panel2)",
       color: "var(--muted)",
       border: "none",
+      borderRight: "1px solid var(--border)",
       paddingRight: "0.3rem",
     },
     ".cm-activeLine": {
@@ -174,23 +168,13 @@ const editorTheme = EditorView.theme(
       borderLeftColor: "var(--accent)",
       borderLeftWidth: "2px",
     },
-    ".cm-tooltip": {
-      backgroundColor: "var(--panel)",
-      border: "1px solid var(--border)",
-      color: "var(--text)",
-    },
     ".cm-panels": {
-      backgroundColor: "var(--bg)",
+      backgroundColor: "var(--panel2)",
       color: "var(--text)",
     },
   },
   { dark: false },
 );
-
-/** 只读模式对应的编辑器扩展；编辑能力与命令层一起切换。 */
-function readOnlyExtension(readOnly: boolean): Extension {
-  return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
-}
 
 function fontTheme(fontSize: number) {
   return EditorView.theme({
@@ -199,45 +183,25 @@ function fontTheme(fontSize: number) {
   });
 }
 
-export function CodeEditor({
-  value,
-  format,
-  onChange,
-  onViewReady,
-  fontSize = 14.4,
-  pages = [],
-  readOnly = false,
-}: Props) {
+/** CodeMirror 6 文件编辑器：语法高亮 / 行号 / Tab 缩进 / 外部同步不触发 onChange。 */
+export function CodeEditor({ value, format, onChange, fontSize = 14, readOnly = false, onViewReady }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onViewReadyRef = useRef(onViewReady);
-  const pagesRef = useRef(pages);
   const languageCompartment = useRef(new Compartment()).current;
   const fontCompartment = useRef(new Compartment()).current;
   const readOnlyCompartment = useRef(new Compartment()).current;
   // 语言包加载的代际守卫：快速切换格式时丢弃过期的加载结果。
   const languageGen = useRef(0);
-  // 补全源在挂载时稳定注册（动态 reconfigure 的 languageData 不会被补全扩展拾取），
-  // provider 每次查询时按当前格式即时构建源。
-  const formatRef = useRef(format);
-  formatRef.current = format;
-  // 补全源函数必须保持身份稳定：CompletionState 按 `source == source` 复用 active
-  // 源，languageData 每次查询都重建函数会让补全状态每个事务重置、异步结果无法绑定。
-  // 外层包装只创建一次，格式与页面候选在查询时经 ref 即时读取。
-  const completionSource = useRef<CompletionSource>((context) =>
-    buildCompletionSource(formatRef.current, () => pagesRef.current)(context),
-  ).current;
 
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+
   useEffect(() => {
     onViewReadyRef.current = onViewReady;
   }, [onViewReady]);
-  useEffect(() => {
-    pagesRef.current = pages;
-  }, [pages]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -247,13 +211,10 @@ export function CodeEditor({
       doc: value,
       extensions: [
         basicSetup,
-        keymap.of([...completionKeymap, indentWithTab]),
-        // 语言包异步加载，加载完成前先以纯文本可用。
+        keymap.of([indentWithTab]),
         languageCompartment.of([]),
-        EditorState.languageData.of(() => [{ autocomplete: completionSource }]),
         fontCompartment.of(fontTheme(fontSize)),
-        readOnlyCompartment.of(readOnlyExtension(readOnly)),
-        autocompletion({ activateOnTyping: true, maxRenderedOptions: 40 }),
+        readOnlyCompartment.of(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
         syntaxHighlighting(highlightStyle),
         editorTheme,
         EditorView.lineWrapping,
@@ -267,9 +228,7 @@ export function CodeEditor({
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
           // 外部同步进来的内容不算用户编辑。
-          const external = update.transactions.some((tr) =>
-            tr.annotation(ExternalSync),
-          );
+          const external = update.transactions.some((tr) => tr.annotation(ExternalSync));
           if (external) return;
           onChangeRef.current(update.state.doc.toString());
         }),
@@ -305,15 +264,12 @@ export function CodeEditor({
     if (!view) return;
     const gen = ++languageGen.current;
     // 先切回纯文本，避免上一格式的高亮残留；语言包加载完成后再启用。
-    // 补全源已稳定注册，按 formatRef 即时取当前格式，无需在此 reconfigure。
     view.dispatch({ effects: languageCompartment.reconfigure([]) });
     void loadLanguage(format)
       .then((language) => {
         // 格式已再次切换或编辑器已销毁时，丢弃这次加载结果。
         if (gen !== languageGen.current || viewRef.current !== view) return;
-        view.dispatch({
-          effects: languageCompartment.reconfigure(language),
-        });
+        view.dispatch({ effects: languageCompartment.reconfigure(language) });
       })
       .catch(() => {
         // 语言包加载失败（如离线）时保持纯文本，编辑不受影响。
@@ -326,14 +282,15 @@ export function CodeEditor({
     view.dispatch({ effects: fontCompartment.reconfigure(fontTheme(fontSize)) });
   }, [fontSize, fontCompartment]);
 
-  // 只读开关：不重建编辑器，只重配编辑能力。
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: readOnlyCompartment.reconfigure(readOnlyExtension(!!readOnly)),
+      effects: readOnlyCompartment.reconfigure(
+        readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [],
+      ),
     });
   }, [readOnly, readOnlyCompartment]);
 
-  return <div ref={hostRef} className="code-editor" />;
+  return <div ref={hostRef} style={{ height: "100%", minHeight: 0 }} />;
 }
