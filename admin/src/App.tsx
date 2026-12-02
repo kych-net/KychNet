@@ -33,7 +33,7 @@ const META: Record<View, { title: string; sub: string; group: "work" | "admin" |
 const ADMIN_VIEWS: View[] = ["runners", "invites", "users", "settings", "system", "logs"];
 const BASE = "/管理/";
 
-/** 深链初始选中（继承自独立编辑器）：?page=<id> / ?project=<id>&ref=&file=。 */
+/** 深链初始选中：?page=<id> / ?project=<id>&ref=&file=。 */
 type DeepLink = {
   pageId?: string;
   projectId?: string;
@@ -84,7 +84,7 @@ function AppInner() {
   const { canLeave, dirty } = useGuardCtx();
   const confirm = useConfirm();
   // 深链参数必须在 useNav 读取 pathname 之前消费：读一次参数并 replaceState 清掉，
-  // 旧编辑器式链接（/管理/?project=…）按参数直达对应视图路径。
+  // 兼容带 project 参数的旧链接，并按参数直达对应视图路径。
   const [deepLink, setDeepLink] = useState<DeepLink>(() => {
     if (initialDeepLink) return initialDeepLink;
     const params = new URLSearchParams(window.location.search);

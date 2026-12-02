@@ -82,7 +82,7 @@ fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
     if frontends.is_empty() {
         return Ok(());
     }
-    // 管理端与编辑器已统一为单一 web app：前端产物只有 admin。
+    // 独立编辑器已移除：前端产物只有 admin。
     if frontends.len() != 1 {
         bail!("前端部署必须恰好包含 admin");
     }
@@ -181,7 +181,6 @@ pub(crate) struct DeployConfig {
     pub(crate) result_dir: PathBuf,
     pub(crate) binary: PathBuf,
     pub(crate) admin_dir: PathBuf,
-    pub(crate) editor_dir: PathBuf,
     pub(crate) service: String,
     pub(crate) api_service: Option<String>,
     pub(crate) api_health_url: Option<String>,
@@ -632,12 +631,6 @@ fn validate_approval_directories(approval_dir: &Path, writable_dirs: &[&Path]) -
 }
 
 fn validate_deploy_targets(config: &DeployConfig) -> Result<()> {
-    if config.admin_dir == config.editor_dir
-        || config.admin_dir.starts_with(&config.editor_dir)
-        || config.editor_dir.starts_with(&config.admin_dir)
-    {
-        bail!("admin 和 editor 发布目录不能相同或相互包含");
-    }
     validate_approval_directories(
         &config.approval_dir,
         &[
@@ -657,15 +650,13 @@ fn validate_deploy_targets(config: &DeployConfig) -> Result<()> {
         &staging,
         &backups,
     ];
-    for target in [&config.admin_dir, &config.editor_dir] {
-        validate_frontend_target(target)?;
-        if target.parent().is_none()
-            || managed
-                .iter()
-                .any(|path| path.starts_with(target) || target.starts_with(path))
-        {
-            bail!("前端发布目录与部署管理路径重叠");
-        }
+    validate_frontend_target(&config.admin_dir)?;
+    if config.admin_dir.parent().is_none()
+        || managed
+            .iter()
+            .any(|path| path.starts_with(&config.admin_dir) || config.admin_dir.starts_with(path))
+    {
+        bail!("前端发布目录与部署管理路径重叠");
     }
     Ok(())
 }
@@ -1761,18 +1752,12 @@ fn validate_frontend_index(destination: &Path) -> Result<()> {
             };
             let value = &html[cursor..cursor + length];
             let path = value.split(['?', '#']).next().unwrap_or_default();
-            let relative = [
-                "/管理/assets/",
-                "/编辑器/assets/",
-                "/assets/",
-                "./assets/",
-                "assets/",
-            ]
-            .into_iter()
-            .find_map(|prefix| {
-                path.strip_prefix(prefix)
-                    .map(|relative| format!("assets/{relative}"))
-            });
+            let relative = ["/管理/assets/", "/assets/", "./assets/", "assets/"]
+                .into_iter()
+                .find_map(|prefix| {
+                    path.strip_prefix(prefix)
+                        .map(|relative| format!("assets/{relative}"))
+                });
             let Some(relative) = relative else {
                 continue;
             };
@@ -1932,7 +1917,6 @@ fn deploy_backup_dir(config: &DeployConfig) -> Result<PathBuf> {
 fn frontend_target(config: &DeployConfig, name: &str) -> Result<PathBuf> {
     match name {
         "admin" => Ok(config.admin_dir.clone()),
-        "editor" => Ok(config.editor_dir.clone()),
         _ => bail!("前端名称不合法"),
     }
 }
@@ -1967,9 +1951,7 @@ fn read_recovery_marker(config: &DeployConfig, id: &str) -> Result<Option<Recove
     let marker: RecoveryMarker = serde_json::from_slice(&data)?;
     let mut names = HashSet::new();
     for frontend in &marker.frontends {
-        if !matches!(frontend.name.as_str(), "admin" | "editor")
-            || !names.insert(frontend.name.as_str())
-        {
+        if frontend.name != "admin" || !names.insert(frontend.name.as_str()) {
             bail!("部署恢复标记中的前端状态不合法");
         }
     }
@@ -2346,7 +2328,7 @@ mod tests {
             id: Uuid::new_v4().to_string(),
             artifact_sha256: String::new(),
             state: DeploymentState::Succeeded,
-            message: "admin 和 editor 已发布，未重启后端服务".to_string(),
+            message: "admin 已发布，未重启后端服务".to_string(),
             finished_at: Some(1),
         };
         assert!(result.validate().is_ok());
@@ -2394,7 +2376,6 @@ mod tests {
             result_dir: root.join("deploy-results"),
             binary: root.join("kych-net"),
             admin_dir: root.join("admin"),
-            editor_dir: root.join("editor"),
             service: "kych-net".to_string(),
             api_service: None,
             api_health_url: None,
@@ -2527,6 +2508,8 @@ mod tests {
         assert!(value.validate().is_err());
         value.frontends = vec![frontend("other")];
         assert!(value.validate().is_err());
+        value.frontends = vec![frontend("editor")];
+        assert!(value.validate().is_err());
         value.frontends = vec![frontend("admin")];
         value.frontends[0].filename = "kych-admin-../x.tar.gz".to_string();
         assert!(value.validate().is_err());
@@ -2547,7 +2530,7 @@ mod tests {
         ));
         assert!(!valid_frontend_filename(
             "admin",
-            &format!("kych-editor-{id}.tar.gz")
+            &format!("kych-other-{id}.tar.gz")
         ));
         assert!(!valid_frontend_filename(
             "admin",
@@ -2621,7 +2604,7 @@ mod tests {
 
     #[test]
     fn frontend_index_accepts_deployment_base_paths() {
-        for prefix in ["/管理", "/编辑器", ""] {
+        for prefix in ["/管理", ""] {
             let root = temp_root();
             std::fs::create_dir_all(root.join("assets")).unwrap();
             std::fs::write(root.join("assets/app.js"), b"app").unwrap();
@@ -2896,16 +2879,10 @@ mod tests {
 
     #[test]
     fn frontend_recovery_is_conservative_after_partial_publication() {
-        let published = vec![
-            FrontendRecovery {
-                name: "admin".to_string(),
-                state: FrontendRecoveryState::Published,
-            },
-            FrontendRecovery {
-                name: "editor".to_string(),
-                state: FrontendRecoveryState::Pending,
-            },
-        ];
+        let published = vec![FrontendRecovery {
+            name: "admin".to_string(),
+            state: FrontendRecoveryState::Published,
+        }];
         assert!(frontend_recovery_action(
             Some(RecoveryPhase::Installing),
             &published,
@@ -2914,16 +2891,10 @@ mod tests {
         ));
         assert!(frontend_recovery_action(None, &published, false, None));
         assert!(!frontend_recovery_action(None, &[], false, None));
-        let pending = vec![
-            FrontendRecovery {
-                name: "admin".to_string(),
-                state: FrontendRecoveryState::Pending,
-            },
-            FrontendRecovery {
-                name: "editor".to_string(),
-                state: FrontendRecoveryState::Pending,
-            },
-        ];
+        let pending = vec![FrontendRecovery {
+            name: "admin".to_string(),
+            state: FrontendRecoveryState::Pending,
+        }];
         assert!(!frontend_recovery_action(None, &pending, false, None));
         assert!(frontend_recovery_action(
             Some(RecoveryPhase::Installing),
@@ -3138,7 +3109,7 @@ mod tests {
     #[test]
     fn website_approval_binds_backend_and_frontend_digests() {
         let mut request = request();
-        request.frontends = vec![frontend("admin"), frontend("editor")];
+        request.frontends = vec![frontend("admin")];
         validate_confirmed_request(&request, Some(&request.sha256), Some(&request.frontends))
             .unwrap();
         assert!(validate_confirmed_request(&request, Some(&"1".repeat(64)), None).is_err());

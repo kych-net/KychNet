@@ -6,7 +6,7 @@ import { CHANGE_KIND_LABEL, CHANGE_KIND_TONE, DataTable, type Column, type BusyL
 
 /**
  * 提交动作（文件页吸顶条与更改页共用）。
- * 载荷形状与编辑器 ProjectShell 一致：删除项 { path, delete: true }，其余 { path, content }。
+ * 载荷形状：删除项 { path, delete: true }，其余 { path, content }。
  * 成功后无论期间是否切换项目 / 分支，都先清掉发起时那个草稿桶里本次提交的路径。
  */
 export function useCommitProject(ws: Workspace, commitBusy: BusyLock) {

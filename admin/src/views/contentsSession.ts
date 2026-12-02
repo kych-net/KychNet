@@ -35,13 +35,13 @@ export function useEditorFontSize(): { fontSize: number; changeFontSize: (value:
   return { fontSize, changeFontSize };
 }
 
-/* ============ 本机草稿（与独立编辑器共用同一份存储） ============ */
+/* ============ 本机草稿 ============ */
 const DRAFT_LIMIT = 512 * 1024;
 const DRAFT_PREFIX = "kychnet-editor-draft:";
 const FORMATS: readonly string[] = ["markdown", "html", "typst", "wikidot", "css", "svg"];
 const encoder = new TextEncoder();
 
-/** 桶 key：kychnet-editor-draft:<用户>:<内容 id | new>，与独立编辑器一致以跨端恢复。 */
+/** 桶 key：kychnet-editor-draft:<用户>:<内容 id | new>。 */
 function draftKey(userId: string | null, contentId: string | null): string | null {
   return userId ? `${DRAFT_PREFIX}${userId}:${contentId ?? "new"}` : null;
 }
@@ -148,7 +148,7 @@ export function useContentSession(refreshList: () => void | Promise<void>) {
   const loadingRef = useRef(false);
   const newDraftTried = useRef(false);
 
-  // 登录用户 id：本机草稿按用户分桶，与独立编辑器共用同一份存储。
+  // 登录用户 id：本机草稿按用户分桶。
   useEffect(() => {
     let cancelled = false;
     api

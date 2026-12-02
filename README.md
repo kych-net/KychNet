@@ -17,7 +17,7 @@
 
 | 地址 | 用途 |
 | --- | --- |
-| `kych.net` | 统一入口,EdgeOne 加速回源源站 nginx:`/` 内容站、`/管理/` 管理端 SPA、`/编辑器/` 独立编辑器 SPA、`/api/*`、`/git/*`、`/mcp` 后端接口 |
+| `kych.net` | 统一入口,EdgeOne 加速回源源站 nginx:`/` 内容站、`/管理/` 管理端 SPA、`/api/*`、`/git/*`、`/mcp` 后端接口;旧 `/编辑器/` 301 到 `/管理/` |
 | `git.kych.net:2222` | Git over SSH,不经过 EdgeOne;HTTPS Git 仍使用 `https://kych.net/git/` |
 
 `eo.kych.net` / `c.kych.net` / `m.kych.net` / `api.kych.net` / `www.kych.net`
@@ -54,7 +54,7 @@
 - 内容站正文使用自托管的 `LXGW WenKai Screen`;管理端编辑器使用 CodeMirror 6,按格式高亮.
 - 管理端 Markdown/HTML 预览在浏览器端渲染,Wikidot 预览走服务端 ftml,统一放进无脚本 sandbox iframe.
 - 用户头像为上传的 SVG 文件,由服务端校验确为纯矢量:必须是合法 XML 且根元素为 `svg`,至少包含一个矢量图形,禁止内嵌/外链位图、`<script>`、`<foreignObject>`、事件属性、DTD 与实体声明、`<animate>`/`<set>` 等属性动画元素,`href` 只允许指向文档内图元(`#xxx`);内容上限 256 KB,传输上限 257 KB.
-- 独立编辑器 `/编辑器/` 是移动优先的 SPA,顶部可切换「页面 / 项目」两种模式:页面模式编辑普通内容(与内容版本历史配套),项目模式打开项目仓库工作区(见「项目与 Git → 编辑器项目工作区」)。项目模式按标签页组织文件 / 变更 / 历史 / 分支 / 标签 / PR,窄屏下文件树与编辑器分屏切换,CodeMirror 6 按扩展名高亮。
+- 管理端「项目」页提供完整 Git 工作区:文件 / 变更 / 历史 / 分支 / PR / 讨论,窄屏下文件树与编辑器分屏切换,CodeMirror 6 按扩展名高亮;旧 `/编辑器/` 入口统一跳转到 `/管理/`。
 
 ## 短链接
 
@@ -117,9 +117,7 @@
 ├── plugins/             # 内置 MCP 客户端插件（dsh-mcp-kychnet）
 ├── templates/           # Askama 模板(layout / index / page)
 ├── migrations/          # SQLx 迁移(当前 0001–0025)
-├── admin/               # 管理前端(独立 Vite 工程)
-└── editor/              # 独立编辑器 SPA(/编辑器/,移动优先)
-    └── src/project/     # 项目工作区:文件树、草稿、差异、历史、分支/标签/PR
+└── admin/               # 管理前端(独立 Vite 工程,含内容与项目 Git 工作区)
 ```
 
 ## 命令行
@@ -144,7 +142,7 @@ kych-net passkey reset <user>
 kych-net gc --project <项目名>   # 清理不可达 Git 对象与孤立 LFS 文件
 
 # Linux 受限发布与 root 备份写入
-kych-net publish-static              # 从 stdin 读取发布请求,原子替换 admin/editor
+kych-net publish-static              # 从 stdin 读取发布请求,原子替换 admin
 kych-net backup-write --directory /opt/kych-net/backups --filename kychnet-backup.tar.gz.gpg
 kych-net deploy approve --artifact-dir /opt/kych-net/server-builds \
   --request-dir /opt/kych-net/server-builds/deploy-requests \
@@ -429,8 +427,9 @@ access token 一小时内自然过期；refresh token 最长 30 天。数据库�
 - 匿名可以 clone 公开仓库,写操作可用 Git token 或登录会话;
 - git smart HTTP 协议版本 v2(/git/ls-refs 等 v2 组接口,serve、info/refs 与导出为 v1 回退);runner 对内容仓库的写走登录会话,规则与匿名读、LFS 内容、代码归档只读一致;
 - 归档为管理员或项目创建者专属操作,普通登录用户不能归档他人项目;
-- 隐藏(hidden)与归档相互独立:隐藏项目只是不参与 `snapshots()` 的静态站点构建(页面、项目图标、`/项目/` 索引都不生成,整站重建时旧产物随 `/项目/` 目录一起清掉),Git 匿名 clone/推送、Git token、MCP 读写、管理端列表、编辑器与工作流等其它能力全部照旧;隐藏同为管理员或项目创建者专属操作,迁移 `0024_project_hidden` 增加 `projects.hidden` 列(默认 false,存量项目可见);
+- 隐藏(hidden)与归档相互独立:隐藏项目只是不参与 `snapshots()` 的静态站点构建(页面、项目图标、`/项目/` 索引都不生成,整站重建时旧产物随 `/项目/` 目录一起清掉),Git 匿名 clone/推送、Git token、MCP 读写、管理端列表与工作流等其它能力全部照旧;隐藏同为管理员或项目创建者专属操作,迁移 `0024_project_hidden` 增加 `projects.hidden` 列(默认 false,存量项目可见);
 - 管理端「项目」页可以从外部仓库克隆导入:填仓库地址(可自动带出项目名)、描述与可选分支,服务端走 Git smart HTTP v0 拉全量 pack,对象、分支与提交历史一并落库,不依赖系统 git 或 libgit2;
+- 项目工作区已并入管理端,独立 `/编辑器/` 前端不再构建或部署,旧入口 301 到 `/管理/`;
 - 导入只接受 http/https 公开仓库,地址里不能带账号密码、查询串或锚点;目标必须是公网地址,禁止重定向(避免 SSRF 与 302 绕过校验),内网自建 Git 服务器需显式设置 `KYCHNET_IMPORT_ALLOW_PRIVATE=1`;
 - 导入上限:30 个分支、10 万个对象、5000 个提交、单个 pack 128 MiB,按用户与 IP 各限流 5 次 / 10 分钟;历史里含二进制文件的仓库会被拒(站内 Git 只存 UTF-8 文本),校验在写库前完成,失败不留半个项目;
 - 创建项目时可选一个站内项目作为模板:新项目按浅克隆语义只复制模板默认分支的最新文件快照,并生成一条无父提交(提交信息记「从模板「x」创建」),不携带模板的提交历史;默认分支名沿用模板,模板已归档或尚无提交时拒绝创建;模板里的 LFS 指针会连同 `lfs_objects` 索引与内容一起复制,内容用硬链接零拷贝共享(跨文件系统退回字节复制),两个项目各自持有链接,删除其一不影响另一个;模板缺 LFS 内容时直接拒绝创建,创建失败会清掉已链接的文件,不留孤立目录;
@@ -438,15 +437,15 @@ access token 一小时内自然过期；refresh token 最长 30 天。数据库�
 - 迁移 `0009_projects` / `0010_lfs` 创建项目、对象、refs、commits、PR、讨论与 LFS 索引;
 - `kych-net gc --project <slug>` 清理不可达对象。
 
-### 编辑器项目工作区
+### 项目 Git 工作区
 
-`/编辑器/` 的「项目」模式提供一套移动优先的 Git 工作区,面向不想装 Git 客户端、直接在浏览器里改仓库文件的场景。站内仓库没有磁盘工作树,前端把未提交的改动按「项目 + ref」分桶存进 localStorage 模拟暂存区,提交时一次性走 `commit_project_changes` 写一个 commit;提交成功后清掉对应路径的本地草稿。深链为 `?project=<id>&ref=<ref>&file=<path>&tab=<tab>`(原有 `?page=<id>` 页面深链不变)。
+管理端「项目」页提供一套移动优先的 Git 工作区,面向不想装 Git 客户端、直接在浏览器里改仓库文件的场景。站内仓库没有磁盘工作树,前端把未提交的改动按「项目 + ref」分桶存进 localStorage 模拟暂存区,提交时一次性走 `commit_project_changes` 写一个 commit;提交成功后清掉对应路径的本地草稿。深链为 `?project=<id>&ref=<ref>&file=<path>`(另有 `?page=<id>` 内容深链)。
 
-工作区按六个标签页组织:文件(懒加载单层目录树 + 单文件编辑 + 本地行级 diff + 文件历史 + 逐行 blame)、变更(勾选暂存 / 放弃草稿 / 批量提交)、历史(分页提交列表 + 提交详情差异 + 还原 + 从提交建分支)、分支(切换 / 新建 / 删除 / 两 ref 比较 / 合并 / 重置 / clone 地址)、标签(轻量与附注标签的增删、按标签浏览)、PR(列表 / 创建 / 评论 / 合并 / 关闭 / 冲突差异)。
+工作区按文件、变更、历史、分支、PR、讨论等标签页组织:文件页提供懒加载单层目录树、单文件编辑、本地行级 diff、文件历史与逐行 blame;变更页支持暂存 / 放弃草稿 / 批量提交;历史页支持提交详情差异、还原与从提交建分支;分支页支持切换 / 新建 / 删除 / 两 ref 比较 / 合并 / 重置 / clone 地址;PR 与讨论支持创建、评论、合并或关闭。
 
 只读与可写严格区分:**只有分支名可写**;标签名、40 位 commit OID、`refs/heads/…` / `refs/tags/…` 都作为只读版本入口,用于浏览历史版本而不误改 ref。所有读接口统一走 `project::resolve_read_ref()`:支持短分支 / 标签名、完整 ref、OID,附注标签经 `store::peel_to_commit()` 逐层剥到 commit;`/git/<项目>/tree|file|archive` 的文件树接口也复用它,因此 worktree 通道同样能按标签和 OID 读取。
 
-本次为编辑器补齐的后端能力(全部复用现有 service 层,不引入新依赖):
+项目工作区使用的后端能力(全部复用现有 service 层,不引入新依赖):
 
 | 能力 | 说明 |
 | --- | --- |
@@ -470,7 +469,7 @@ access token 一小时内自然过期；refresh token 最长 30 天。数据库�
 | `GET` | `/api/projects/{id}/file-history?ref=&path=&limit=` | 单文件提交历史 |
 | `GET` | `/api/projects/{id}/blame?ref=&path=` | 单文件逐行追溯 |
 
-`GET /api/projects/{id}` 的返回值同时补上了 `tags`。前端统一通过 `admin/src/api.ts` 发请求(`ProjectRefs` / `TagInfo` / `MergeResult` / `ResetResult` / `FileHistoryEntry` / `BlameResult` 等类型也在此定义),编辑器经 `@admin` 别名复用,见 [deploy/README.md](deploy/README.md)。
+`GET /api/projects/{id}` 的返回值同时补上了 `tags`。前端统一通过 `admin/src/api.ts` 发请求(`ProjectRefs` / `TagInfo` / `MergeResult` / `ResetResult` / `FileHistoryEntry` / `BlameResult` 等类型也在此定义),见 [deploy/README.md](deploy/README.md)。
 
 ### Git over SSH
 
@@ -512,10 +511,10 @@ cd admin && pnpm install && cp .env.example .env && pnpm dev
 
 1. [.github/workflows/build.yml](.github/workflows/build.yml) 在 push、PR 和手动触发时运行测试,并编译 Linux 二进制;推送 `v*` 标签时自动创建 Release.
    - `x86_64-unknown-linux-gnu`:依赖系统 glibc,在 Ubuntu 26.04 x86-64 runner 上构建并打包发布.
-   - **服务器直接编译**：「站点设置 → 前后端构建与部署」可由管理员在重新验证身份后,从站内 KychNet 仓库最新 `main` 的同一完整提交构建 Rust 后端、admin 和 editor.源码从 Git 对象存储导出到隔离快照,不再读取手工源码目录;后端使用 `cargo build --release --locked --jobs 1 --target <本机平台>`,前端使用 Node 22、pnpm 10 执行 frozen install 与生产构建.`SERVER_BUILD_PROJECT` 指定仓库 slug,`SERVER_BUILD_CARGO` / `SERVER_BUILD_RUSTC` / `SERVER_BUILD_NODE` / `SERVER_BUILD_PNPM` 指定共享工具链;`CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 与 pnpm store 应放在服务账号可访问且不在 `ProtectHome` 范围内的共享路径.`SERVER_BUILD_TIMEOUT_SECS` 控制超时(默认 3600 秒).同一时刻只允许一次构建,失败保留上一次成功产物;构建子进程不继承 `DATABASE_URL` 等业务凭据.由于 Cargo 与前端构建会执行源码中的代码,只应把受信任的仓库开放给此功能.
-   - **编译后提交部署批准**：安装 `deploy/systemd/` 中的部署器并设置 `SERVER_BUILD_AUTO_DEPLOY=1` 后,构建成功只会提交请求;root 核对产物并使用 `kych-net deploy approve` 保存批准快照后,独立 root oneshot 才原子发布后端、admin 和 editor,重启服务并轮询 `/api/health`,失败自动恢复旧版本.批准目录由 root 独占,服务账号不能改写批准快照或部署结果;回滚失败时分别保留批准快照和原始请求供人工恢复.详见 [deploy/README.md](deploy/README.md) 的信任边界.
+   - **服务器直接编译**：「站点设置 → 前后端构建与部署」可由管理员在重新验证身份后,从站内 KychNet 仓库最新 `main` 的同一完整提交构建 Rust 后端和 admin.源码从 Git 对象存储导出到隔离快照,不再读取手工源码目录;后端使用 `cargo build --release --locked --jobs 1 --target <本机平台>`,前端使用 Node 22、pnpm 10 执行 frozen install 与生产构建.`SERVER_BUILD_PROJECT` 指定仓库 slug,`SERVER_BUILD_CARGO` / `SERVER_BUILD_RUSTC` / `SERVER_BUILD_NODE` / `SERVER_BUILD_PNPM` 指定共享工具链;`CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 与 pnpm store 应放在服务账号可访问且不在 `ProtectHome` 范围内的共享路径.`SERVER_BUILD_TIMEOUT_SECS` 控制超时(默认 3600 秒).同一时刻只允许一次构建,失败保留上一次成功产物;构建子进程不继承 `DATABASE_URL` 等业务凭据.由于 Cargo 与前端构建会执行源码中的代码,只应把受信任的仓库开放给此功能.
+   - **编译后提交部署批准**：安装 `deploy/systemd/` 中的部署器并设置 `SERVER_BUILD_AUTO_DEPLOY=1` 后,构建成功只会提交请求;root 核对产物并使用 `kych-net deploy approve` 保存批准快照后,独立 root oneshot 才原子发布后端和 admin,重启服务并轮询 `/api/health`,失败自动恢复旧版本.批准目录由 root 独占,服务账号不能改写批准快照或部署结果;回滚失败时分别保留批准快照和原始请求供人工恢复.详见 [deploy/README.md](deploy/README.md) 的信任边界.
 2. 管理端保存内容后会自动编译当前页(改路径时同时删除旧产物);「站点设置 → 整站重建」或 `kych-net build --out dist` 重建全站.Typst 页面同时产出 `.pdf`.构建先在输出目录的同级暂存目录复制旧产物、渲染并写入新文件,全部成功后才原子发布;失败会丢弃暂存目录并保留上一份完整站点.暂存目录的父目录必须对服务账号可写.
-3. 内容站产物与管理端产物由源站 nginx 直接托管:生产环境内容站为 `/opt/kych-net/content/dist/`,管理端为 `/opt/kych-admin/`(见 [deploy/README.md](deploy/README.md)).EdgeOne 只做加速回源,不再依赖 Pages.管理端和编辑器通过 Rust `publish-static` 从可信 stdin 请求读取目标目录与暂存目录,校验路径、所有权和符号链接后原子替换目录,不再由 shell 调用 Python.
+3. 内容站产物与管理端产物由源站 nginx 直接托管:生产环境内容站为 `/opt/kych-net/content/dist/`,管理端为 `/opt/kych-admin/`(见 [deploy/README.md](deploy/README.md)).EdgeOne 只做加速回源,不再依赖 Pages.管理端通过 Rust `publish-static` 从可信 stdin 请求读取目标目录与暂存目录,校验路径、所有权和符号链接后原子替换目录,不再由 shell 调用 Python.
 4. 服务器 nginx 把 `/api/`、`/git/`、`/mcp` 等后端路径反代到 `127.0.0.1:8080`;主域 `kych.net` 直接接入 EdgeOne,回源 HOST/SNI 均为 `kych.net`,复用主域证书(旧入口 `eo.kych.net` 的 vhost 现仅作 301 兼容跳转).
 5. 项目 Git 对象存 PostgreSQL,LFS 文件存 `LFS_ROOT`;systemd 需要该目录的写权限.对象内容按 zlib 压缩后入库(不足 256 字节或压不动的存原样),`size` 列记原始长度;历史对象用 `kych-net db compress` 补齐压缩,可重复执行.迁移 `0020` 把 `git_objects.data` 设为 `STORAGE EXTERNAL`:保留行外存储,关掉 PostgreSQL 对已压缩 bytea 的 pglz 二次压缩;只影响新写入或被重写的行,需要一次性重写可执行 `VACUUM FULL git_objects`.push、导入与模板复制都把 pack 解析/组装、delta 还原与压缩挪到写事务外(CPU 密集部分走 `spawn_blocking`),事务内只做一次批量 INSERT,持锁时间不再随对象数线性增长.`kych-net db compress` 同样按 `(project_id, oid)` 游标分页、每批 500 行一次 `unnest` 批量 UPDATE,并在 SQL 层滤掉不足 256 字节的行,重复执行不再反复扫描小对象;批量 UPDATE 会留下 TOAST 死元组,需在运维窗口执行 `VACUUM FULL git_objects` 才能回收磁盘空间(会锁表),命令输出会给出提示.
 6. upload-pack 按 512 个对象一批增量组包:`PackBuilder` 直接把库里已压缩的 zlib 字节写进 pack,blob 不再解压 / 二次压缩,commit、tree、tag 的解析与组包放到 `spawn_blocking`;内存从「全部对象 + 完整 pack」降到「一批对象 + 完整 pack」.祖先快进校验与 REF_DELTA 基准查询也由逐条 SELECT 改为批量取.

@@ -315,7 +315,7 @@ export function Settings() {
   ) : section === "repo" ? (
     <section className="card">
       <h2 className="card-title">源代码仓库</h2>
-      <Meta>选择站内源代码仓库和分支，用于编译 Rust 后端、管理端和编辑器。留空时使用服务器默认仓库与 <code>main</code>；保存后在下一次前后端编译时生效。</Meta>
+      <Meta>选择站内源代码仓库和分支，用于编译 Rust 后端和管理端。留空时使用服务器默认仓库与 <code>main</code>；保存后在下一次前后端编译时生效。</Meta>
       <div className="row" style={{ alignItems: "flex-start" }}>
         <div className="grow" style={{ minWidth: 200 }}>
           <Lbl label="构建源代码仓库">

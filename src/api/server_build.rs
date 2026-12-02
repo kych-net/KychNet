@@ -623,9 +623,8 @@ impl ServerBuildCtl {
         if !files.contains_key("Cargo.toml")
             || !files.contains_key("Cargo.lock")
             || !files.contains_key("admin/package.json")
-            || !files.contains_key("editor/package.json")
         {
-            bail!("{source_branch} 工作树缺少 Cargo 或前端构建清单");
+            bail!("{source_branch} 工作树缺少 Cargo 或管理端构建清单");
         }
         self.check_disk_space(Path::new("."))?;
         create_private_directory(&self.work_dir).await?;
@@ -752,7 +751,7 @@ impl ServerBuildCtl {
         }
 
         let frontends = if scope.frontends() {
-            self.append_log("\n[2/3] 安装依赖并编译管理端（含编辑器能力）\n").await;
+            self.append_log("\n[2/3] 安装依赖并编译管理端\n").await;
             let admin = self
                 .build_frontend(source_dir, "admin", deadline, created)
                 .await?;
@@ -980,8 +979,10 @@ impl ServerBuildCtl {
         if scope.backend() && artifact.filename.is_empty() {
             api_reject!(StatusCode::CONFLICT, "当前产物不含后端，请先构建后端");
         }
-        if scope.frontends() && artifact.frontends.len() != 2 {
-            api_reject!(StatusCode::CONFLICT, "当前产物不含齐两个前端，请先构建前端");
+        if scope.frontends()
+            && (artifact.frontends.len() != 1 || artifact.frontends[0].name != "admin")
+        {
+            api_reject!(StatusCode::CONFLICT, "当前产物不含管理端，请先构建前端");
         }
         if let Some(request) = self.pending_deployment_request().await {
             let deployment = self.deployment.lock().await.clone();
@@ -1656,9 +1657,11 @@ fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
         .ok()
         .and_then(|data| serde_json::from_slice::<ServerArtifact>(&data).ok())
         .filter(|item| {
-            // 仅前端产物没有后端文件名，但必须带齐两个前端归档。
+            // 仅前端产物没有后端文件名，但必须包含管理端归档。
             (!item.filename.is_empty() && valid_artifact_filename(&item.filename))
-                || (item.filename.is_empty() && item.frontends.len() == 2)
+                || (item.filename.is_empty()
+                    && item.frontends.len() == 1
+                    && item.frontends[0].name == "admin")
         })
         .filter(|item| {
             item.deployment_request_id
@@ -1708,9 +1711,11 @@ fn restore_artifact(out_dir: &Path) -> Option<ServerArtifact> {
                         .iter()
                         .any(|frontend| frontend.filename == name)
             });
-            let is_build_artifact = valid_artifact_filename(name)
-                || valid_frontend_filename("admin", name)
-                || valid_frontend_filename("editor", name);
+            let is_build_artifact =
+                valid_artifact_filename(name) || valid_frontend_filename("admin", name);
+            if name.starts_with("kych-editor-") {
+                continue;
+            }
             if !is_build_artifact || current {
                 continue;
             }
@@ -2197,7 +2202,7 @@ mod tests {
         for path in ["../x", "/x", "a//b", "a/./b", ".git/config", "a\\b", "a\0b"] {
             assert!(validate_snapshot_path(path).is_err(), "{path:?}");
         }
-        for path in ["Cargo.toml", "admin/src/api.ts", "编辑器/index.html"] {
+        for path in ["Cargo.toml", "admin/src/api.ts", "admin/index.html"] {
             assert!(validate_snapshot_path(path).is_ok(), "{path:?}");
         }
     }

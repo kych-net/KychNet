@@ -32,7 +32,7 @@ function ArtifactMeta({ a }: { a: ServerArtifact }) {
 function FrontendRow({ f }: { f: FrontendArtifact }) {
   return (
     <div style={{ display: "grid", gap: 2 }}>
-      <p style={{ margin: 0, fontSize: 13 }}><strong>{f.name === "admin" ? "管理端" : "编辑器"}</strong> <code>{f.filename}</code> · {fmtBytes(f.size)}</p>
+      <p style={{ margin: 0, fontSize: 13 }}><strong>管理端</strong> <code>{f.filename}</code> · {fmtBytes(f.size)}</p>
       <Meta>编译耗时 {fmtSpan(f.build_duration_secs)} · SHA-256：<code>{f.sha256}</code></Meta>
     </div>
   );
@@ -56,7 +56,7 @@ export function DeploySection(props: {
   const queued = serverBuild?.deployment?.state === "queued";
   const deployBlocked = deploying || !!serverBuild?.running || queued;
   const hasBackend = !!serverBuild?.artifact?.sha256;
-  const hasFrontends = (serverBuild?.artifact?.frontends?.length ?? 0) === 2;
+  const hasFrontend = (serverBuild?.artifact?.frontends?.length ?? 0) === 1;
   const scopeLabel = scope === "all" ? "前后端" : scope === "backend" ? "仅后端" : "仅前端";
   return (
     <section className="card">
@@ -105,8 +105,8 @@ export function DeploySection(props: {
         <div className="row">
           <span style={{ color: "var(--muted)", fontSize: 13 }}>不重新编译，分别更新：</span>
           <Btn size="sm" onClick={() => onDeploy("backend")} disabled={deployBlocked || !hasBackend}>部署后端</Btn>
-          <Btn size="sm" onClick={() => onDeploy("frontends")} disabled={deployBlocked || !hasFrontends}>部署前端</Btn>
-          <Btn size="sm" onClick={() => onDeploy("all")} disabled={deployBlocked || !hasBackend || !hasFrontends}>全部部署</Btn>
+          <Btn size="sm" onClick={() => onDeploy("frontends")} disabled={deployBlocked || !hasFrontend}>部署前端</Btn>
+          <Btn size="sm" onClick={() => onDeploy("all")} disabled={deployBlocked || !hasBackend || !hasFrontend}>全部部署</Btn>
         </div>
       )}
       {(serverBuild?.running || queued) && (

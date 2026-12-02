@@ -165,7 +165,7 @@ function completionExtension(format: EditorFormat): Extension {
   return EditorState.languageData.of(() => providers);
 }
 
-// 语言包按需动态 import，单独分包，不进编辑器主 chunk。
+// 语言包按需动态 import，单独分包，不进主 chunk。
 async function loadLanguage(format: EditorFormat): Promise<Extension> {
   let language: Extension;
   switch (format) {

@@ -38,7 +38,7 @@ export function useMediaQuery(query: string): boolean {
 }
 
 /**
- * Ctrl/Cmd+S 提交快捷键（吸收自独立编辑器）。
+ * Ctrl/Cmd+S 提交快捷键。
  * 始终 preventDefault 拦下浏览器「保存网页」；disabled（busy / 无可提交
  * 内容）时只拦截不触发。回调经 ref 读取最新值，监听器只挂一次。
  */
@@ -63,7 +63,7 @@ const FONT_STORAGE_KEY = "k-editor-font";
 const FONT_DEFAULT = 14;
 
 /**
- * 编辑器字号设置（吸收自独立编辑器的 A−/A＋），localStorage 持久。
+ * 编辑器字号设置，localStorage 持久。
  * 内容编辑与项目文件编辑共用同一个键；存储不可用时静默降级为会话内设置。
  */
 export function useEditorFontSize() {

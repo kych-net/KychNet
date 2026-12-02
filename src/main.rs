@@ -114,7 +114,7 @@ enum Command {
         #[arg(long, env = "NETWORK_GUARD_PROBE_PORT", default_value_t = 53)]
         probe_port: u16,
     },
-    /// 原子发布管理端或编辑器静态目录（root）
+    /// 原子发布管理端静态目录（root）
     #[cfg(target_os = "linux")]
     PublishStatic,
     /// 从 stdin 原子写入 root 独占备份文件
@@ -144,8 +144,6 @@ enum DeployCommand {
         binary: PathBuf,
         #[arg(long, default_value = "/opt/kych-admin")]
         admin_dir: PathBuf,
-        #[arg(long, default_value = "/opt/kych-editor")]
-        editor_dir: PathBuf,
         #[arg(long, default_value = "kych-net")]
         service: String,
         /// 部署新二进制后同步升级的 root 部署 API 服务
@@ -336,7 +334,6 @@ async fn main() -> Result<()> {
                 result_dir,
                 binary,
                 admin_dir,
-                editor_dir,
                 service,
                 api_service,
                 api_health_url,
@@ -349,7 +346,6 @@ async fn main() -> Result<()> {
                 result_dir,
                 binary,
                 admin_dir,
-                editor_dir,
                 service,
                 api_service,
                 api_health_url,

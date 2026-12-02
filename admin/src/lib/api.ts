@@ -148,7 +148,7 @@ export type BuildStatus = {
 };
 
 export type FrontendArtifact = {
-  name: "admin" | "editor";
+  name: "admin";
   filename: string;
   size: number;
   sha256: string;

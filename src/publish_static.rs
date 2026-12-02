@@ -90,11 +90,10 @@ fn validate_target_and_release(
     if target.parent() != Some(opt_root) || release.parent() != Some(release_root) {
         bail!("发布目标必须位于 /opt，暂存目录必须位于 /opt/kych-releases");
     }
-    let prefix = match target {
-        path if path == opt_root.join("kych-admin") => "admin-",
-        path if path == opt_root.join("kych-editor") => "editor-",
-        _ => bail!("发布目标不在授权范围"),
-    };
+    if target != opt_root.join("kych-admin") {
+        bail!("发布目标不在授权范围");
+    }
+    let prefix = "admin-";
     let name = release
         .file_name()
         .and_then(OsStr::to_str)
@@ -566,6 +565,30 @@ mod tests {
 
         assert!(copy_snapshot(&source, &destination, None).is_err());
         assert!(!destination.join("pipe").exists());
+    }
+
+    #[test]
+    fn publish_target_only_allows_admin() {
+        let tree = TestTree::new();
+        let opt_root = tree.0.join("opt");
+        let releases = tree.0.join("kych-releases");
+        std::fs::create_dir(&opt_root).unwrap();
+        std::fs::create_dir(&releases).unwrap();
+
+        assert!(validate_target_and_release(
+            &opt_root.join("kych-admin"),
+            &releases.join("admin-test"),
+            &opt_root,
+            &releases,
+        )
+        .is_ok());
+        assert!(validate_target_and_release(
+            &opt_root.join("kych-editor"),
+            &releases.join("editor-test"),
+            &opt_root,
+            &releases,
+        )
+        .is_err());
     }
 
     #[test]

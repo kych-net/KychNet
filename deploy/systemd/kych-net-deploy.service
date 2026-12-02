@@ -5,7 +5,7 @@ After=kych-net.service
 [Service]
 Type=oneshot
 User=root
-ExecStart=/opt/kych-net/kych-net deploy run --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --approval-dir /opt/kych-net/deploy-approvals --result-dir /opt/kych-net/deploy-results --binary /opt/kych-net/kych-net --admin-dir /opt/kych-admin --editor-dir /opt/kych-editor --service kych-net --api-service kych-net-deploy-api --api-health-url http://127.0.0.1:18081/api/deploy/health --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
+ExecStart=/opt/kych-net/kych-net deploy run --artifact-dir /opt/kych-net/server-builds --request-dir /opt/kych-net/server-builds/deploy-requests --approval-dir /opt/kych-net/deploy-approvals --result-dir /opt/kych-net/deploy-results --binary /opt/kych-net/kych-net --admin-dir /opt/kych-admin --service kych-net --api-service kych-net-deploy-api --api-health-url http://127.0.0.1:18081/api/deploy/health --health-url http://127.0.0.1:8080/api/health --timeout-secs 180
 TimeoutStartSec=400
 PrivateTmp=true
 PrivateDevices=true
@@ -23,6 +23,6 @@ LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
 UMask=0077
-# 后端与两个前端分属不同目录，必须共享同一 mount namespace 才能原子 rename；
+# 后端与管理端分属不同目录，必须共享同一 mount namespace 才能原子 rename；
 # 分别声明 ReadWritePaths 会形成独立 bind mount，同盘 rename 也会返回 EXDEV。
 ReadWritePaths=/opt

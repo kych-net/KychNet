@@ -5,7 +5,7 @@
 ```
 https://kych.net/        → /opt/kych-net/content/dist   内容站（后端 build 产出）
 https://kych.net/管理/   → /opt/kych-admin      管理端 SPA（全栈构建或 GitHub Actions 发布）
-https://kych.net/编辑器/ → /opt/kych-editor     独立编辑器 SPA（全栈构建或 GitHub Actions 发布）
+https://kych.net/编辑器/ → 301 /管理/          旧入口兼容跳转
 https://kych.net/api/…   → 127.0.0.1:8080      后端接口（同源，不再是独立子域）
 ```
 
@@ -70,25 +70,10 @@ printf 'GET / HTTP/1.1\r\nHost: kych.net\r\nConnection: close\r\n\r\n' \
 浏览器把 `/管理/` 编码成 `/%E7%AE%A1%E7%90%86/` 发出，nginx 解码后再匹配 location，
 所以配置里直接写中文即可。
 
-## 独立编辑器的子路径
+## 旧编辑器入口
 
-移动优先的独立编辑器挂在 `/编辑器/`，与管理端同构（`editor/vite.config.ts` 的
-`base` 默认 `/编辑器/`，nginx `location ^~ /编辑器/` alias 到 `/opt/kych-editor/`，
-深链接回退 `/编辑器/index.html`，assets 长缓存、入口 no-cache）。三点注意：
-
-1. 编辑器通过 `@admin` 别名复用 `admin/src` 的 `api.ts` / `CodeEditor.tsx` /
-   `editorCompletions.ts`，**不是**独立复制一份。这些共享文件改动会同时触发
-   管理端与编辑器两条流水线。
-2. 编辑器构建（`tsc --noEmit`）会编译上述 admin 源文件，它们的 bare import 按
-   node 解析落到 `admin/node_modules`。因此 [deploy-editor.yml](../.github/workflows/deploy-editor.yml)
-   在构建前**先装 admin 依赖、再装 editor 依赖**，只装 editor 会报「Cannot find module」。
-3. 编辑器与管理端共用同一部署账号与 `DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_SSH_KEY`，
-   目标目录固定写死 `/opt/kych-editor/`（非敏感，无需新增 secret）。
-4. 编辑器的「项目」工作区(`editor/src/project/`)依赖后端新增的
-   `/api/projects/{id}/refs|tags|merge|reset|file-history|blame` 等路由，以及
-   `GET /api/projects/{id}` 返回值里的 `tags` 字段。**这些前端必须与后端同批上线**：
-   前端先发而后端未升级时，项目工作区会在拉取引用概览时报错；后端升级不影响
-   旧前端。共享的 `admin/src/api.ts` 已在触发路径里，改动它会同时重建管理端与编辑器。
+独立编辑器已移除，内容与项目 Git 工作区统一在管理端。nginx 保留 `/编辑器/`
+到 `/管理/` 的 301 跳转，避免旧书签失效；部署器不再构建或发布 `/opt/kych-editor`。
 
 ## 服务器侧一次性准备
 
@@ -96,7 +81,7 @@ printf 'GET / HTTP/1.1\r\nHost: kych.net\r\nConnection: close\r\n\r\n' \
 # 部署专用账号：仅允许通过受限 sudo 调用 Rust 原子发布器
 useradd -m -s /bin/bash deploy-admin
 install -d -m 700 -o deploy-admin -g deploy-admin /home/deploy-admin/.ssh
-install -d -m 755 -o root -g root /opt/kych-admin /opt/kych-editor
+install -d -m 755 -o root -g root /opt/kych-admin
 # sticky 暂存区允许部署账号创建本次运行目录，但不能替换或删除他人的目录
 install -d -m 1777 -o root -g root /opt/kych-releases
 install -m 440 deploy/sudoers-kychnet-static /etc/sudoers.d/kychnet-static
@@ -204,7 +189,7 @@ sudo -u kych-net /opt/kych-net/kych-net build --out /opt/kych-net/content/dist
 
 ## GitHub Actions 二进制发布（备用）
 
-GitHub Actions 仍可独立发布 admin/editor；后端 `kych-net` 二进制则由
+GitHub Actions 仍可独立发布 admin；后端 `kych-net` 二进制则由
 [build.yml](../.github/workflows/build.yml) 在 push 到 `main` 时编译并上传 artifact。
 本节保留为手工备用流程，日常前后端发布使用下方的管理端全栈构建。
 
@@ -241,7 +226,7 @@ ssh root@<源站IP> "sudo -u kych-net /opt/kych-net/kych-net build --out /opt/ky
 只缺 cargo/rustc 时仍可构建前端，反之亦然。部署同样可分组件：
 `POST /api/system/server-build/deploy` 带同样 scope，不重新编译直接对当前
 产物提交部署请求。仅前端请求不携带后端产物字段，root 部署器只换入
-admin/editor 目录、**不重启后端服务**；仅后端请求只装二进制并重启服务。
+admin 目录、**不重启后端服务**；仅后端请求只装二进制并重启服务。
 批准与拒绝仍绑定请求内各组件的 SHA-256，root 独立鉴权边界不变。
 
 共享工具链必须放在 `/home` 之外：当前服务是 `User=kych-net` 且启用了
@@ -277,7 +262,7 @@ sudo -u kych-net sh -c 'cd /opt/kych-net && PATH=/opt/kych-node/bin:/usr/bin:/bi
 install -d -m 750 -o kych-net -g kych-net /opt/kych-net/server-builds
 install -d -m 750 -o kych-net -g kych-net /opt/kych-net/server-build-worktrees
 install -d -m 750 -o kych-net -g kych-net /opt/kych-node/pnpm-store
-install -d -m 755 -o root -g root /opt/kych-admin /opt/kych-editor
+install -d -m 755 -o root -g root /opt/kych-admin
 
 # 批准快照只能由 root 写；结果目录由 root 写、服务账号只读。
 install -d -m 700 -o root -g root /opt/kych-net/deploy-approvals
@@ -337,9 +322,9 @@ journalctl -u kych-net-deploy.service -n 50 --no-pager
 之后在「站点设置 → 前后端构建与部署」重新验证管理员身份并点击
 “编译前后端并提交部署”：
 
-1. `kych-net` 记录所选分支的完整 OID，导出同一快照，编译 Rust 后端、管理端和
-   编辑器；实时日志覆盖快照、Rust、pnpm 安装、两端构建与打包阶段。
-2. 后端二进制与两个前端 `tar.gz` 分别记录大小和 SHA-256；前端归档和解压均限制
+1. `kych-net` 记录所选分支的完整 OID，导出同一快照，编译 Rust 后端和管理端；
+   实时日志覆盖快照、Rust、pnpm 安装、管理端构建与打包阶段。
+2. 后端二进制与管理端 `tar.gz` 分别记录大小和 SHA-256；前端归档和解压均限制
    100 MiB、20,000 个条目，只接受普通文件与目录，必须包含 `index.html` 与
    `assets/` 下的文件。
 3. 产物元数据记录分支、完整提交、干净工作区、后端/前端/总耗时；部署请求绑定同一批
@@ -355,9 +340,9 @@ journalctl -u kych-net-deploy.service -n 50 --no-pager
    ```
 
 5. 批准快照写入后，`kych-net-deploy.path` 触发 root oneshot，每次处理一个请求。
-   部署器重新校验产物，备份旧后端和两个前端目录，原子替换 `/opt/kych-net/kych-net`、
-   `/opt/kych-admin`、`/opt/kych-editor`，避免新旧 chunk 混杂。
-   `kych-net-deploy.service` 的 `ReadWritePaths=/opt` 让这三个目录及部署暂存/备份处于
+   部署器重新校验产物，备份旧后端和管理端目录，原子替换 `/opt/kych-net/kych-net`、
+   `/opt/kych-admin`，避免新旧 chunk 混杂。
+   `kych-net-deploy.service` 的 `ReadWritePaths=/opt` 让这两个目录及部署暂存/备份处于
    同一 mount namespace；若分别声明目录，systemd 会创建独立 bind mount，使同盘原子
    `rename` 也返回 `EXDEV`。其余系统仍由 `ProtectSystem=strict` 保护。
 6. 部署器执行 `systemctl restart kych-net`，轮询 `http://127.0.0.1:8080/api/health`。
@@ -503,9 +488,9 @@ Cargo target、pnpm store 和 rustup 是复用缓存，不应按日期直接删�
 | `DEPLOY_USER` | `deploy-admin` |
 | `DEPLOY_SSH_KEY` | 部署私钥全文 |
 
-编辑器与管理端流水线复用 `DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_SSH_KEY`，目标目录
-分别是固定的 `/opt/kych-admin` 与 `/opt/kych-editor`，**不需要额外 secret**。
-`DEPLOY_PATH` 已不再使用，可从仓库 Secrets 中清理。
+管理端流水线使用 `DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_SSH_KEY`，目标目录固定为
+`/opt/kych-admin`，**不需要额外 secret**。`DEPLOY_PATH` 已不再使用，可从仓库
+Secrets 中清理。
 
 ## 手工发版
 
@@ -520,26 +505,15 @@ printf '%s\n' /opt/kych-admin "$release" | ssh -i ~/.ssh/kych-deploy deploy-admi
   "sudo -n /opt/kych-net/kych-net publish-static"
 ```
 
-编辑器（复用 admin 源码，本地两个工程的依赖都需已安装）：
-
-```bash
-cd editor && VITE_API_BASE_URL=https://kych.net pnpm build
-release=/opt/kych-releases/editor-manual-$(date -u +%Y%m%dT%H%M%SZ)
-rsync -az --delete editor/dist/ deploy-admin@<源站IP>:"$release"/ \
-  -e "ssh -i ~/.ssh/kych-deploy"
-printf '%s\n' /opt/kych-editor "$release" | ssh -i ~/.ssh/kych-deploy deploy-admin@<源站IP> \
-  "sudo -n /opt/kych-net/kych-net publish-static"
-```
-
-发版后如果浏览器仍看到旧页面，检查 EO 是否开了「强制缓存」：`/管理/`、`/编辑器/`
-与各自的 `index.html` 必须保持 `no-cache`，只有带 hash 的 `assets/*` 才能长缓存。
-必要时刷新 `https://kych.net/管理/` 或 `https://kych.net/编辑器/` 的缓存。
+发版后如果浏览器仍看到旧页面，检查 EO 是否开了「强制缓存」：`/管理/` 的
+`index.html` 必须保持 `no-cache`，只有带 hash 的 `assets/*` 才能长缓存。
+必要时刷新 `https://kych.net/管理/` 的缓存。旧 `/编辑器/` 入口只做 301，不发布静态产物。
 
 ## 回滚
 
 | 场景 | 做法 |
 | --- | --- |
-| 前端发版有问题 | `git revert` 后重新发布 |
+| 管理端发版有问题 | `git revert` 后重新发布 |
 | 域名配置要退回 | `cp -a /opt/kych-net/.env.bak-<时间戳> /opt/kych-net/.env`，重启后端并重建内容站 |
 | nginx 配置要退回 | 配置备份在服务器 `/root/nginx-backup-<时间戳>/` |
 | EO 出问题 | 控制台暂停加速域名，或 DNS 直指 `<源站IP>` |
@@ -552,13 +526,15 @@ printf '%s\n' /opt/kych-editor "$release" | ssh -i ~/.ssh/kych-deploy deploy-adm
 | --- | --- |
 | `GET https://kych.net/` | `200`，`Cache-Control: no-cache`，内容站首页 |
 | `GET https://kych.net/管理/` | `200`，`no-cache`，管理端 SPA |
+| `GET https://kych.net/编辑器/` | `301` → `/管理/`，旧入口兼容跳转 |
 | `GET https://kych.net/管理/assets/<hash>.js` | `200`，`public, max-age=2592000, immutable` |
 | `GET https://kych.net/项目/地狱之下/` | `200`，内容页 |
 | `GET http://www.kych.net/` | DNS NXDOMAIN，不再配置跳转 |
 | `eo` / `c` / `m` / `api.kych.net` / `www.kych.net` | DNS NXDOMAIN |
 
 以下为 nginx 配置约定，部署后应自行复核：`GET /管理` → `301 /管理/`、
-`/管理/` 下任意深链接回退到管理端 `index.html`、未知 Host 的 80 请求返回 `444`。
+`/管理/` 下任意深链接回退到管理端 `index.html`、`/编辑器/` 301 到 `/管理/`、
+未知 Host 的 80 请求返回 `444`。
 
 `/uuid/` 单独配置了与内容页相同的 5 分钟 CDN 缓存（含不带斜杠时的 301）。短码绑定
 内容 ID 而非路径，改 slug 后跳转页会更新到新路径，但旧目标可能存活一个缓存周期；
