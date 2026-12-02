@@ -165,7 +165,8 @@ impl DeploymentResult {
 
     pub(crate) fn validate(&self) -> Result<()> {
         Uuid::parse_str(&self.id).context("部署结果 ID 不是 UUID")?;
-        if !valid_sha256(&self.artifact_sha256) {
+        // 仅前端部署的结果没有后端摘要，空串是其标记；读取时仍逐请求比对摘要。
+        if !self.artifact_sha256.is_empty() && !valid_sha256(&self.artifact_sha256) {
             bail!("部署结果 SHA-256 不合法");
         }
         if self.message.len() > 16 * 1024 {
@@ -2340,6 +2341,21 @@ mod tests {
             requested_at: 1,
             frontends: Vec::new(),
         }
+    }
+
+    #[test]
+    fn frontends_only_result_validates() {
+        let result = DeploymentResult {
+            id: Uuid::new_v4().to_string(),
+            artifact_sha256: String::new(),
+            state: DeploymentState::Succeeded,
+            message: "admin 和 editor 已发布，未重启后端服务".to_string(),
+            finished_at: Some(1),
+        };
+        assert!(result.validate().is_ok());
+        let mut bad = result.clone();
+        bad.artifact_sha256 = "zz".to_string();
+        assert!(bad.validate().is_err());
     }
 
     #[test]
