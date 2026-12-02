@@ -3,10 +3,10 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { api, avatarUrl, GitToken, isStepUpRequired, User } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
 import { SshKeysView } from "./SshKeysView";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
-import { useConfirm } from "../components/ConfirmProvider";
-import { useNavigationGuard } from "../components/NavigationGuardProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 
 type Props = {
   user: User;

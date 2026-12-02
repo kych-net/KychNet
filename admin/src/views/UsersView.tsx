@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, User } from "../api";
-import { useFeedback } from "../hooks/useFeedback";
-import { useConfirm } from "../components/ConfirmProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
 
 export function UsersView() {
   const [items, setItems] = useState<User[]>([]);

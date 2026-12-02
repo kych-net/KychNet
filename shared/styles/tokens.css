@@ -1,0 +1,62 @@
+:root,
+[data-theme="light"] {
+  /* 晨昏 · 浅色：暖纸底 + 破晓琥珀 + 暮色靛，与内容站保持同一套配色。 */
+  --bg: #faf8f5;
+  --panel: #ffffff;
+  --panel-soft: #f6f3ee;
+  --text: #26221e;
+  --muted: #7c756c;
+  --border: #e9e3da;
+  --border-strong: #dcd4c8;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: #fbf1e3;
+  --accent-2: #6d5ce7;
+  --accent-text: #ffffff;
+  --dawn: #f59e0b;
+  --dusk: #6366f1;
+  --glow: rgba(245, 158, 11, 0.10);
+  --code-bg: #f7f5f1;
+  --surface: #ffffff;
+  --warning: #b45309;
+  --radius: 12px;
+  --serif: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", serif;
+  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --error-bg: #fdf1ed;
+  --error-border: #f3c9bb;
+  --error-text: #b4361f;
+  --notice-bg: #eaf5e9;
+  --notice-border: #bfe0bb;
+  --notice-text: #256b33;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  /* 晨昏 · 深色：夜靛底 + 琥珀金 + 暮紫。 */
+  --bg: #10131c;
+  --panel: #171c27;
+  --panel-soft: #1c2230;
+  --text: #e9e7e2;
+  --muted: #9a9aa6;
+  --border: #2a3140;
+  --border-strong: #384156;
+  --accent: #f0b057;
+  --accent-hover: #f7c982;
+  --accent-soft: #2a2216;
+  --accent-2: #a78bfa;
+  --accent-text: #1a1204;
+  --dawn: #fbbf24;
+  --dusk: #818cf8;
+  --glow: rgba(99, 102, 241, 0.14);
+  --code-bg: #1b2130;
+  --surface: #171c27;
+  --warning: #f0b057;
+  --radius: 12px;
+  --error-bg: #321a16;
+  --error-border: #6b342a;
+  --error-text: #f5a08c;
+  --notice-bg: #15271c;
+  --notice-border: #2d5b3a;
+  --notice-text: #8ee6a8;
+  color-scheme: dark;
+}

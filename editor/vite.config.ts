@@ -27,6 +27,7 @@ const shared = [
 // 仅靠 dedupe 仍可能让 dev 预打包产生第二份实例（补全 facet 不一致会静默失效）。
 const alias: Record<string, string> = {
   "@admin": path.resolve(__dirname, "../admin/src"),
+  "@shared": path.resolve(__dirname, "../shared"),
 };
 for (const pkg of shared) {
   alias[pkg] = path.resolve(__dirname, "node_modules", pkg);

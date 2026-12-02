@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import path from "node:path";
 import react from "@vitejs/plugin-react";
 
 // 仅开发环境使用：把 /api 代理到本地后端。
@@ -15,6 +16,15 @@ const BASE_PATH = process.env.VITE_BASE_PATH ?? "/管理/";
 export default defineConfig({
   plugins: [react()],
   base: BASE_PATH,
+  resolve: {
+    alias: {
+      "@shared": path.resolve(__dirname, "../shared"),
+      react: path.resolve(__dirname, "node_modules/react"),
+      "react-dom": path.resolve(__dirname, "node_modules/react-dom"),
+      "react/jsx-runtime": path.resolve(__dirname, "node_modules/react/jsx-runtime"),
+    },
+    dedupe: ["react", "react-dom"],
+  },
   server: {
     port: 5173,
     proxy: {

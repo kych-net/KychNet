@@ -17,10 +17,10 @@ import {
 } from "../api";
 import { CodeEditor } from "../components/CodeEditor";
 import { ProjectWorkflowsPanel } from "./WorkflowsView";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
-import { useConfirm, usePrompt } from "../components/ConfirmProvider";
-import { useNavigationGuard } from "../components/NavigationGuardProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
+import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 
 /** 提交历史每次加载的页大小。 */
 const COMMIT_PAGE = 100;

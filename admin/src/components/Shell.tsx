@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api, avatarUrl, SiteSettings, User } from "../api";
 import { Theme } from "../theme";
-import { useNavigationGuard } from "../components/NavigationGuardProvider";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 const ContentsView = lazy(() => import("../views/ContentsView").then((module) => ({ default: module.ContentsView })));
 const InvitesView = lazy(() => import("../views/InvitesView").then((module) => ({ default: module.InvitesView })));
 const ProfileView = lazy(() => import("../views/ProfileView").then((module) => ({ default: module.ProfileView })));

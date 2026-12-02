@@ -11,6 +11,7 @@
     "isolatedModules": true,
     "baseUrl": ".",
     "paths": {
+      "@shared/*": ["../shared/*"],
       "@admin/*": ["../admin/src/*"],
       "react": ["./node_modules/@types/react/index.d.ts"],
       "react/*": ["./node_modules/@types/react/*"],

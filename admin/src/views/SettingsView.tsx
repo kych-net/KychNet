@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, BuildStatus, BuildScope, isStepUpRequired, NavLink, Project, ServerBuildStatus } from "../api";
 import { StepUpDialog } from "../components/StepUpDialog";
-import { useConfirm } from "../components/ConfirmProvider";
-import { useNavigationGuard } from "../components/NavigationGuardProvider";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
 
 function formatTime(ts: number): string {
   return new Date(ts * 1000).toLocaleString();

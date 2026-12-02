@@ -2,8 +2,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { api, ApiError, SiteSettings, User } from "./api";
 import { AuthPage } from "./pages/AuthPage";
 import { applyTheme, readTheme, Theme } from "./theme";
-import { ConfirmProvider } from "./components/ConfirmProvider";
-import { NavigationGuardProvider } from "./components/NavigationGuardProvider";
+import { ConfirmProvider } from "@shared/ui/ConfirmProvider";
+import { NavigationGuardProvider } from "@shared/hooks/useLeaveGuard";
 
 // 登录后再加载管理端 Shell，避免把 CodeMirror 等重依赖塞进首屏。
 const Shell = lazy(() => import("./components/Shell").then((module) => ({ default: module.Shell })));

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, Invite } from "../api";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
-import { useConfirm } from "../components/ConfirmProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
 
 export function InvitesView() {
   const [items, setItems] = useState<Invite[]>([]);

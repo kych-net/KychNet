@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, WorkflowRunner } from "../api";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "—";

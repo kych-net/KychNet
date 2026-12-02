@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, GitSshKey, sshCloneTemplate } from "../api";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
-import { useConfirm } from "../components/ConfirmProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "从未使用";

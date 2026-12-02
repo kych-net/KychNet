@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Content, ContentRevision } from "../api";
-import { useFeedback } from "../hooks/useFeedback";
-import { useConfirm } from "../components/ConfirmProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
 
 type Mode =
   | { kind: "list" }

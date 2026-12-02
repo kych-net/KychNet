@@ -5,10 +5,10 @@ import { api, Content, ContentFormat, ContentSummary, editorPath, sourcePath } f
 import { CodeEditor } from "../components/CodeEditor";
 import { DirTree } from "../components/DirTree";
 import { RevisionPanel } from "../components/RevisionPanel";
-import { useFeedback } from "../hooks/useFeedback";
-import { useBusy } from "../hooks/useBusy";
-import { useConfirm } from "../components/ConfirmProvider";
-import { useNavigationGuard } from "../components/NavigationGuardProvider";
+import { useFeedback } from "@shared/hooks/useFeedback";
+import { useBusy } from "@shared/hooks/useBusy";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 
 /** 把标题文本规范化，用于源码标题与预览标题的匹配。 */
 function normalizeHeading(text: string): string {
