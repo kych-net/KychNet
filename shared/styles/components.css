@@ -298,3 +298,25 @@
     width: 36px; height: 4px; border-radius: 4px; background: var(--k-border-strong);
   }
 }
+
+/* ---------- 操作布局优化：工具行紧凑化 ---------- */
+.k-field-inline { display: flex; gap: 8px; align-items: center; }
+.k-field-inline .k-field-label { flex: none; }
+.k-field-inline .k-input { width: auto; flex: 1; min-width: 0; }
+.k-pane-bar { gap: 6px; }
+.k-pane-bar .k-field-label { font-size: var(--k-font-xs); }
+.k-tabs { padding-bottom: 0; }
+.k-tab { padding: 6px 10px; font-size: var(--k-font-sm); }
+.k-view-bar .k-btn-sm { min-height: 34px; }
+.k-save-bar {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  padding: 10px 14px; background: var(--k-surface);
+  border-top: 1px solid var(--k-border); border-radius: 0 0 var(--k-r-lg) var(--k-r-lg);
+}
+.k-save-bar .k-input { flex: 1; min-width: 180px; width: auto; }
+.k-save-bar .k-btn { flex: none; }
+.k-toolbar-row { display: flex; gap: 6px; align-items: flex-end; flex-wrap: wrap; }
+.k-toolbar-row > .k-field { flex: 1; min-width: 140px; }
+.k-toolbar-row > .k-field > .k-input { flex: 1; }
+.k-toolbar-row > .k-field-format { flex: none; min-width: 100px; }
+.k-toolbar-row > .k-btn { flex: none; align-self: flex-end; }

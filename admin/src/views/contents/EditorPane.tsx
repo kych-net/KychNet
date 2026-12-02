@@ -72,8 +72,8 @@ export function EditorPane({
         onSave();
       }}
     >
-      <div className="k-pane-bar" style={{ alignItems: "flex-end" }}>
-        <div className="k-grow" style={{ minWidth: 160 }}>
+      <div className="k-toolbar-row">
+        <div className="k-field" style={{ flex: 1, minWidth: 160 }}>
           <Field label="路径">
             <Input
               value={slug}
@@ -100,9 +100,9 @@ export function EditorPane({
           新建内容
         </Button>
       </div>
-      <div className="k-pane-bar" style={{ alignItems: "flex-end" }}>
-        <div className="k-grow" style={{ minWidth: 160 }}>
-          <Field label="版本说明" hint="可选，保存时记入版本历史">
+      <div className="k-toolbar-row">
+        <div className="k-field" style={{ flex: 1, minWidth: 160 }}>
+          <Field label="版本说明" hint="可选">
             <Input
               value={message}
               onChange={(event) => onMessageChange(event.target.value)}
