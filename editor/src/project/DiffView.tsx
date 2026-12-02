@@ -1,3 +1,4 @@
+import { Badge } from "@shared/ui/surfaces";
 import type { PrFileDiff } from "./types";
 import type { DiffRow, LocalDiff } from "./diff";
 
@@ -7,18 +8,24 @@ const STATUS_LABEL: Record<string, string> = {
   delete: "删除",
 };
 
+const STATUS_TONE: Record<string, "ok" | "accent" | "danger"> = {
+  add: "ok",
+  modify: "accent",
+  delete: "danger",
+};
+
 function DiffTable({ rows }: { rows: DiffRow[] }) {
   return (
-    <table className="pv-diff-table">
+    <table className="ed-diff-table">
       <tbody>
         {rows.map((row, index) => (
-          <tr key={index} className={`pv-diff-row pv-diff-${row.kind}`}>
-            <td className="pv-diff-no">{row.oldLine ?? ""}</td>
-            <td className="pv-diff-no">{row.newLine ?? ""}</td>
-            <td className="pv-diff-sign">
+          <tr key={index} className={`ed-diff-row ed-diff-${row.kind}`}>
+            <td className="ed-diff-no">{row.oldLine ?? ""}</td>
+            <td className="ed-diff-no">{row.newLine ?? ""}</td>
+            <td className="ed-diff-sign">
               {row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}
             </td>
-            <td className="pv-diff-text"><code>{row.text || " "}</code></td>
+            <td className="ed-diff-text"><code>{row.text || " "}</code></td>
           </tr>
         ))}
       </tbody>
@@ -29,16 +36,16 @@ function DiffTable({ rows }: { rows: DiffRow[] }) {
 /** 本地草稿差异（浏览器端算）。 */
 export function LocalDiffView({ diff, empty }: { diff: LocalDiff; empty?: string }) {
   if (diff.truncated) {
-    return <p className="pv-hint">文件过大，未生成行级差异。</p>;
+    return <p className="k-small k-muted">文件过大，未生成行级差异。</p>;
   }
   if (diff.hunks.length === 0) {
-    return <p className="pv-hint">{empty ?? "没有可见的行级变化。"}</p>;
+    return <p className="k-small k-muted">{empty ?? "没有可见的行级变化。"}</p>;
   }
   return (
-    <div className="pv-diff">
+    <div className="ed-diff">
       {diff.hunks.map((hunk, index) => (
-        <div className="pv-diff-hunk" key={index}>
-          <div className="pv-diff-hunk-head">{hunk.header}</div>
+        <div className="ed-diff-hunk" key={index}>
+          <div className="ed-diff-head">{hunk.header}</div>
           <DiffTable rows={hunk.rows} />
         </div>
       ))}
@@ -48,25 +55,25 @@ export function LocalDiffView({ diff, empty }: { diff: LocalDiff; empty?: string
 
 /** 服务端返回的提交 / 分支对比差异。 */
 export function ServerDiffView({ files }: { files: PrFileDiff[] }) {
-  if (files.length === 0) return <p className="pv-hint">没有文件差异。</p>;
+  if (files.length === 0) return <p className="k-small k-muted">没有文件差异。</p>;
   return (
-    <div className="pv-file-diffs">
+    <div className="ed-file-diffs">
       {files.map((file) => (
-        <section className="pv-file-diff" key={file.path}>
-          <div className="pv-file-diff-head">
-            <span className={`pv-chip pv-chip-${file.status}`}>
+        <section className="ed-file-diff" key={file.path}>
+          <div className="ed-file-diff-head">
+            <Badge tone={STATUS_TONE[file.status] ?? "neutral"}>
               {STATUS_LABEL[file.status] ?? file.status}
-            </span>
-            <code className="pv-path">{file.path}</code>
-            <span className="pv-diff-stat">
-              <span className="pv-plus">+{file.additions}</span>
-              <span className="pv-minus">-{file.deletions}</span>
+            </Badge>
+            <code className="k-mono k-truncate">{file.path}</code>
+            <span className="ed-diff-stat">
+              <span className="ed-plus">+{file.additions}</span>
+              <span className="ed-minus">-{file.deletions}</span>
             </span>
           </div>
           {file.truncated ? (
-            <p className="pv-hint">文件过大或不是文本，未显示行级差异。</p>
+            <p className="k-small k-muted ed-diff-note">文件过大或不是文本，未显示行级差异。</p>
           ) : file.hunks.length === 0 ? (
-            <p className="pv-hint">没有可见的行级变化。</p>
+            <p className="k-small k-muted ed-diff-note">没有可见的行级变化。</p>
           ) : (
             file.hunks.map((hunk, index) => {
               const rows: DiffRow[] = hunk.lines.map((line) => ({
@@ -76,8 +83,8 @@ export function ServerDiffView({ files }: { files: PrFileDiff[] }) {
                 text: line.text,
               }));
               return (
-                <div className="pv-diff-hunk" key={index}>
-                  <div className="pv-diff-hunk-head">{hunk.header}</div>
+                <div className="ed-diff-hunk" key={index}>
+                  <div className="ed-diff-head">{hunk.header}</div>
                   <DiffTable rows={rows} />
                 </div>
               );

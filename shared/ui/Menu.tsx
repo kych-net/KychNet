@@ -7,7 +7,7 @@ type Props = {
   children: ReactNode;
 };
 
-/** 下拉菜单基座：打开聚焦首项、方向键循环、Home/End、Esc/Tab/外点关闭并回焦触发者。 */
+/** 下拉菜单 v2：首项聚焦、方向键循环、Home/End、Esc/Tab/外点关闭并回焦。 */
 export function Menu({ open, onClose, label, children }: Props) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -71,13 +71,7 @@ export function Menu({ open, onClose, label, children }: Props) {
 
   if (!open) return null;
   return (
-    <div
-      ref={panelRef}
-      className="ui-menu"
-      role="menu"
-      aria-label={label}
-      onKeyDown={onKeyDown}
-    >
+    <div ref={panelRef} className="k-menu" role="menu" aria-label={label} onKeyDown={onKeyDown}>
       {children}
     </div>
   );

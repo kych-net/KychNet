@@ -14,13 +14,12 @@ type Props = {
   onClose: () => void;
   label: string;
   children: ReactNode;
-  /** 打开时优先聚焦的元素选择器；默认首个可聚焦元素。 */
   initialFocus?: string;
-  danger?: boolean;
+  wide?: boolean;
 };
 
-/** 模态基座：焦点陷阱、Esc 关闭、关闭后焦点归还、遮罩点击关闭。 */
-export function Dialog({ open, onClose, label, children, initialFocus, danger }: Props) {
+/** 模态基座 v2：焦点陷阱、Esc、遮罩点击、关闭回焦。 */
+export function Dialog({ open, onClose, label, children, initialFocus, wide }: Props) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -73,10 +72,10 @@ export function Dialog({ open, onClose, label, children, initialFocus, danger }:
 
   if (!open) return null;
   return (
-    <div className="ui-backdrop" onMouseDown={onClose}>
+    <div className="k-backdrop" onMouseDown={onClose}>
       <div
         ref={panelRef}
-        className={danger ? "ui-dialog ui-danger" : "ui-dialog"}
+        className={wide ? "k-dialog k-dialog-wide" : "k-dialog"}
         role="dialog"
         aria-modal="true"
         aria-label={label}

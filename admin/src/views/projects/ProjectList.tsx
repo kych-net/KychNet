@@ -1,7 +1,13 @@
-import { useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useState, type FormEvent } from "react";
 import { api, type Project } from "../../api";
+import type { Resource } from "@shared/hooks/useResource";
+import { useMediaQuery } from "@shared/hooks/useMediaQuery";
+import { useToast } from "@shared/ui/Toast";
+import { Button, Checkbox, Field, Input, Select, Textarea } from "@shared/ui/controls";
+import { Badge, Card, EmptyState } from "@shared/ui/surfaces";
 import { ErrorState } from "@shared/ui/States";
-import type { BusyLock, SetMessage } from "./common";
+import { DataTable, type Column } from "@shared/ui/DataTable";
+import { formatTime, type BusyLock } from "./common";
 
 /** 从仓库地址里推断项目名：取最后一段路径，去掉 .git 后缀。 */
 function slugFromUrl(value: string): string {
@@ -11,71 +17,65 @@ function slugFromUrl(value: string): string {
 }
 
 export interface ProjectListProps {
-  projects: Project[];
-  projectsLoading: boolean;
-  projectsFailed: boolean;
+  resource: Resource<Project[]>;
   showArchived: boolean;
   setShowArchived: (value: boolean) => void;
-  onRefresh: () => Promise<void>;
-  selected: Project | null;
-  onSelect: (project: Project) => Promise<void>;
-  creating: boolean;
-  setCreating: Dispatch<SetStateAction<boolean>>;
+  onSelect: (project: Project) => void;
   formBusy: BusyLock;
-  setError: SetMessage;
-  setNotice: SetMessage;
 }
 
-/** 左侧项目列表＋新建/导入表单。列表数据与刷新由主视图持有。 */
+/** 项目列表页：DataTable＋新建 / 导入 Card；窄屏单列堆叠。 */
 export function ProjectList({
-  projects,
-  projectsLoading,
-  projectsFailed,
+  resource,
   showArchived,
   setShowArchived,
-  onRefresh,
-  selected,
   onSelect,
-  creating,
-  setCreating,
   formBusy,
-  setError,
-  setNotice,
 }: ProjectListProps) {
-  // 隐藏项目在管理端始终可见（其它照旧），这个开关只是按隐藏状态过滤列表，方便聚焦。
+  const toast = useToast();
+  const narrow = useMediaQuery("(max-width: 960px)");
+  // 隐藏项目在管理端始终可见，这个开关只是按隐藏状态过滤列表，方便聚焦。
   const [showHidden, setShowHidden] = useState(true);
+  const [mode, setMode] = useState<"none" | "create" | "import">("none");
   const [newSlug, setNewSlug] = useState("");
   const [newDescription, setNewDescription] = useState("");
   // 站内模板项目 slug；空串表示空白项目。
   const [templateSlug, setTemplateSlug] = useState("");
-  // 从外部 Git 仓库导入（克隆）项目。
-  const [importing, setImporting] = useState(false);
   const [importUrl, setImportUrl] = useState("");
   const [importBranch, setImportBranch] = useState("");
+
+  const projects = resource.data ?? [];
+  const filtered = projects.filter((project) => showHidden || !project.hidden);
+
+  function resetForm() {
+    setMode("none");
+    setNewSlug("");
+    setNewDescription("");
+    setTemplateSlug("");
+    setImportUrl("");
+    setImportBranch("");
+  }
 
   async function createProject(event: FormEvent) {
     event.preventDefault();
     await formBusy.run(async () => {
-      setError("");
       try {
         const result = await api.createProject({
           slug: newSlug,
           description: newDescription,
           template: templateSlug || undefined,
         });
-        setCreating(false);
-        setNewSlug("");
-        setNewDescription("");
-        setTemplateSlug("");
-        setNotice(
+        resetForm();
+        toast(
           result.template
             ? `项目「${result.item.slug}」已从模板「${result.template}」浅克隆创建`
             : `项目「${result.item.slug}」已创建`,
+          "ok",
         );
-        await onRefresh();
-        await onSelect(result.item);
+        resource.refresh();
+        onSelect(result.item);
       } catch (e) {
-        setError((e as Error).message);
+        toast((e as Error).message, "danger");
       }
     });
   }
@@ -83,8 +83,6 @@ export function ProjectList({
   async function importProject(event: FormEvent) {
     event.preventDefault();
     await formBusy.run(async () => {
-      setError("");
-      setNotice("");
       try {
         const result = await api.importProject({
           slug: newSlug.trim(),
@@ -92,75 +90,64 @@ export function ProjectList({
           url: importUrl.trim(),
           branch: importBranch.trim() || undefined,
         });
-        setImporting(false);
-        setImportUrl("");
-        setImportBranch("");
-        setNewSlug("");
-        setNewDescription("");
-        setNotice(
+        resetForm();
+        toast(
           `项目「${result.item.slug}」已导入：${result.branches.length} 个分支、` +
             `${result.commits} 个提交、${result.objects} 个对象`,
+          "ok",
         );
-        await onRefresh();
-        await onSelect(result.item);
+        resource.refresh();
+        onSelect(result.item);
       } catch (e) {
-        setError((e as Error).message);
+        toast((e as Error).message, "danger");
       }
     });
   }
 
-  return (
-    <aside className="project-sidebar">
-      <div className="project-sidebar-head">
-        <div>
-          <span className="project-sidebar-kicker">Workspace</span>
-          <strong>项目仓库</strong>
+  const columns: Column<Project>[] = [
+    {
+      key: "slug",
+      head: "项目",
+      render: (row) => (
+        <div className="k-stack" style={{ gap: 0 }}>
+          <strong>{row.slug}</strong>
+          {row.description && <span className="k-muted k-small k-truncate">{row.description}</span>}
         </div>
-        <span className="project-count">{projects.length}</span>
-      </div>
-      <label className="project-archive-toggle">
-        <input
-          type="checkbox"
-          checked={showArchived}
-          onChange={(e) => setShowArchived(e.target.checked)}
-        />
-        显示已归档项目
-      </label>
-      <label className="project-archive-toggle">
-        <input
-          type="checkbox"
-          checked={showHidden}
-          onChange={(e) => setShowHidden(e.target.checked)}
-        />
-        显示已隐藏项目
-      </label>
-      <div className="project-new-row">
-        <button
-          type="button"
-          className="project-new-button"
-          onClick={() => {
-            setCreating((value) => !value);
-            setImporting(false);
-          }}
-        >
-          {creating ? "取消新建" : "+ 新建项目"}
-        </button>
-        <button
-          type="button"
-          className="project-new-button"
-          onClick={() => {
-            setImporting((value) => !value);
-            setCreating(false);
-          }}
-        >
-          {importing ? "取消导入" : "⇣ 从 Git 导入"}
-        </button>
-      </div>
-      {importing && (
-        <form className="project-create" onSubmit={importProject}>
-          <label>
-            仓库地址
-            <input
+      ),
+    },
+    {
+      key: "branch",
+      head: "默认分支",
+      width: "120px",
+      render: (row) => <Badge tone="accent">{row.default_branch}</Badge>,
+    },
+    {
+      key: "status",
+      head: "状态",
+      width: "140px",
+      render: (row) => (
+        <span className="k-row-tight">
+          {row.hidden && <Badge tone="warn">隐藏</Badge>}
+          {row.archived_at && <Badge tone="danger">已归档</Badge>}
+          {!row.hidden && !row.archived_at && <Badge tone="ok">正常</Badge>}
+        </span>
+      ),
+    },
+    {
+      key: "updated",
+      head: "更新时间",
+      width: "170px",
+      render: (row) => <span className="k-muted k-small">{formatTime(row.updated_at)}</span>,
+    },
+  ];
+
+  const formCard = mode !== "none" && (
+    <Card>
+      <strong>{mode === "create" ? "新建项目" : "从 Git 导入"}</strong>
+      <form className="k-stack" style={{ gap: "var(--k-space-3)" }} onSubmit={mode === "create" ? createProject : importProject}>
+        {mode === "import" && (
+          <Field label="仓库地址" hint="只支持 http/https 公开仓库，且历史里不能包含二进制文件（站内 Git 仅存 UTF-8 文本）。">
+            <Input
               value={importUrl}
               onChange={(e) => {
                 const value = e.target.value;
@@ -171,69 +158,22 @@ export function ProjectList({
               placeholder="https://github.com/owner/repo.git"
               required
             />
-          </label>
-          <label>
-            项目名
-            <input
-              value={newSlug}
-              onChange={(e) => setNewSlug(e.target.value)}
-              placeholder="repo"
-              required
-            />
-          </label>
-          <label>
-            描述
-            <textarea
-              value={newDescription}
-              onChange={(e) => setNewDescription(e.target.value)}
-              rows={2}
-            />
-          </label>
-          <label>
-            分支（可选）
-            <input
-              value={importBranch}
-              onChange={(e) => setImportBranch(e.target.value)}
-              placeholder="留空导入全部分支"
-            />
-          </label>
-          <p className="hint">
-            服务端会克隆该公开仓库的分支与完整提交历史，导入后可直接用站内 Git 地址继续推送。
-            只支持 http/https 公开仓库，且历史里不能包含二进制文件（站内 Git 仅存 UTF-8 文本）。
-          </p>
-          <button
-            type="submit"
-            disabled={formBusy.busy || !importUrl.trim() || !newSlug.trim()}
-          >
-            {formBusy.busy ? "克隆中…" : "开始导入"}
-          </button>
-        </form>
-      )}
-      {creating && (
-        <form className="project-create" onSubmit={createProject}>
-          <label>
-            项目名
-            <input
-              value={newSlug}
-              onChange={(e) => setNewSlug(e.target.value)}
-              placeholder="kych-net 或 我的项目"
-              required
-            />
-          </label>
-          <label>
-            描述
-            <textarea
-              value={newDescription}
-              onChange={(e) => setNewDescription(e.target.value)}
-              rows={3}
-            />
-          </label>
-          <label>
-            模板（可选）
-            <select
-              value={templateSlug}
-              onChange={(e) => setTemplateSlug(e.target.value)}
-            >
+          </Field>
+        )}
+        <Field label="项目名">
+          <Input
+            value={newSlug}
+            onChange={(e) => setNewSlug(e.target.value)}
+            placeholder={mode === "create" ? "kych-net 或 我的项目" : "repo"}
+            required
+          />
+        </Field>
+        <Field label="描述">
+          <Textarea value={newDescription} onChange={(e) => setNewDescription(e.target.value)} rows={2} />
+        </Field>
+        {mode === "create" ? (
+          <Field label="模板（可选）" hint={templateSlug ? `将以浅克隆方式复制模板「${templateSlug}」默认分支的最新文件快照，不带模板的提交历史。` : undefined}>
+            <Select value={templateSlug} onChange={(e) => setTemplateSlug(e.target.value)}>
               <option value="">空白项目</option>
               {projects
                 .filter((project) => !project.archived_at)
@@ -243,50 +183,101 @@ export function ProjectList({
                     {project.description ? ` — ${project.description}` : ""}
                   </option>
                 ))}
-            </select>
-          </label>
-          <p className="hint">
-            项目会出现在 <code>/项目/{newSlug || "<项目名>"}/</code>，仓库地址为 <code>/git/</code>。
-            源码请使用 UTF-8 文本，二进制文件请通过 Git LFS 推送。
-          </p>
-          {templateSlug && (
-            <p className="hint">
-              将以浅克隆方式复制模板「{templateSlug}」默认分支的最新文件快照，
-              不带模板的提交历史；新项目的第一次提交记录为「从模板创建」。
-            </p>
+            </Select>
+          </Field>
+        ) : (
+          <Field label="分支（可选）" hint="服务端会克隆该公开仓库的分支与完整提交历史，导入后可直接用站内 Git 地址继续推送。">
+            <Input
+              value={importBranch}
+              onChange={(e) => setImportBranch(e.target.value)}
+              placeholder="留空导入全部分支"
+            />
+          </Field>
+        )}
+        <div className="k-row">
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={
+              formBusy.busy ||
+              !newSlug.trim() ||
+              (mode === "import" && !importUrl.trim())
+            }
+          >
+            {formBusy.busy ? (mode === "create" ? "创建中…" : "克隆中…") : mode === "create" ? "创建" : "开始导入"}
+          </Button>
+          <Button onClick={resetForm}>取消</Button>
+          {mode === "create" && (
+            <span className="k-muted k-small">
+              项目会出现在 <code>/项目/{newSlug || "<项目名>"}/</code>，仓库地址为 <code>/git/</code>。
+            </span>
           )}
-          <button type="submit" disabled={formBusy.busy}>
-            {formBusy.busy ? "创建中…" : "创建"}
-          </button>
-        </form>
-      )}
+        </div>
+      </form>
+    </Card>
+  );
 
-      {projectsLoading && <p className="hint">加载项目…</p>}
-      {projectsFailed && !projectsLoading && (
-        <ErrorState message="项目列表加载失败。" onRetry={() => void onRefresh()} />
+  const tableCard = (
+    <Card>
+      <div className="k-row">
+        <Checkbox label="显示已归档" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+        <Checkbox label="显示已隐藏" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
+        <span className="k-muted k-small">{filtered.length} 个项目</span>
+      </div>
+      {resource.error && <ErrorState message={resource.error} onRetry={resource.retry} />}
+      <DataTable
+        columns={columns}
+        rows={filtered}
+        rowKey={(row) => row.id}
+        loading={resource.loading}
+        onRowClick={onSelect}
+        empty={<EmptyState title="还没有项目" hint="新建一个项目，或从外部 Git 仓库导入。" />}
+      />
+    </Card>
+  );
+
+  return (
+    <div className="k-stack">
+      <div className="k-spread">
+        <div>
+          <h2>项目</h2>
+          <p className="k-muted k-small">管理站内 Git 项目仓库；点击一行进入工作区。</p>
+        </div>
+        <div className="k-row-tight">
+          <Button
+            variant={mode === "create" ? "primary" : "outline"}
+            onClick={() => setMode((value) => (value === "create" ? "none" : "create"))}
+          >
+            + 新建项目
+          </Button>
+          <Button
+            variant={mode === "import" ? "primary" : "outline"}
+            onClick={() => setMode((value) => (value === "import" ? "none" : "import"))}
+          >
+            ⇣ 从 Git 导入
+          </Button>
+        </div>
+      </div>
+      {narrow ? (
+        <>
+          {formCard}
+          {tableCard}
+        </>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(280px, 1fr)", gap: "var(--k-space-4)", alignItems: "start" }}>
+          {tableCard}
+          <div className="k-stack">
+            {formCard || (
+              <Card>
+                <EmptyState
+                  title="开始一个项目"
+                  hint="点击右上角「新建项目」或「从 Git 导入」，表单会出现在这里。"
+                />
+              </Card>
+            )}
+          </div>
+        </div>
       )}
-      <ul className="project-list">
-        {projects
-          .filter((project) => showHidden || !project.hidden)
-          .map((project) => (
-            <li key={project.id}>
-              <button
-                type="button"
-                className={selected?.id === project.id ? "active" : ""}
-                onClick={() => void onSelect(project)}
-              >
-                <span className="project-avatar">{project.slug.slice(0, 1).toUpperCase()}</span>
-                <span className="project-list-copy">
-                  <strong>{project.slug}</strong>
-                  {project.description && <small>{project.description}</small>}
-                </span>
-                {project.hidden && <span className="pill pill-hidden">隐藏</span>}
-                {project.archived_at && <span className="pill pill-archived">已归档</span>}
-                <span className="project-chevron" aria-hidden="true">›</span>
-              </button>
-            </li>
-          ))}
-      </ul>
-    </aside>
+    </div>
   );
 }

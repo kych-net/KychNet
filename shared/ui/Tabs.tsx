@@ -9,7 +9,7 @@ type Props<K extends string> = {
   label: string;
 };
 
-/** 选项卡：roving tabindex + 方向键/Home/End，焦点跟随选中项。 */
+/** 选项卡 v2：roving tabindex + 方向键/Home/End。 */
 export function Tabs<K extends string>({ items, value, onChange, label }: Props<K>) {
   const refs = useRef(new Map<K, HTMLButtonElement>());
 
@@ -41,7 +41,7 @@ export function Tabs<K extends string>({ items, value, onChange, label }: Props<
   }
 
   return (
-    <div className="ui-tabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+    <div className="k-tabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>
       {items.map((item) => (
         <button
           key={item.key}
@@ -53,7 +53,7 @@ export function Tabs<K extends string>({ items, value, onChange, label }: Props<
           role="tab"
           aria-selected={item.key === value}
           tabIndex={item.key === value ? 0 : -1}
-          className={item.key === value ? "ui-tab active" : "ui-tab"}
+          className={item.key === value ? "k-tab k-tab-active" : "k-tab"}
           onClick={() => onChange(item.key)}
         >
           {item.label}

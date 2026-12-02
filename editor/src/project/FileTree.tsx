@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@admin/api";
 import type { ChangeMap } from "@shared/lib/drafts";
+import { Badge, Skeleton } from "@shared/ui/surfaces";
+import { ErrorState } from "@shared/ui/States";
 import type { ProjectDirItem } from "./types";
 import { errText } from "./types";
 
@@ -23,13 +25,13 @@ export function FileTree({
 }) {
   const [items, setItems] = useState<Record<string, ProjectDirItem[]>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({ "": true });
-  const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
+  const [rootLoading, setRootLoading] = useState(true);
   const epoch = useRef(0);
 
   const loadDir = useCallback(
     async (dir: string, token: number) => {
-      setLoading((prev) => ({ ...prev, [dir]: true }));
+      if (dir === "") setRootLoading(true);
       try {
         const res = await api.projectTree(projectId, refName, dir);
         if (epoch.current !== token) return;
@@ -37,21 +39,23 @@ export function FileTree({
       } catch (e) {
         if (epoch.current === token) setError(errText(e));
       } finally {
-        if (epoch.current === token) {
-          setLoading((prev) => ({ ...prev, [dir]: false }));
-        }
+        if (epoch.current === token && dir === "") setRootLoading(false);
       }
     },
     [projectId, refName],
   );
 
-  useEffect(() => {
+  const reloadRoot = useCallback(() => {
     const token = ++epoch.current;
     setItems({});
     setOpen({ "": true });
     setError("");
     void loadDir("", token);
-  }, [loadDir, refreshKey]);
+  }, [loadDir]);
+
+  useEffect(() => {
+    reloadRoot();
+  }, [reloadRoot, refreshKey]);
 
   const toggle = (dir: string) => {
     const next = !open[dir];
@@ -65,13 +69,13 @@ export function FileTree({
   const renderDir = (dir: string, depth: number): ReactNode => {
     const list = items[dir];
     if (!list) {
-      return <div className="pv-tree-loading">加载中…</div>;
+      return <Skeleton rows={2} />;
     }
     if (list.length === 0 && depth === 0) {
-      return <p className="pv-hint">仓库是空的，新建一个文件开始吧。</p>;
+      return <p className="k-small k-muted">仓库是空的，新建一个文件开始吧。</p>;
     }
     return (
-      <ul className="pv-tree-list">
+      <ul>
         {[...list]
           .sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name))
           .map((item) => {
@@ -81,14 +85,14 @@ export function FileTree({
                 <li key={item.path}>
                   <button
                     type="button"
-                    className="pv-tree-row pv-tree-dir"
+                    className="ed-tree-row"
                     onClick={() => toggle(item.path)}
                     aria-expanded={!!open[item.path]}
                   >
-                    <span className="pv-tree-caret">{open[item.path] ? "▾" : "▸"}</span>
-                    <span className="pv-tree-icon">📁</span>
-                    <span className="pv-tree-name">{item.name}</span>
-                    {count > 0 && <span className="pv-change-dot">{count}</span>}
+                    <span className="ed-tree-caret" aria-hidden="true">{open[item.path] ? "▾" : "▸"}</span>
+                    <span aria-hidden="true">📁</span>
+                    <span className="ed-tree-name">{item.name}</span>
+                    {count > 0 && <Badge tone="warn">{count}</Badge>}
                   </button>
                   {open[item.path] && renderDir(item.path, depth + 1)}
                 </li>
@@ -99,16 +103,16 @@ export function FileTree({
               <li key={item.path}>
                 <button
                   type="button"
-                  className={`pv-tree-row pv-tree-file${activePath === item.path ? " is-active" : ""}`}
+                  className={`ed-tree-row${activePath === item.path ? " ed-tree-active" : ""}`}
                   onClick={() => onOpen(item.path)}
                 >
-                  <span className="pv-tree-caret" />
-                  <span className="pv-tree-icon">📄</span>
-                  <span className="pv-tree-name">{item.name}</span>
+                  <span className="ed-tree-caret" aria-hidden="true" />
+                  <span aria-hidden="true">📄</span>
+                  <span className="ed-tree-name">{item.name}</span>
                   {change && (
-                    <span className={`pv-change-tag pv-change-${change.kind}`}>
+                    <Badge tone={change.kind === "add" ? "ok" : change.kind === "delete" ? "danger" : "accent"}>
                       {change.kind === "add" ? "A" : change.kind === "delete" ? "D" : "M"}
-                    </span>
+                    </Badge>
                   )}
                 </button>
               </li>
@@ -119,9 +123,9 @@ export function FileTree({
   };
 
   return (
-    <div className="pv-tree">
-      {error && <p className="pv-error">{error}</p>}
-      {loading[""] ? <div className="pv-tree-loading">加载文件树…</div> : renderDir("", 0)}
+    <div className="ed-tree">
+      {error && <ErrorState message={error} onRetry={reloadRoot} />}
+      {rootLoading ? <Skeleton rows={4} /> : renderDir("", 0)}
     </div>
   );
 }

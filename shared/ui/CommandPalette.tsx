@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "./Dialog";
 
 export type Command = {
@@ -9,26 +9,18 @@ export type Command = {
   run: () => void;
 };
 
-type Props = {
-  open: boolean;
-  onClose: () => void;
-  commands: Command[];
-};
+type Props = { open: boolean; onClose: () => void; commands: Command[] };
 
-/** Ctrl+K 命令面板：搜索＋方向键选择＋Enter 执行，焦点陷阱由 Dialog 提供。 */
+/** Ctrl+K 命令面板 v2：搜索＋方向键＋Enter。 */
 export function CommandPalette({ open, onClose, commands }: Props) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return commands;
     return commands.filter((command) =>
-      `${command.label} ${command.keywords ?? ""} ${command.hint ?? ""}`
-        .toLowerCase()
-        .includes(q),
+      `${command.label} ${command.keywords ?? ""} ${command.hint ?? ""}`.toLowerCase().includes(q),
     );
   }, [commands, query]);
 
@@ -61,25 +53,24 @@ export function CommandPalette({ open, onClose, commands }: Props) {
   }
 
   return (
-    <Dialog open={open} onClose={onClose} label="命令面板" initialFocus="input">
-      <div className="ui-palette" onKeyDown={onKeyDown}>
+    <Dialog open={open} onClose={onClose} label="命令面板" initialFocus="input" wide>
+      <div className="k-palette" onKeyDown={onKeyDown}>
         <input
-          ref={inputRef}
-          className="ui-palette-input"
+          className="k-input k-palette-input"
           value={query}
           placeholder="输入命令或搜索视图…"
           aria-label="搜索命令"
           onChange={(event) => setQuery(event.target.value)}
         />
-        <div className="ui-palette-list" role="listbox" aria-label="命令" ref={listRef}>
-          {filtered.length === 0 && <p className="ui-state ui-empty">没有匹配的命令</p>}
+        <div className="k-palette-list" role="listbox" aria-label="命令">
+          {filtered.length === 0 && <p className="k-empty">没有匹配的命令</p>}
           {filtered.map((command, i) => (
             <button
               key={command.id}
               type="button"
               role="option"
               aria-selected={i === index}
-              className={i === index ? "ui-palette-item active" : "ui-palette-item"}
+              className={i === index ? "k-palette-item k-palette-active" : "k-palette-item"}
               onMouseEnter={() => setIndex(i)}
               onClick={() => {
                 onClose();
@@ -91,7 +82,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
             </button>
           ))}
         </div>
-        <p className="ui-palette-foot hint">↑↓ 选择 · Enter 执行 · Esc 关闭</p>
+        <p className="k-palette-foot k-faint k-xs">↑↓ 选择 · Enter 执行 · Esc 关闭</p>
       </div>
     </Dialog>
   );

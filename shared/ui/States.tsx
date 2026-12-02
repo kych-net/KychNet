@@ -1,35 +1,31 @@
 import type { ReactNode } from "react";
+import { Button } from "./controls";
+import { Skeleton } from "./surfaces";
 
-/** 资源三态的统一呈现：加载 / 失败可重试 / 空态。 */
 export function Loading({ text = "加载中…" }: { text?: string }) {
   return (
-    <p className="ui-state ui-loading" role="status">
-      {text}
-    </p>
+    <div className="k-stack" role="status" aria-label={text}>
+      <Skeleton rows={3} />
+    </div>
   );
 }
 
-export function ErrorState({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry?: () => void;
-}) {
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <p className="ui-state ui-error" role="alert">
-      {message}
+    <div className="k-empty k-error-state" role="alert">
+      <strong className="k-danger-text">加载失败</strong>
+      <p className="k-muted k-small">{message}</p>
       {onRetry && (
-        <button type="button" className="ui-retry" onClick={onRetry}>
+        <Button size="sm" onClick={onRetry}>
           重试
-        </button>
+        </Button>
       )}
-    </p>
+    </div>
   );
 }
 
 export function EmptyState({ children }: { children: ReactNode }) {
-  return <p className="ui-state ui-empty">{children}</p>;
+  return <div className="k-empty">{children}</div>;
 }
 
 type Resource<T> = {
@@ -39,7 +35,6 @@ type Resource<T> = {
   retry: () => void;
 };
 
-/** 三态渲染helper：加载/错误/空/内容一次接线。 */
 export function ResourceView<T>({
   resource,
   empty,
@@ -49,8 +44,9 @@ export function ResourceView<T>({
   empty: ReactNode;
   children: (data: T) => ReactNode;
 }) {
-  if (resource.loading) return <Loading />;
-  if (resource.error) return <ErrorState message={resource.error} onRetry={resource.retry} />;
+  if (resource.loading && resource.data == null) return <Loading />;
+  if (resource.error && resource.data == null)
+    return <ErrorState message={resource.error} onRetry={resource.retry} />;
   if (resource.data == null) return <EmptyState>{empty}</EmptyState>;
   return <>{children(resource.data)}</>;
 }

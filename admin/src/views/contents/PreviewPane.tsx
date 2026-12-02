@@ -2,30 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { marked } from "marked";
 import { api, type ContentFormat } from "../../api";
-import { normalizeHeading, previewDocument, stripPreviewHeader, supportsPreview } from "./helpers";
+import { Badge, Card, EmptyState } from "@shared/ui/surfaces";
+import { ErrorState } from "@shared/ui/States";
+import { formatLabel, normalizeHeading, previewDocument, stripPreviewHeader, supportsPreview } from "./helpers";
 
 type Props = {
   body: string;
   format: ContentFormat;
-  previewOn: boolean;
   editorView: EditorView | null;
 };
 
-/** 实时预览面板：防抖渲染 + 编辑器→预览滚动同步。始终挂载，previewOn 只控制呈现。 */
-export function PreviewPane({ body, format, previewOn, editorView }: Props) {
+/** 右栏实时预览：防抖渲染 + 编辑器→预览滚动同步。只在需要时挂载。 */
+export function PreviewPane({ body, format, editorView }: Props) {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
-  const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
   const previewSupported = supportsPreview(format);
 
   useEffect(() => {
-    if (!previewOn || !previewSupported) {
-      setPreviewHtml("");
-      setPreviewError("");
-      setPreviewLoading(false);
-      return;
-    }
+    if (!previewSupported) return;
     // SVG 直接交给 iframe；Markdown 和 HTML 用浏览器端渲染，不走 API。
     if (format === "svg") {
       setPreviewHtml(body);
@@ -34,8 +30,7 @@ export function PreviewPane({ body, format, previewOn, editorView }: Props) {
       return;
     }
     if (format === "html" || format === "markdown") {
-      // 长文档逐字符解析会拖慢输入：延迟一小段时间再渲染，
-      // 期间用户继续打字就取消上一次。
+      // 长文档逐字符解析会拖慢输入：延迟一小段时间再渲染，期间继续打字就取消上一次。
       let cancelled = false;
       const timer = window.setTimeout(async () => {
         if (cancelled) return;
@@ -45,21 +40,12 @@ export function PreviewPane({ body, format, previewOn, editorView }: Props) {
           if (format === "html") {
             html = source;
           } else if (/\$|\\\(|\\\[/.test(source)) {
-            // 只有正文里出现公式标记时才加载 Temml：转换器约 200 KB，
-            // 不写公式的用户不必为它买单。转换结果仍是 MathML，与线上一致。
+            // 只有正文出现公式标记时才加载 Temml（约 200 KB），结果仍是 MathML，与线上一致。
             const { embedLatexMath } = await import("../../components/markdownMath");
             if (cancelled) return;
-            html = marked.parse(embedLatexMath(source), {
-              async: false,
-              gfm: true,
-              breaks: false,
-            }) as string;
+            html = marked.parse(embedLatexMath(source), { async: false, gfm: true, breaks: false }) as string;
           } else {
-            html = marked.parse(source, {
-              async: false,
-              gfm: true,
-              breaks: false,
-            }) as string;
+            html = marked.parse(source, { async: false, gfm: true, breaks: false }) as string;
           }
           if (cancelled) return;
           setPreviewHtml(html);
@@ -104,20 +90,20 @@ export function PreviewPane({ body, format, previewOn, editorView }: Props) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [body, format, previewOn, previewSupported]);
+  }, [body, format, previewSupported]);
 
-  // 编辑器 → 预览的滚动同步：按滚动比例映射（两侧排版高度不同，按比例误差最小）。
-  // 预览 iframe 每次重新渲染都会重新加载，load 时按当前编辑器位置再对齐一次。
+  // 编辑器 → 预览滚动同步。预览 iframe 每次重渲染都会重新加载，
+  // load 时按当前编辑器位置再对齐一次。
   useEffect(() => {
-    if (!previewOn || !editorView) return;
+    if (!editorView) return;
     const view = editorView;
     const scroller = view.scrollDOM;
-    const frame = previewFrameRef.current;
+    const frame = frameRef.current;
     let raf = 0;
 
-    // 源码行与渲染后高度不成比例，纯比例滚动在长文里会偏；只取最近两个标题
-    // 插值又会在跨节时跳一下。这里用「全部标题」建一张 行号 → 预览纵坐标 的
-    // 分段线性映射：映射在节点处连续，滚动时预览不会跳。
+    // 源码行与渲染高度不成比例，纯比例滚动在长文里会偏；只取最近两个标题插值
+    // 又会在跨节时跳一下。用「全部标题」建一张 行号 → 预览纵坐标 的分段线性映射：
+    // 映射在节点处连续，滚动时预览不会跳。
     let lineMap: { lines: number[]; ys: number[] } | null = null;
 
     const buildLineMap = (doc: Document) => {
@@ -132,7 +118,7 @@ export function PreviewPane({ body, format, previewOn, editorView }: Props) {
         const text = src.line(n).text;
         if (!/^#{1,6}\s+\S/.test(text)) continue;
         const label = normalizeHeading(text);
-        // 按顺序匹配，重复标题也不会错位
+        // 按顺序匹配，重复标题也不会错位。
         for (let i = cursor; i < nodes.length; i++) {
           if (normalizeHeading(nodes[i].textContent ?? "") === label) {
             lines.push(n);
@@ -182,15 +168,13 @@ export function PreviewPane({ body, format, previewOn, editorView }: Props) {
         frame?.contentWindow?.scrollTo(0, Math.round(previewYForLine(doc, map, topLine)));
         return;
       }
-
-      // 没有标题可用时退回整体比例
+      // 没有标题可用时退回整体比例。
       const ratio = Math.min(1, Math.max(0, scroller.scrollTop / editorMax));
       const root = doc.documentElement;
       const previewMax = root.scrollHeight - root.clientHeight;
       if (previewMax <= 0) return;
       frame?.contentWindow?.scrollTo(0, Math.round(ratio * previewMax));
     };
-
 
     const onScroll = () => {
       if (raf) return;
@@ -211,33 +195,35 @@ export function PreviewPane({ body, format, previewOn, editorView }: Props) {
       frame?.removeEventListener("load", onLoad);
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [previewOn, editorView, previewHtml]);
+  }, [editorView, previewHtml]);
 
-  if (!previewOn) return null;
   if (!previewSupported) {
     return (
-      <div className="preview-empty">
-        实时预览目前支持 Markdown、HTML 和 Wikidot；Typst / CSS 请保存后查看正式页面。
-      </div>
+      <Card>
+        <EmptyState
+          title="该格式暂不支持实时预览"
+          hint="Markdown、HTML、Wikidot、SVG 可实时预览；Typst / CSS 请保存后查看正式页面。"
+        />
+      </Card>
     );
   }
   return (
-    <div className="preview-pane">
-      <div className="preview-head">
-        <span>预览</span>
-        {previewLoading && <span>渲染中…</span>}
+    <Card>
+      <div className="k-spread">
+        <strong>预览</strong>
+        {previewLoading ? <Badge tone="accent">渲染中…</Badge> : <Badge>{formatLabel(format)}</Badge>}
       </div>
       {previewError ? (
-        <p className="error preview-error">{previewError}</p>
+        <ErrorState message={previewError} />
       ) : (
         <iframe
-          ref={previewFrameRef}
-          className="preview-frame"
+          ref={frameRef}
+          className="kc-preview-frame"
           title="内容预览"
           sandbox="allow-same-origin"
           srcDoc={previewDocument(previewHtml)}
         />
       )}
-    </div>
+    </Card>
   );
 }

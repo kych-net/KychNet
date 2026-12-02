@@ -1,73 +1,75 @@
+/* KychNet 设计系统 v2 —— 完全重构版 token。
+   语义色 + 尺度 scale；旧晨昏变量不再作为来源。 */
 :root,
 [data-theme="light"] {
-  /* 晨昏 · 浅色：暖纸底 + 破晓琥珀 + 暮色靛，与内容站保持同一套配色。 */
-  --bg: #faf8f5;
-  --panel: #ffffff;
-  --panel-soft: #f6f3ee;
-  --text: #26221e;
-  --muted: #7c756c;
-  --border: #e9e3da;
-  --border-strong: #dcd4c8;
-  --accent: #b45309;
-  --accent-hover: #92400e;
-  --accent-soft: #fbf1e3;
-  --accent-2: #6d5ce7;
-  --accent-text: #ffffff;
-  --dawn: #f59e0b;
-  --dusk: #6366f1;
-  --glow: rgba(245, 158, 11, 0.10);
-  --code-bg: #f7f5f1;
-  --surface: #ffffff;
-  --warning: #b45309;
-  --radius: 12px;
-  --serif: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", serif;
-  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --error-bg: #fdf1ed;
-  --error-border: #f3c9bb;
-  --error-text: #b4361f;
-  --notice-bg: #eaf5e9;
-  --notice-border: #bfe0bb;
-  --notice-text: #256b33;
+  --k-bg: #f4f5f7;
+  --k-surface: #ffffff;
+  --k-surface-2: #eceef1;
+  --k-surface-3: #e2e5e9;
+  --k-border: #d8dce2;
+  --k-border-strong: #b9c0c9;
+  --k-text: #171a1f;
+  --k-muted: #5b6470;
+  --k-faint: #8a93a0;
+  --k-accent: #2f6fed;
+  --k-accent-strong: #1d55c4;
+  --k-accent-soft: #e8f0fe;
+  --k-accent-contrast: #ffffff;
+  --k-danger: #c2372e;
+  --k-danger-soft: #fdecea;
+  --k-ok: #177245;
+  --k-ok-soft: #e6f4ec;
+  --k-warn: #9a6b00;
+  --k-warn-soft: #fdf3d7;
+  --k-ring: rgba(47, 111, 237, 0.35);
+  --k-shadow-1: 0 1px 2px rgba(16, 20, 26, 0.06), 0 1px 6px rgba(16, 20, 26, 0.05);
+  --k-shadow-2: 0 4px 14px rgba(16, 20, 26, 0.10);
+  --k-shadow-3: 0 12px 40px rgba(16, 20, 26, 0.18);
+  --k-r-sm: 6px;
+  --k-r-md: 10px;
+  --k-r-lg: 14px;
+  --k-r-full: 999px;
+  --k-space-1: 4px;
+  --k-space-2: 8px;
+  --k-space-3: 12px;
+  --k-space-4: 16px;
+  --k-space-5: 24px;
+  --k-space-6: 32px;
+  --k-font-xs: 11px;
+  --k-font-sm: 12px;
+  --k-font-md: 13px;
+  --k-font-lg: 15px;
+  --k-font-xl: 18px;
+  --k-font-2xl: 22px;
+  --k-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --k-font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --k-sidebar-w: 216px;
+  --k-topbar-h: 52px;
   color-scheme: light;
 }
-
 [data-theme="dark"] {
-  /* 晨昏 · 深色：夜靛底 + 琥珀金 + 暮紫。 */
-  --bg: #10131c;
-  --panel: #171c27;
-  --panel-soft: #1c2230;
-  --text: #e9e7e2;
-  --muted: #9a9aa6;
-  --border: #2a3140;
-  --border-strong: #384156;
-  --accent: #f0b057;
-  --accent-hover: #f7c982;
-  --accent-soft: #2a2216;
-  --accent-2: #a78bfa;
-  --accent-text: #1a1204;
-  --dawn: #fbbf24;
-  --dusk: #818cf8;
-  --glow: rgba(99, 102, 241, 0.14);
-  --code-bg: #1b2130;
-  --surface: #171c27;
-  --warning: #f0b057;
-  --radius: 12px;
-  --error-bg: #321a16;
-  --error-border: #6b342a;
-  --error-text: #f5a08c;
-  --notice-bg: #15271c;
-  --notice-border: #2d5b3a;
-  --notice-text: #8ee6a8;
+  --k-bg: #101216;
+  --k-surface: #181b21;
+  --k-surface-2: #20242b;
+  --k-surface-3: #2a2f37;
+  --k-border: #2e343d;
+  --k-border-strong: #414a56;
+  --k-text: #e8eaee;
+  --k-muted: #9aa3af;
+  --k-faint: #6b7480;
+  --k-accent: #6ea0ff;
+  --k-accent-strong: #8fb6ff;
+  --k-accent-soft: #1c2739;
+  --k-accent-contrast: #0d1420;
+  --k-danger: #f08a80;
+  --k-danger-soft: #3a201d;
+  --k-ok: #7fd6a4;
+  --k-ok-soft: #16281f;
+  --k-warn: #e5c07b;
+  --k-warn-soft: #332a14;
+  --k-ring: rgba(110, 160, 255, 0.4);
+  --k-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --k-shadow-2: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --k-shadow-3: 0 12px 40px rgba(0, 0, 0, 0.6);
   color-scheme: dark;
-}
-
-/* 阴影补充变量（原管理端单体 2026 UI refresh 块） */
-:root,
-[data-theme="light"] {
-  --shadow: 0 12px 30px rgba(40, 30, 20, 0.10);
-  --shadow-soft: 0 1px 2px rgba(40, 30, 20, 0.05);
-}
-[data-theme="dark"] {
-  --shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
-  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3);
 }

@@ -1,17 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "@admin/api";
 import { useResource } from "@shared/hooks/useResource";
-import { ErrorState } from "@shared/ui/States";
+import { Button, Field, Input } from "@shared/ui/controls";
+import { Badge } from "@shared/ui/surfaces";
+import { DataTable, type Column } from "@shared/ui/DataTable";
+import { Dialog } from "@shared/ui/Dialog";
+import { ErrorState, Loading } from "@shared/ui/States";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useToast } from "@shared/ui/Toast";
 import { ServerDiffView } from "./DiffView";
-import { useConfirm } from "../confirm";
-import { useBusy } from "../useBusy";
+import { useAction } from "../hooks";
 import type { CommitDetail, CommitSummary } from "./types";
-import { copyText, errText, firstLine, formatTime, shortOid } from "./types";
+import { copyText, firstLine, formatTime, shortOid } from "./types";
 
 const PAGE = 50;
 
 type CommitPage = { items: CommitSummary[]; hasMore: boolean; offset: number };
 
+/** 提交历史：DataTable 分页列表 + 详情 Dialog（差异 / 还原 / 建分支）。 */
 export function HistoryView({
   projectId,
   refName,
@@ -19,7 +25,6 @@ export function HistoryView({
   readOnly,
   onOpenRef,
   onChanged,
-  onNotify,
 }: {
   projectId: string;
   refName: string;
@@ -27,16 +32,13 @@ export function HistoryView({
   readOnly: boolean;
   onOpenRef: (ref: string) => void;
   onChanged: () => void;
-  onNotify: (message: string) => void;
 }) {
-  const [detail, setDetail] = useState<CommitDetail | null>(null);
+  const toast = useToast();
+  const ask = useConfirm();
   const [selected, setSelected] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [branchName, setBranchName] = useState("");
-  // 详情请求单独计数：慢响应不能覆盖用户后点的提交。
-  const detailEpoch = useRef(0);
-  const { busy: acting, error: actionError, setError, run } = useBusy();
-  const { confirm, confirmNode } = useConfirm();
+  const { busy: acting, act } = useAction();
 
   // 分页请求描述：start=0 且 reset 时替换列表，否则追加「加载更多」结果。
   // 分支 / 刷新（listKey 变化）时在渲染期同步重置，保证 useResource 的
@@ -71,127 +73,79 @@ export function HistoryView({
     setLoadKey((value) => value + 1);
   };
 
-  useEffect(() => {
-    // 列表换了（分支 / 刷新）：作废所有在途详情请求。
-    detailEpoch.current += 1;
-    setDetail(null);
-    setSelected(null);
-  }, [projectId, refName, refreshKey]);
+  // 详情三态交给 useResource（内建代际守卫）：慢响应不能覆盖后点的提交。
+  const detailRes = useResource<CommitDetail | null>(async () => {
+    if (!selected) return null;
+    const res = await api.commitDetail(projectId, selected);
+    return res.item;
+  }, [projectId, selected]);
 
-  const select = async (oid: string) => {
-    if (selected === oid) {
-      detailEpoch.current += 1;
-      setSelected(null);
-      setDetail(null);
-      return;
-    }
-    const token = ++detailEpoch.current;
+  const open = (oid: string) => {
     setSelected(oid);
-    setDetail(null);
     setMessage("");
-    setError("");
-    try {
-      const res = await api.commitDetail(projectId, oid);
-      if (detailEpoch.current !== token) return;
-      setDetail(res.item);
-    } catch (e) {
-      if (detailEpoch.current === token) setError(errText(e));
-    }
+    setBranchName("");
   };
+
+  const target = commits.find((commit) => commit.oid === selected);
 
   const revert = async () => {
     if (!selected) return;
-    const target = commits.find((commit) => commit.oid === selected);
-    const ok = await confirm({
-      title: `还原提交 ${shortOid(selected)}？`,
-      body: (
-        <>
-          <p>
-            这会把 {shortOid(selected)}
-            {target ? `「${firstLine(target.message)}」` : ""} 的改动反向应用，
-            并在当前分支 <code className="pv-path">{refName}</code> 上生成一个新的还原提交。
-          </p>
-          <p>已有历史不会被改写，但工作区内容会随之变化。</p>
-        </>
-      ),
-      confirmText: "生成还原提交",
-      danger: true,
-    });
+    const ok = await ask(
+      `这会把 ${shortOid(selected)}${target ? `「${firstLine(target.message)}」` : ""} 的改动反向应用，并在当前分支 ${refName} 上生成一个新的还原提交。\n已有历史不会被改写，但工作区内容会随之变化。`,
+      { title: `还原提交 ${shortOid(selected)}？`, confirmLabel: "生成还原提交", danger: true },
+    );
     if (!ok) return;
-    await run(async () => {
+    await act(async () => {
       await api.revertCommit(projectId, { ref: refName, commit: selected, message: message.trim() || undefined });
       setMessage("");
-      onNotify("已生成还原提交");
       onChanged();
       reload();
-    });
+    }, "已生成还原提交");
   };
 
   const createBranch = async () => {
     if (!selected || !branchName.trim()) return;
-    await run(async () => {
+    await act(async () => {
       await api.createBranch(projectId, { name: branchName.trim(), from: selected });
       setBranchName("");
-      onNotify(`已从 ${shortOid(selected)} 创建分支`);
       onChanged();
-    });
+    }, `已从 ${shortOid(selected)} 创建分支`);
   };
 
-  const shownError = actionError;
+  const columns: Column<CommitSummary>[] = [
+    { key: "oid", head: "提交", width: "84px", render: (c) => <code className="k-mono">{shortOid(c.oid)}</code> },
+    { key: "msg", head: "说明", render: (c) => firstLine(c.message) },
+    {
+      key: "meta",
+      head: "作者 / 时间",
+      width: "200px",
+      render: (c) => <span className="k-small k-muted">{c.author_name} · {formatTime(c.committed_at)}</span>,
+    },
+    {
+      key: "merge",
+      head: "",
+      width: "60px",
+      render: (c) => (c.second_parent_oid ? <Badge>合并</Badge> : null),
+    },
+  ];
 
   return (
-    <div className="pv-history">
-      <div className="pv-section-head">
-        <div>
-          <h2>提交历史</h2>
-          <p className="pv-hint"><code className="pv-path">{refName}</code> · 点击提交查看差异</p>
-        </div>
-        <button type="button" className="pv-btn pv-btn-ghost" onClick={reload} disabled={busy}>刷新</button>
+    <div className="k-stack">
+      <div className="k-section-head">
+        <p className="k-small k-muted"><code className="k-mono">{refName}</code> · 点击提交查看差异</p>
+        <Button size="sm" variant="ghost" onClick={reload} disabled={busy}>刷新</Button>
       </div>
-      {shownError && <p className="pv-error" role="alert">{shownError}</p>}
-      {/* 失败与「暂无提交」必须区分：加载失败给重试入口，而不是空态文案。 */}
       {commitsRes.error && <ErrorState message={commitsRes.error} onRetry={commitsRes.retry} />}
-
-      <div className="pv-commit-list">
-        {commits.map((commit) => (
-          <div className="pv-commit-item" key={commit.oid}>
-            <button type="button" className={`pv-commit-row${selected === commit.oid ? " is-active" : ""}`} aria-expanded={selected === commit.oid} onClick={() => void select(commit.oid)}>
-              <span className="pv-oid">{shortOid(commit.oid)}</span>
-              <span className="pv-commit-msg">{firstLine(commit.message)}</span>
-              <span className="pv-commit-meta">{commit.author_name} · {formatTime(commit.committed_at)}</span>
-              {commit.second_parent_oid && <span className="pv-chip">合并</span>}
-            </button>
-            {selected === commit.oid && (
-              <div className="pv-commit-detail">
-                <div className="pv-inline-actions">
-                  <button type="button" className="pv-btn pv-btn-ghost" onClick={() => void copyText(commit.oid).then(() => onNotify("提交 OID 已复制")).catch((e) => setError(errText(e)))}>复制 OID</button>
-                  <button type="button" className="pv-btn pv-btn-ghost" onClick={() => onOpenRef(commit.oid)}>浏览此版本</button>
-                </div>
-                {detail ? <ServerDiffView files={detail.files} /> : <p className="pv-hint">加载差异…</p>}
-
-                <div className="pv-detail-forms">
-                  <div className="pv-inline-form">
-                    <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="还原提交说明（可留空）" disabled={readOnly || acting} aria-label="还原提交说明" />
-                    <button type="button" className="pv-btn" onClick={() => void revert()} disabled={readOnly || acting}>还原此提交</button>
-                  </div>
-                  <div className="pv-inline-form">
-                    <input value={branchName} onChange={(e) => setBranchName(e.target.value)} placeholder="从此提交新建分支名" disabled={acting} aria-label="新分支名" autoCapitalize="off" spellCheck={false} />
-                    <button type="button" className="pv-btn" onClick={() => void createBranch()} disabled={acting || !branchName.trim()}>新建分支</button>
-                  </div>
-                  {readOnly && <p className="pv-hint">当前 ref 不是分支，还原提交需要切换到分支。</p>}
-                </div>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      {busy && commits.length === 0 && !commitsRes.error && <p className="pv-hint">加载中…</p>}
-      {commits.length === 0 && !busy && !commitsRes.error && !shownError && <p className="pv-hint">暂无提交。</p>}
+      <DataTable
+        columns={columns}
+        rows={commits}
+        rowKey={(c) => c.oid}
+        loading={busy}
+        empty="暂无提交。"
+        onRowClick={(c) => open(c.oid)}
+      />
       {hasMore && (
-        <button
-          type="button"
-          className="pv-btn pv-btn-block"
+        <Button
           onClick={() => {
             request.current = { start: offset, reset: false };
             setLoadKey((value) => value + 1);
@@ -199,10 +153,65 @@ export function HistoryView({
           disabled={busy}
         >
           加载更多
-        </button>
+        </Button>
       )}
 
-      {confirmNode}
+      <Dialog open={!!selected} onClose={() => setSelected(null)} label="提交详情" wide>
+        <h3 className="k-dialog-title">
+          <code className="k-mono">{selected ? shortOid(selected) : ""}</code>
+          {target ? ` ${firstLine(target.message)}` : ""}
+        </h3>
+        <div className="k-row-tight">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (!selected) return;
+              void copyText(selected)
+                .then(() => toast("提交 OID 已复制", "ok"))
+                .catch((e) => toast(e instanceof Error ? e.message : String(e), "danger"));
+            }}
+          >
+            复制 OID
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => { if (selected) { setSelected(null); onOpenRef(selected); } }}>
+            浏览此版本
+          </Button>
+        </div>
+        {detailRes.loading && <Loading text="加载差异…" />}
+        {detailRes.error && <ErrorState message={detailRes.error} onRetry={detailRes.retry} />}
+        {detailRes.data && <ServerDiffView files={detailRes.data.files} />}
+
+        <Field label="还原此提交" hint={readOnly ? "当前 ref 不是分支，还原提交需要切换到分支。" : "说明可留空；会生成一个新的还原提交。"}>
+          <div className="k-row-tight">
+            <Input
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="还原提交说明（可留空）"
+              disabled={readOnly || acting}
+              aria-label="还原提交说明"
+            />
+            <Button onClick={() => void revert()} disabled={readOnly || acting}>还原</Button>
+          </div>
+        </Field>
+        <Field label="从此提交新建分支">
+          <div className="k-row-tight">
+            <Input
+              value={branchName}
+              onChange={(e) => setBranchName(e.target.value)}
+              placeholder="新分支名"
+              disabled={acting}
+              aria-label="新分支名"
+              autoCapitalize="off"
+              spellCheck={false}
+            />
+            <Button onClick={() => void createBranch()} disabled={acting || !branchName.trim()}>新建分支</Button>
+          </div>
+        </Field>
+        <div className="k-dialog-actions">
+          <Button onClick={() => setSelected(null)}>关闭</Button>
+        </div>
+      </Dialog>
     </div>
   );
 }

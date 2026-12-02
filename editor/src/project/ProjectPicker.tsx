@@ -1,15 +1,18 @@
 import { useMemo, useState } from "react";
+import { Button, Field, Input } from "@shared/ui/controls";
+import { Badge, Card } from "@shared/ui/surfaces";
+import { DataTable, type Column } from "@shared/ui/DataTable";
+import { Dialog } from "@shared/ui/Dialog";
 import { ErrorState } from "@shared/ui/States";
+import { useAction } from "../hooks";
 import type { Project } from "./types";
-import { errText, formatTime } from "./types";
 
-/** 项目选择器：搜索、新建、从外部仓库导入。 */
+/** 项目选择器：搜索 + DataTable 列表 + 新建 / 从外部仓库导入。 */
 export function ProjectPicker({
   projects,
   loading,
   error,
   onRetry,
-  onMode,
   onOpen,
   onCreate,
   onImport,
@@ -19,33 +22,35 @@ export function ProjectPicker({
   /** 加载失败信息：与「没有项目」区分开，失败时给重试按钮。 */
   error?: string;
   onRetry?: () => void;
-  onMode: (mode: "pages" | "projects") => void;
   onOpen: (id: string) => void;
   onCreate: (slug: string, description: string) => Promise<void>;
   onImport: (url: string, slug: string, description: string, branch: string) => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
-  const [mode, setMode] = useState<"list" | "create" | "import" | null>(null);
+  const [mode, setMode] = useState<"create" | "import" | null>(null);
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [url, setUrl] = useState("");
   const [branch, setBranch] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState("");
+  const { busy, act } = useAction();
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const sorted = [...projects].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-    return q ? sorted.filter((p) => p.slug.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)) : sorted;
+    return q
+      ? sorted.filter((p) => p.slug.toLowerCase().includes(q) || p.description.toLowerCase().includes(q))
+      : sorted;
   }, [projects, query]);
 
-  const submit = async () => {
-    setBusy(true);
-    setFormError("");
-    try {
-      if (mode === "create") await onCreate(slug.trim(), description.trim());
-      else if (mode === "import") {
-        const guessed = slug.trim() || url.trim().replace(/\/+$/, "").replace(/\.git$/i, "").split(/[/:]/).filter(Boolean).pop() || "";
+  const submit = () =>
+    act(async () => {
+      if (mode === "create") {
+        await onCreate(slug.trim(), description.trim());
+      } else if (mode === "import") {
+        const guessed =
+          slug.trim() ||
+          url.trim().replace(/\/+$/, "").replace(/\.git$/i, "").split(/[/:]/).filter(Boolean).pop() ||
+          "";
         await onImport(url.trim(), guessed, description.trim(), branch.trim());
       }
       setMode(null);
@@ -53,76 +58,109 @@ export function ProjectPicker({
       setDescription("");
       setUrl("");
       setBranch("");
-    } catch (e) {
-      setFormError(errText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
+
+  const columns: Column<Project>[] = [
+    {
+      key: "slug",
+      head: "项目",
+      render: (p) => (
+        <span className="k-row-tight">
+          <Badge tone="accent">GIT</Badge>
+          <code className="k-mono">{p.slug}</code>
+        </span>
+      ),
+    },
+    {
+      key: "desc",
+      head: "描述",
+      render: (p) => <span className="k-small k-muted k-truncate">{p.description || "—"}</span>,
+    },
+    {
+      key: "status",
+      head: "状态",
+      width: "130px",
+      render: (p) => (
+        <span className="k-row-tight">
+          {p.archived_at && <Badge tone="warn">已归档</Badge>}
+          {p.hidden && <Badge>已隐藏</Badge>}
+        </span>
+      ),
+    },
+    {
+      key: "updated",
+      head: "更新",
+      width: "110px",
+      render: (p) => <span className="k-small k-muted">{p.updated_at.slice(0, 10)}</span>,
+    },
+  ];
 
   return (
-    <div className="picker">
-      <header className="picker-head">
-        <div className="picker-brand">
-          <span className="brand-mark" aria-hidden="true">⑂</span>
-          <div>
-            <h1>项目</h1>
-            <p>选择仓库开始编辑</p>
-          </div>
+    <Card>
+      <div className="k-section-head">
+        <h2>项目</h2>
+        <div className="k-row-tight">
+          <Button onClick={() => setMode("import")}>导入</Button>
+          <Button variant="primary" onClick={() => setMode("create")}>＋ 新建</Button>
         </div>
-        <div className="pv-inline-actions">
-          <button type="button" className="btn" onClick={() => setMode(mode === "import" ? null : "import")}>导入</button>
-          <button type="button" className="btn btn-accent" onClick={() => setMode(mode === "create" ? null : "create")}>＋ 新建</button>
-        </div>
-      </header>
-
-      <nav className="picker-modes" aria-label="编辑对象">
-        <button type="button" onClick={() => onMode("pages")}>📄 页面</button>
-        <button type="button" className="is-active" aria-current="page" onClick={() => onMode("projects")}>⑂ 项目</button>
-      </nav>
-
-      <div className="picker-search">
-        <input type="search" inputMode="search" placeholder="搜索项目…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="搜索项目" />
       </div>
-
-      {mode && (
-        <section className="pv-card pv-picker-form">
-          <h2>{mode === "create" ? "新建项目" : "导入外部仓库"}</h2>
-          {mode === "import" && (
-            <label className="pv-field"><span>仓库地址</span><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/user/repo.git" autoCapitalize="off" spellCheck={false} /></label>
-          )}
-          <label className="pv-field"><span>项目名{mode === "import" ? "（留空自动推断）" : ""}</span><input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="如 notes" autoCapitalize="off" spellCheck={false} /></label>
-          <label className="pv-field"><span>描述</span><input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="一句话说明" /></label>
-          {mode === "import" && (
-            <label className="pv-field"><span>只导入指定分支（可留空）</span><input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" autoCapitalize="off" spellCheck={false} /></label>
-          )}
-          {formError && <p className="pv-error" role="alert">{formError}</p>}
-          <div className="pv-inline-actions">
-            <button type="button" className="pv-btn pv-btn-accent" disabled={busy || (mode === "create" ? !slug.trim() : !url.trim())} onClick={() => void submit()}>{busy ? "处理中…" : "确定"}</button>
-            <button type="button" className="pv-btn" onClick={() => setMode(null)}>取消</button>
-          </div>
-        </section>
+      <Field label="搜索">
+        <Input
+          type="search"
+          inputMode="search"
+          placeholder="搜索项目…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="搜索项目"
+        />
+      </Field>
+      {error && !loading ? (
+        <ErrorState message={`加载项目失败：${error}`} onRetry={onRetry} />
+      ) : (
+        <DataTable
+          columns={columns}
+          rows={filtered}
+          rowKey={(p) => p.id}
+          loading={loading}
+          empty={projects.length === 0 ? "还没有项目，点击「新建」或「导入」开始。" : "没有匹配的项目"}
+          onRowClick={(p) => onOpen(p.id)}
+        />
       )}
 
-      <div className="picker-list">
-        {loading && <div className="picker-empty">加载中…</div>}
-        {!loading && error && (
-          <ErrorState message={`加载项目失败：${error}`} onRetry={onRetry} />
+      <Dialog
+        open={mode !== null}
+        onClose={() => setMode(null)}
+        label={mode === "import" ? "导入外部仓库" : "新建项目"}
+        initialFocus="input"
+      >
+        <h3 className="k-dialog-title">{mode === "import" ? "导入外部仓库" : "新建项目"}</h3>
+        {mode === "import" && (
+          <Field label="仓库地址">
+            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/user/repo.git" autoCapitalize="off" spellCheck={false} />
+          </Field>
         )}
-        {!loading && !error && filtered.length === 0 && <div className="picker-empty">没有匹配的项目</div>}
-        {!loading && !error && filtered.map((project) => (
-          <button key={project.id} type="button" className="page-row" onClick={() => onOpen(project.id)}>
-            <span className="fmt-badge fmt-html">GIT</span>
-            <span className="page-path">{project.slug}</span>
-            <span className="page-meta">
-              {project.archived_at && <span className="draft-tag">已归档</span>}
-              {project.hidden && <span className="draft-tag">已隐藏</span>}
-              <span className="page-date">{formatTime(project.updated_at).slice(0, 10)}</span>
-              <span className="chevron" aria-hidden="true">›</span>
-            </span>
-          </button>
-        ))}
-      </div>
-    </div>
+        <Field label={mode === "import" ? "项目名（留空自动推断）" : "项目名"}>
+          <Input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="如 notes" autoCapitalize="off" spellCheck={false} />
+        </Field>
+        <Field label="描述">
+          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="一句话说明" />
+        </Field>
+        {mode === "import" && (
+          <Field label="只导入指定分支（可留空）">
+            <Input value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" autoCapitalize="off" spellCheck={false} />
+          </Field>
+        )}
+        <div className="k-dialog-actions">
+          <Button onClick={() => setMode(null)}>取消</Button>
+          <Button
+            variant="primary"
+            disabled={busy || (mode === "create" ? !slug.trim() : !url.trim())}
+            onClick={() => void submit()}
+          >
+            {busy ? "处理中…" : "确定"}
+          </Button>
+        </div>
+      </Dialog>
+    </Card>
   );
 }

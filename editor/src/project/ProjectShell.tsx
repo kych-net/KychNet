@@ -1,49 +1,58 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@admin/api";
+import { api, gitUrl, sshGitUrl } from "@admin/api";
 import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { useResource } from "@shared/hooks/useResource";
-import { ErrorState } from "@shared/ui/States";
-import { useConfirm } from "../confirm";
-import type { ChangeMap, LocalChange } from "@shared/lib/drafts";
-import { draftKey, flushPersist, loadChanges, normalizeChange, persistChanges, removeChanges } from "@shared/lib/drafts";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
+import { Button, Field, Input, Select } from "@shared/ui/controls";
+import { Badge, Card, EmptyState } from "@shared/ui/surfaces";
+import { Dialog } from "@shared/ui/Dialog";
+import { Menu } from "@shared/ui/Menu";
+import { Tabs } from "@shared/ui/Tabs";
+import { ErrorState, Loading } from "@shared/ui/States";
+import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useToast } from "@shared/ui/Toast";
+import { flushPersist } from "@shared/lib/drafts";
 import { FileTree } from "./FileTree";
-import { FileEditor, type OpenFile } from "./FileEditor";
+import { FileEditor } from "./FileEditor";
 import { ChangesView } from "./ChangesView";
 import { HistoryView } from "./HistoryView";
 import { BranchesView } from "./BranchesView";
 import { TagsView } from "./TagsView";
 import { PrsView } from "./PrsView";
+import { DiscussionsView } from "./DiscussionsView";
+import { useProjectFiles } from "./useProjectFiles";
+import { useAction } from "../hooks";
 import type { Project, ProjectRefs } from "./types";
-import { errText, joinPath, parentPath, shortOid } from "./types";
+import { copyText, errText, joinPath, parentPath, shortOid } from "./types";
 
-type Tab = "files" | "changes" | "history" | "branches" | "tags" | "prs";
+type Tab = "files" | "changes" | "history" | "branches" | "prs" | "discussions";
 
-const TABS: Array<{ key: Tab; label: string; icon: string }> = [
-  { key: "files", label: "文件", icon: "📄" },
-  { key: "changes", label: "变更", icon: "✎" },
-  { key: "history", label: "历史", icon: "🕘" },
-  { key: "branches", label: "分支", icon: "⑂" },
-  { key: "tags", label: "标签", icon: "🏷" },
-  { key: "prs", label: "PR", icon: "⇄" },
-];
+const TAB_KEYS: Tab[] = ["files", "changes", "history", "branches", "prs", "discussions"];
+const TAB_LABEL: Record<Tab, string> = {
+  files: "文件",
+  changes: "更改",
+  history: "历史",
+  branches: "分支",
+  prs: "PR",
+  discussions: "讨论",
+};
 
-/** 项目工作区：文件树 + 编辑器 + 完整 Git 面板。 */
+/** 项目工作区：顶栏 Card + 功能 Tabs + 文件树 / 编辑器 / Git 面板。 */
 export function ProjectShell({
   project,
   initialRef,
   initialFile,
   onBack,
-  theme,
-  onToggleTheme,
 }: {
   project: Project;
   initialRef?: string;
   initialFile?: string;
   onBack: () => void;
-  theme: "light" | "dark";
-  onToggleTheme: () => void;
 }) {
   const isDesktop = useMediaQuery("(min-width: 900px)");
+  const toast = useToast();
+  const ask = useConfirm();
+  const { setGuard, setDirty, canLeave } = useNavigationGuard();
   const [refName, setRefName] = useState(initialRef || project.default_branch);
   const refNameRef = useRef(refName);
   refNameRef.current = refName;
@@ -55,76 +64,41 @@ export function ProjectShell({
   const refs = refsRes.data;
   const [tab, setTab] = useState<Tab>(() => {
     const value = new URLSearchParams(window.location.search).get("tab");
-    return TABS.some((item) => item.key === value) ? (value as Tab) : "files";
+    return TAB_KEYS.includes(value as Tab) ? (value as Tab) : "files";
   });
-  const [changes, setChanges] = useState<ChangeMap>({});
-  const changesRef = useRef<ChangeMap>({});
-  changesRef.current = changes;
-  const [openPath, setOpenPath] = useState<string | null>(null);
-  const [openFile, setOpenFile] = useState<OpenFile | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [dir, setDir] = useState("");
-  const openEpoch = useRef(0);
-  const { confirm, confirmNode } = useConfirm();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { busy, act } = useAction();
 
   const isBranch = refs?.branches.includes(refName) ?? refName === project.default_branch;
   const readOnly = !isBranch;
   const fontSize = isDesktop ? 14 : 16;
+
+  const files = useProjectFiles({
+    projectId: project.id,
+    refName,
+    refNameRef,
+    readOnly,
+    refreshRefs: refsRes.refresh,
+  });
+  const { changes, openPath, openFile, refreshKey } = files;
   const pendingCount = Object.keys(changes).length;
 
-  const notify = useCallback((message: string) => {
-    setNotice(message);
-    if (message) window.setTimeout(() => setNotice(""), 3200);
-  }, []);
-
-  const applyChanges = useCallback(
-    (next: ChangeMap) => {
-      changesRef.current = next;
-      setChanges(next);
-      persistChanges(draftKey(project.id, refName), next);
+  const openAt = useCallback(
+    (path: string, targetRef?: string) => {
+      setTab("files");
+      void files.openFileAt(path, targetRef);
     },
-    [project.id, refName],
+    [files.openFileAt],
   );
 
-  // 引用加载失败不能当成「空项目」：错误态由 refsRes 呈现并给重试入口，
-  // 同时保留顶部横幅提示（与旧实现一致）。
   useEffect(() => {
-    if (refsRes.error) setError(refsRes.error);
-  }, [refsRes.error]);
-
-  // ref 变化时换一桶本地草稿；引用概览由 useResource 按 deps 自动重取。
-  useEffect(() => {
-    const loaded = loadChanges(draftKey(project.id, refName));
-    changesRef.current = loaded;
-    setChanges(loaded);
-  }, [refName, project.id]);
-
-  const refresh = useCallback(async () => {
-    setRefreshKey((value) => value + 1);
-    setError("");
-    refsRes.refresh();
-    if (openPath) {
-      const token = ++openEpoch.current;
-      try {
-        const res = await api.projectFile(project.id, refName, openPath);
-        if (openEpoch.current !== token) return;
-        const item = res.item;
-        setOpenFile({
-          path: openPath,
-          content: item?.content ?? "",
-          oid: item?.oid ?? "",
-          isNew: !item,
-        });
-      } catch {
-        // 文件可能在提交里被删掉，保留编辑器里的当前内容。
-      }
-    }
-  }, [refsRes.refresh, openPath, project.id, refName]);
+    if (initialFile) openAt(initialFile);
+    // 只在首次挂载时处理深链文件。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 深链同步到地址栏，方便把某个分支 / 文件直接发给别人。
   useEffect(() => {
@@ -140,36 +114,6 @@ export function ProjectShell({
     window.history.replaceState(null, "", url);
   }, [project.id, project.default_branch, refName, openPath, tab]);
 
-  const openFileAt = useCallback(
-    async (path: string, targetRef = refName) => {
-      const token = ++openEpoch.current;
-      setOpenPath(path);
-      setOpenFile(null);
-      setTab("files");
-      setError("");
-      try {
-        const res = await api.projectFile(project.id, targetRef, path);
-        if (openEpoch.current !== token) return;
-        const item = res.item;
-        setOpenFile({
-          path,
-          content: item?.content ?? "",
-          oid: item?.oid ?? "",
-          isNew: !item,
-        });
-      } catch (e) {
-        if (openEpoch.current === token) setError(errText(e));
-      }
-    },
-    [project.id, refName],
-  );
-
-  useEffect(() => {
-    if (initialFile) void openFileAt(initialFile);
-    // 只在首次挂载时处理深链文件。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // 有未提交改动时，关闭 / 刷新页面先让浏览器确认，并把待写草稿立刻落盘。
   useEffect(() => {
     if (pendingCount === 0) return;
@@ -182,291 +126,147 @@ export function ProjectShell({
     return () => window.removeEventListener("beforeunload", handler);
   }, [pendingCount]);
 
+  // 导航守卫：模式切换 / 打开别的项目前由壳询问；未提交时弹确认。
+  const pendingRef = useRef(pendingCount);
+  pendingRef.current = pendingCount;
+  useEffect(() => {
+    setDirty(pendingCount > 0);
+  }, [pendingCount, setDirty]);
+  useEffect(() => {
+    setGuard(() => {
+      if (pendingRef.current === 0) return true;
+      return ask(
+        `还有 ${pendingRef.current} 个未提交的本地变更。草稿会保留在本机，重新打开项目后还能继续提交。`,
+        { title: "离开项目工作区？", confirmLabel: "离开" },
+      );
+    });
+    return () => setGuard(null);
+  }, [setGuard, ask]);
+
   const switchRef = useCallback(
     async (next: string, path?: string) => {
       if (next === refName) {
-        if (path) void openFileAt(path, next);
+        if (path) openAt(path, next);
         return;
       }
       if (pendingCount > 0) {
-        const ok = await confirm({
-          title: "切换引用？",
-          body: `当前引用下还有 ${pendingCount} 个未提交的本地变更。切换后这些草稿会留在原分支，稍后切回来可以继续提交。`,
-          confirmText: "切换",
-        });
+        const ok = await ask(
+          `当前引用下还有 ${pendingCount} 个未提交的本地变更。切换后这些草稿会留在原分支，稍后切回来可以继续提交。`,
+          { title: "切换引用？", confirmLabel: "切换" },
+        );
         if (!ok) return;
         flushPersist();
       }
       refNameRef.current = next;
       setRefName(next);
-      setOpenPath(null);
-      setOpenFile(null);
-      setError("");
+      files.closeFile();
       setTab("files");
       if (pendingCount > 0) {
-        notify(`草稿已保留在 ${refName}，切回即可继续提交`);
+        toast(`草稿已保留在 ${refName}，切回即可继续提交`, "info");
       }
-      if (path) void openFileAt(path, next);
+      if (path) openAt(path, next);
     },
-    [refName, pendingCount, confirm, notify, openFileAt],
+    [refName, pendingCount, ask, toast, openAt, files.closeFile],
   );
 
   const requestBack = useCallback(async () => {
-    if (pendingCount > 0) {
-      const ok = await confirm({
-        title: "返回项目列表？",
-        body: `还有 ${pendingCount} 个未提交的本地变更。草稿会保留在本机，重新打开项目后还能继续提交。`,
-        confirmText: "返回",
-      });
-      if (!ok) return;
-    }
+    if (!(await canLeave())) return;
     flushPersist();
     onBack();
-  }, [pendingCount, confirm, onBack]);
+  }, [canLeave, onBack]);
 
-  const onDraft = useCallback(
-    (value: string) => {
-      if (!openFile || readOnly) return;
-      const path = openFile.path;
-      const next = { ...changes };
-      const existing = next[path];
-      const candidate: LocalChange = {
-        path,
-        kind: existing?.kind ?? (openFile.isNew ? "add" : "modify"),
-        base: existing?.base ?? openFile.content,
-        baseOid: existing?.baseOid ?? openFile.oid,
-        content: value,
-      };
-      const normalized = normalizeChange(candidate);
-      if (normalized) next[path] = normalized;
-      else delete next[path];
-      applyChanges(next);
-    },
-    [openFile, readOnly, changes, applyChanges],
-  );
-
-  const discard = useCallback(
-    (paths: string[]) => {
-      const next = removeChanges(draftKey(project.id, refName), paths);
-      changesRef.current = next;
-      setChanges(next);
-    },
-    [project.id, refName],
-  );
-
-  const commit = useCallback(
-    async (paths: string[], message: string) => {
-      const payload = paths.map((path) => {
-        const change = changes[path];
-        return change.kind === "delete"
-          ? { path, delete: true }
-          : { path, content: change.content };
-      });
-      await api.commitProjectChanges(project.id, { ref: refName, message, changes: payload });
-      const next = removeChanges(draftKey(project.id, refName), paths);
-      changesRef.current = next;
-      setChanges(next);
-      notify(`已提交 ${paths.length} 个变更`);
-      await refresh();
-    },
-    [changes, project.id, refName, notify, refresh],
-  );
-
-  const quickCommit = useCallback(
-    async (message: string) => {
-      if (!openFile || !openPath) return;
-      const content = changes[openPath]?.content ?? openFile.content;
-      await api.saveProjectFile(project.id, {
-        ref: refName,
-        path: openPath,
-        content,
-        message,
-        base_oid: openFile.oid || undefined,
-      });
-      discard([openPath]);
-      notify("文件已提交");
-      await refresh();
-    },
-    [openFile, openPath, changes, project.id, refName, discard, notify, refresh],
-  );
-
-  const renameFile = useCallback(
-    async (to: string) => {
-      if (!openPath) return;
-      if (changesRef.current[to]) {
-        setError(`目标路径已有未提交改动：${to}`);
-        return;
-      }
-      // move 只提交服务端原文；本地编辑必须迁移到新路径，不能顺手丢弃。
-      // 请求失败时不做任何清理，用户可直接重试。
-      const sourceKey = draftKey(project.id, refName);
-      const openToken = openEpoch.current;
-      const result = await api.moveProjectFile(project.id, { ref: refName, from: openPath, to });
-      // 若请求期间切走，changesRef 已属于新分支；从原分支草稿桶读取并迁移。
-      const next = refNameRef.current === refName
-        ? { ...changesRef.current }
-        : loadChanges(sourceKey);
-      const existing = next[openPath];
-      if (existing && next[to]) {
-        if (refNameRef.current !== refName) {
-          persistChanges(sourceKey, next);
-          flushPersist();
-        } else {
-          applyChanges(next);
-        }
-        setError(`目标路径已有未提交改动：${to}；服务端文件已移动，源路径改动仍保留在本地，请先处理冲突`);
-        notify("文件已移动，但本地草稿存在路径冲突");
-        if (refNameRef.current === refName) refsRes.refresh();
-        return;
-      }
-      if (existing) next[to] = { ...existing, path: to, baseOid: result.item.oid };
-      delete next[openPath];
-      // 若用户已切到别的 ref，只更新原分支草稿桶，不污染当前工作区。
-      if (refNameRef.current !== refName) {
-        persistChanges(sourceKey, next);
-        flushPersist();
-        notify("文件已移动，未提交改动已保留在原分支");
-        return;
-      }
-      applyChanges(next);
-      flushPersist();
-      if (openEpoch.current === openToken) {
-        setOpenPath(to);
-        setOpenFile({
-          path: to,
-          content: openFile?.content ?? existing?.base ?? "",
-          oid: result.item.oid,
-          isNew: false,
-        });
-        setError("");
-        setRefreshKey((value) => value + 1);
-      }
-      notify(existing ? "文件已移动，未提交改动已保留" : "文件已移动");
-      refsRes.refresh();
-    },
-    [openPath, openFile, project.id, refName, applyChanges, notify, refsRes.refresh],
-  );
-
-  const deleteFile = useCallback(
-    async () => {
-      if (!openPath) return;
-      await api.deleteProjectFile(project.id, refName, openPath);
-      discard([openPath]);
-      setOpenPath(null);
-      setOpenFile(null);
-      notify("文件已删除");
-      await refresh();
-    },
-    [openPath, project.id, refName, discard, notify, refresh],
-  );
-
-  const createFile = async () => {
-    const path = joinPath(dir, newPath.trim());
-    if (!path) return;
-    setBusy(true);
-    setError("");
-    try {
+  const createFile = () =>
+    act(async () => {
+      const path = joinPath(dir, newPath.trim());
+      if (!path) return;
       const res = await api.projectFile(project.id, refName, path);
       if (res.item) {
-        setError("该路径已存在，请直接打开编辑");
+        toast("该路径已存在，请直接打开编辑", "danger");
         return;
       }
       setNewOpen(false);
       setNewPath("");
-      setOpenPath(path);
-      setOpenFile({ path, content: "", oid: "", isNew: true });
+      files.openNewFile(path);
       setTab("files");
-    } catch (e) {
-      setError(errText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const draft = useMemo(() => {
     if (!openFile) return "";
     return changes[openFile.path]?.content ?? openFile.content;
   }, [openFile, changes]);
 
+  const copy = (value: string) => {
+    setMenuOpen(false);
+    void copyText(value)
+      .then(() => toast("已复制到剪贴板", "ok"))
+      .catch((e) => toast(errText(e), "danger"));
+  };
+
+  const needsRefs = tab === "history" || tab === "branches" || tab === "prs";
+
   return (
-    <div className="pv-shell">
-      <header className="pv-topbar">
-        <button type="button" className="icon-btn back-btn" onClick={() => void requestBack()} aria-label="返回项目列表">‹</button>
-        <button type="button" className="pv-title" onClick={() => setTab("branches")} title="引用与分支">
-          <span className="pv-title-slug">{project.slug}</span>
-          <span className="pv-title-ref">{refName.length === 40 ? shortOid(refName) : refName}</span>
-        </button>
-        <button type="button" className={`pv-pending${pendingCount ? " has-changes" : ""}`} onClick={() => setTab("changes")} title="本地变更">
-          {pendingCount ? `${pendingCount} 项待提交` : "工作区干净"}
-        </button>
-        <div className="pv-topbar-actions">
-          <button type="button" className="icon-btn" onClick={() => void refresh()} title="刷新" aria-label="刷新">⟳</button>
-          <button type="button" className="icon-btn" onClick={onToggleTheme} title={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"} aria-label={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}>◐</button>
-        </div>
-      </header>
-
-      <nav className="pv-tabs" role="tablist" aria-label="项目功能">
-        {TABS.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            role="tab"
-            id={`pv-tab-${item.key}`}
-            aria-selected={tab === item.key}
-            aria-controls="pv-main"
-            className={`pv-main-tab${tab === item.key ? " is-active" : ""}`}
-            onClick={() => setTab(item.key)}
+    <div className="ed-proj">
+      <Card className="ed-proj-head">
+        <div className="k-row">
+          <Button size="sm" variant="ghost" onClick={() => void requestBack()}>‹ 返回</Button>
+          <strong className="k-truncate ed-proj-slug">{project.slug}</strong>
+          <Select
+            className="ed-ref-select"
+            value={refName}
+            onChange={(e) => void switchRef(e.target.value)}
+            aria-label="切换分支或标签"
           >
-            <span aria-hidden="true">{item.icon}</span> {item.label}
-            {item.key === "changes" && pendingCount > 0 && <span className="pv-tab-badge">{pendingCount}</span>}
-          </button>
-        ))}
-      </nav>
-
-      {(error || notice) && (
-        <div
-          className={`pv-flash${error ? " is-error" : ""}`}
-          role={error ? "alert" : "status"}
-          aria-live={error ? "assertive" : "polite"}
-        >
-          <span className="pv-flash-text">{error || notice}</span>
-          <button
-            type="button"
-            className="pv-flash-close"
-            aria-label="关闭提示"
-            onClick={() => { setError(""); setNotice(""); }}
-          >
-            ✕
-          </button>
+            {refs && !refs.branches.includes(refName) && !refs.tags.some((t) => t.name === refName) && (
+              <option value={refName}>提交 · {shortOid(refName)}</option>
+            )}
+            {refs?.branches.map((name) => (
+              <option key={name} value={name}>分支 · {name}</option>
+            ))}
+            {refs?.tags.map((tag) => (
+              <option key={tag.name} value={tag.name}>标签 · {tag.name}</option>
+            ))}
+            {!refs && <option value={refName}>{refName}</option>}
+          </Select>
+          <Button size="sm" variant={pendingCount ? "primary" : "outline"} onClick={() => setTab("changes")}>
+            {pendingCount ? `${pendingCount} 项待提交` : "工作区干净"}
+          </Button>
+          <span className="k-grow" />
+          <div className="ed-menu-wrap">
+            <Button size="sm" variant="ghost" onClick={() => setMenuOpen((v) => !v)}>操作 ▾</Button>
+            <Menu open={menuOpen} onClose={() => setMenuOpen(false)} label="项目操作">
+              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void files.refresh(); }}>刷新</button>
+              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setNewOpen(true); }}>新建文件</button>
+              <button type="button" role="menuitem" onClick={() => copy(gitUrl(project.slug))}>复制 HTTPS 克隆地址</button>
+              <button type="button" role="menuitem" onClick={() => copy(sshGitUrl(project.slug))}>复制 SSH 克隆地址</button>
+            </Menu>
+          </div>
         </div>
-      )}
+        {refsRes.error && (
+          <ErrorState message={`加载引用失败：${refsRes.error}`} onRetry={() => void files.refresh()} />
+        )}
+      </Card>
 
-      <main
-        className="pv-main"
-        id="pv-main"
-        role="tabpanel"
-        aria-labelledby={`pv-tab-${tab}`}
-      >
+      <Tabs
+        items={TAB_KEYS.map((key) => ({
+          key,
+          label: key === "changes" && pendingCount > 0
+            ? <span className="k-row-tight">{TAB_LABEL[key]} <Badge tone="warn">{pendingCount}</Badge></span>
+            : TAB_LABEL[key],
+        }))}
+        value={tab}
+        onChange={setTab}
+        label="项目功能"
+      />
+
+      <main className="ed-proj-main">
         {tab === "files" && (
-          <div className={`pv-files${openPath ? " has-file" : ""}`}>
-            <aside className="pv-tree-col">
-              <div className="pv-tree-head">
-                <button type="button" className="pv-btn pv-btn-ghost" onClick={() => setNewOpen((v) => !v)}>＋ 新建文件</button>
-                <button type="button" className="pv-btn pv-btn-ghost" onClick={() => void refresh()}>刷新</button>
+          <div className={`ed-files${openPath ? " ed-files-open" : ""}`}>
+            <aside className="ed-tree-col">
+              <div className="k-row-tight">
+                <Button size="sm" variant="ghost" onClick={() => setNewOpen(true)}>＋ 新建文件</Button>
+                <Button size="sm" variant="ghost" onClick={() => void files.refresh()}>刷新</Button>
               </div>
-              {newOpen && (
-                <div className="pv-inline-form">
-                  <input value={newPath} onChange={(e) => setNewPath(e.target.value)} placeholder={dir ? `${dir}/文件名` : "路径，如 docs/readme.md"} aria-label="新文件路径" autoCapitalize="off" spellCheck={false} />
-                  <button type="button" className="pv-btn pv-btn-accent" disabled={busy || !newPath.trim()} onClick={() => void createFile()}>创建</button>
-                </div>
-              )}
-              {readOnly && <div className="pv-readonly">当前引用只读；切到分支即可编辑。</div>}
-              {refsRes.error && (
-                <ErrorState
-                  message={`加载引用失败：${refsRes.error}`}
-                  onRetry={() => void refresh()}
-                />
-              )}
+              {readOnly && <p className="k-small k-muted">当前引用只读；切到分支即可编辑。</p>}
               <FileTree
                 projectId={project.id}
                 refName={refName}
@@ -475,14 +275,16 @@ export function ProjectShell({
                 changes={changes}
                 onOpen={(path) => {
                   setDir(parentPath(path));
-                  void openFileAt(path);
+                  openAt(path);
                 }}
               />
             </aside>
-            <section className="pv-editor-col">
-              {openPath && (
+            <section className="ed-file-col">
+              {openPath ? (
                 <>
-                  <button type="button" className="pv-tree-back" onClick={() => { setOpenPath(null); setOpenFile(null); }}>‹ 文件树</button>
+                  <Button size="sm" variant="ghost" className="ed-tree-back" onClick={files.closeFile}>
+                    ‹ 文件树
+                  </Button>
                   <FileEditor
                     projectId={project.id}
                     refName={refName}
@@ -490,22 +292,19 @@ export function ProjectShell({
                     draft={draft}
                     readOnly={readOnly}
                     fontSize={fontSize}
-                    onDraft={onDraft}
-                    onDiscard={() => discard([openPath])}
-                    onQuickCommit={quickCommit}
-                    onRename={renameFile}
-                    onDelete={deleteFile}
-                    onOpenRef={(targetRef, path) => switchRef(targetRef, path)}
-                    onNotify={notify}
+                    onDraft={files.onDraft}
+                    onDiscard={() => files.discard([openPath])}
+                    onQuickCommit={files.quickCommit}
+                    onRename={files.renameFile}
+                    onDelete={files.deleteFile}
+                    onOpenRef={(targetRef, path) => void switchRef(targetRef, path)}
                   />
                 </>
-              )}
-              {!openPath && (
-                <div className="pv-empty-state">
-                  <span className="pv-empty-icon" aria-hidden="true">📄</span>
-                  <h2>选择文件</h2>
-                  <p>从左侧文件树打开一个文件，或新建一个文件开始编辑。</p>
-                </div>
+              ) : (
+                <EmptyState
+                  title="选择文件"
+                  hint="从左侧文件树打开一个文件，或新建一个文件开始编辑。"
+                />
               )}
             </section>
           </div>
@@ -515,21 +314,15 @@ export function ProjectShell({
           <ChangesView
             changes={changes}
             readOnly={readOnly}
-            onCommit={commit}
-            onDiscard={discard}
-            onOpen={(path) => void openFileAt(path)}
+            onCommit={files.commit}
+            onDiscard={files.discard}
+            onOpen={(path) => openAt(path)}
           />
         )}
 
-        {!refs && tab !== "files" && refsRes.loading && (
-          <div className="pv-loading">加载引用…</div>
-        )}
-
-        {!refs && tab !== "files" && refsRes.error && (
-          <ErrorState
-            message={`加载引用失败：${refsRes.error}`}
-            onRetry={() => void refresh()}
-          />
+        {needsRefs && !refs && refsRes.loading && <Loading text="加载引用…" />}
+        {needsRefs && !refs && refsRes.error && (
+          <ErrorState message={`加载引用失败：${refsRes.error}`} onRetry={() => void files.refresh()} />
         )}
 
         {refs && tab === "history" && (
@@ -538,33 +331,28 @@ export function ProjectShell({
             refName={refName}
             refreshKey={refreshKey}
             readOnly={readOnly}
-            onOpenRef={(targetRef) => switchRef(targetRef)}
-            onChanged={() => void refresh()}
-            onNotify={notify}
+            onOpenRef={(targetRef) => void switchRef(targetRef)}
+            onChanged={() => void files.refresh()}
           />
         )}
 
         {refs && tab === "branches" && (
-          <BranchesView
-            project={project}
-            refs={refs}
-            currentRef={refName}
-            onSwitch={(targetRef) => switchRef(targetRef)}
-            onChanged={() => void refresh()}
-            onOpenRef={(targetRef) => switchRef(targetRef)}
-            onNotify={notify}
-          />
-        )}
-
-        {refs && tab === "tags" && (
-          <TagsView
-            projectId={project.id}
-            refs={refs}
-            currentRef={refName}
-            onSwitch={(targetRef) => switchRef(targetRef)}
-            onChanged={() => void refresh()}
-            onNotify={notify}
-          />
+          <div className="k-stack">
+            <BranchesView
+              project={project}
+              refs={refs}
+              currentRef={refName}
+              onSwitch={(targetRef) => void switchRef(targetRef)}
+              onChanged={() => void files.refresh()}
+            />
+            <TagsView
+              projectId={project.id}
+              refs={refs}
+              currentRef={refName}
+              onSwitch={(targetRef) => void switchRef(targetRef)}
+              onChanged={() => void files.refresh()}
+            />
+          </div>
         )}
 
         {refs && tab === "prs" && (
@@ -572,13 +360,35 @@ export function ProjectShell({
             projectId={project.id}
             refs={refs}
             refreshKey={refreshKey}
-            onChanged={() => void refresh()}
-            onNotify={notify}
+            onChanged={() => void files.refresh()}
+          />
+        )}
+
+        {tab === "discussions" && (
+          <DiscussionsView
+            projectId={project.id}
+            refreshKey={refreshKey}
+            onChanged={() => void files.refresh()}
           />
         )}
       </main>
 
-      {confirmNode}
+      <Dialog open={newOpen} onClose={() => setNewOpen(false)} label="新建文件" initialFocus="input">
+        <h3 className="k-dialog-title">新建文件</h3>
+        <Field label="路径" hint={dir ? `当前目录：${dir}` : undefined}>
+          <Input
+            value={newPath}
+            onChange={(e) => setNewPath(e.target.value)}
+            placeholder={dir ? `${dir}/文件名` : "路径，如 docs/readme.md"}
+            autoCapitalize="off"
+            spellCheck={false}
+          />
+        </Field>
+        <div className="k-dialog-actions">
+          <Button onClick={() => setNewOpen(false)}>取消</Button>
+          <Button variant="primary" disabled={busy || !newPath.trim()} onClick={() => void createFile()}>创建</Button>
+        </div>
+      </Dialog>
     </div>
   );
 }

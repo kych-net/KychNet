@@ -1,8 +1,9 @@
-import { forwardRef, useEffect, useState } from "react";
+import { forwardRef, useEffect, useState, type RefObject } from "react";
+import type { EditorView } from "@codemirror/view";
 import { marked } from "marked";
 import { api, type ContentFormat } from "@admin/api";
 
-// 预览正文样式：贴近内容站实际渲染，独立于编辑器深色外壳，白底黑字。
+// 预览正文样式：贴近内容站实际渲染，独立于编辑器外壳，白底黑字。
 function previewDocument(html: string): string {
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -56,7 +57,7 @@ async function renderInBrowser(format: ContentFormat, body: string): Promise<str
 /**
  * 内容预览。浏览器端格式（markdown/html/svg）本地渲染，wikidot/typst 仍走服务端。
  *
- * 暴露 iframe 的 ref：外壳按编辑器滚动比例同步预览滚动（需要 sandbox 允许同源，
+ * 暴露 iframe 的 ref：外壳按编辑器滚动同步预览滚动（需要 sandbox 允许同源，
  * 但依然不执行 iframe 内的脚本）。
  */
 export const Preview = forwardRef<
@@ -111,15 +112,15 @@ export const Preview = forwardRef<
   }, [format, body, active]);
 
   return (
-    <div className="preview-pane">
-      <div className="preview-status" data-state={state}>
+    <div className="ed-preview">
+      <div className="ed-preview-status" role="status">
         {state === "loading" && "预览渲染中…"}
         {state === "error" && "预览失败，保存后整站重建可查看"}
         {state === "ready" && "实时预览"}
       </div>
       <iframe
         ref={ref}
-        className="preview-frame"
+        className="ed-preview-frame"
         title="内容预览"
         sandbox="allow-same-origin"
         srcDoc={previewDocument(html)}
@@ -127,3 +128,115 @@ export const Preview = forwardRef<
     </div>
   );
 });
+
+/**
+ * 编辑器 → 预览的滚动同步。用全部标题建「行号 → 预览纵坐标」的分段线性
+ * 映射：比整体比例准，又不会像「最近两个标题」那样在跨节时跳。没有标题
+ * 时退化为滚动比例映射。预览重绘后（iframe 重新加载）重新对齐一次。
+ */
+export function usePreviewScrollSync(
+  view: EditorView | null,
+  frameRef: RefObject<HTMLIFrameElement | null>,
+  enabled: boolean,
+) {
+  useEffect(() => {
+    if (!enabled || !view) return;
+    const scroller = view.scrollDOM;
+    const frame = frameRef.current;
+    let raf = 0;
+
+    const normalizeHeading = (text: string) =>
+      text.replace(/^#{1,6}\s+/, "").replace(/[`*_~]/g, "").trim();
+
+    let lineMap: { lines: number[]; ys: number[] } | null = null;
+
+    const buildLineMap = (doc: Document) => {
+      const nodes = Array.from(doc.querySelectorAll("h1,h2,h3,h4,h5,h6"));
+      if (!nodes.length) return null;
+      const src = view.state.doc;
+      const scrollTop = doc.documentElement.scrollTop;
+      const lines: number[] = [];
+      const ys: number[] = [];
+      let cursor = 0;
+      for (let n = 1; n <= src.lines; n++) {
+        const text = src.line(n).text;
+        if (!/^#{1,6}\s+\S/.test(text)) continue;
+        const label = normalizeHeading(text);
+        for (let i = cursor; i < nodes.length; i++) {
+          if (normalizeHeading(nodes[i].textContent ?? "") === label) {
+            lines.push(n);
+            ys.push(nodes[i].getBoundingClientRect().top + scrollTop);
+            cursor = i + 1;
+            break;
+          }
+        }
+      }
+      return lines.length >= 2 ? { lines, ys } : null;
+    };
+
+    const previewYForLine = (doc: Document, map: { lines: number[]; ys: number[] }, line: number): number => {
+      const { lines, ys } = map;
+      const last = lines.length - 1;
+      const root = doc.documentElement;
+      const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight);
+      if (line <= lines[0]) {
+        const t = lines[0] > 1 ? (line - 1) / (lines[0] - 1) : 0;
+        return Math.max(0, ys[0]) * Math.min(1, Math.max(0, t));
+      }
+      if (line >= lines[last]) {
+        const total = Math.max(1, view.state.doc.lines - lines[last]);
+        const t = Math.min(1, Math.max(0, (line - lines[last]) / total));
+        const endY = Math.max(maxScroll, ys[last]);
+        return ys[last] + (endY - ys[last]) * t;
+      }
+      for (let i = 0; i < last; i++) {
+        if (line >= lines[i] && line <= lines[i + 1]) {
+          const t = (line - lines[i]) / (lines[i + 1] - lines[i]);
+          return ys[i] + (ys[i + 1] - ys[i]) * t;
+        }
+      }
+      return ys[0];
+    };
+
+    const applyPreviewScroll = () => {
+      const doc = frame?.contentDocument;
+      if (!doc) return;
+      const editorMax = scroller.scrollHeight - scroller.clientHeight;
+      if (editorMax <= 0) return;
+
+      const topLine = view.state.doc.lineAt(view.viewport.from).number;
+      const map = lineMap ?? buildLineMap(doc);
+      if (map) {
+        lineMap = map;
+        frame?.contentWindow?.scrollTo(0, Math.round(previewYForLine(doc, map, topLine)));
+        return;
+      }
+
+      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / editorMax));
+      const root = doc.documentElement;
+      const previewMax = root.scrollHeight - root.clientHeight;
+      if (previewMax <= 0) return;
+      frame?.contentWindow?.scrollTo(0, Math.round(ratio * previewMax));
+    };
+
+    const onScroll = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        applyPreviewScroll();
+      });
+    };
+
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    const onLoad = () => {
+      lineMap = null;
+      applyPreviewScroll();
+    };
+    frame?.addEventListener("load", onLoad);
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      frame?.removeEventListener("load", onLoad);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [enabled, view, frameRef]);
+}

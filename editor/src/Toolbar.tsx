@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { ContentFormat } from "@admin/api";
+import { Button } from "@shared/ui/controls";
 import { getCommands } from "./formatCommands";
 
 // 底部格式工具栏：触控目标 ≥44px，横向可滚。onPointerDown 阻止默认，
@@ -13,12 +14,12 @@ export function Toolbar({
 }) {
   const commands = getCommands(format);
   return (
-    <div className="toolbar" role="toolbar" aria-label="格式工具栏">
+    <div className="ed-toolbar" role="toolbar" aria-label="格式工具栏">
       {commands.map((c) => (
-        <button
+        <Button
           key={c.id}
-          type="button"
-          className={`tool-btn tool-${c.id}`}
+          size="sm"
+          variant="ghost"
           title={c.title}
           aria-label={c.title}
           disabled={!view}
@@ -26,7 +27,7 @@ export function Toolbar({
           onClick={() => view && c.run(view)}
         >
           {c.label}
-        </button>
+        </Button>
       ))}
     </div>
   );

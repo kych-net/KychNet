@@ -1,14 +1,20 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, type Content, type ContentFormat, type Project, type User } from "@admin/api";
+import { api, type Content, type ContentFormat, type Project } from "@admin/api";
 import type { PageLink } from "@admin/components/editorCompletions";
 import { useResource } from "@shared/hooks/useResource";
+import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
+import { Button } from "@shared/ui/controls";
+import { Badge, Card } from "@shared/ui/surfaces";
+import { ErrorState, Loading } from "@shared/ui/States";
+import { Menu } from "@shared/ui/Menu";
+import { Tabs } from "@shared/ui/Tabs";
+import { useToast } from "@shared/ui/Toast";
 import { CommandPalette, type Command } from "@shared/ui/CommandPalette";
-import { PagePicker } from "./PagePicker";
+import { NewPageDialog, PagePicker } from "./PagePicker";
 import { ProjectPicker } from "./project/ProjectPicker";
-import { Modal } from "./Modal";
-import { useVisualViewport } from "./hooks";
+import { useSession, useTheme, useVisualViewport } from "./hooks";
 
-// 编辑器与项目工作区（CodeMirror 核心较重）都按需加载，页面选择器先轻量呈现。
+// 编辑器与项目工作区（CodeMirror 核心较重）都按需加载，选择器先轻量呈现。
 const EditorShell = lazy(() =>
   import("./EditorShell").then((m) => ({ default: m.EditorShell })),
 );
@@ -16,40 +22,19 @@ const ProjectShell = lazy(() =>
   import("./project/ProjectShell").then((m) => ({ default: m.ProjectShell })),
 );
 
-const FORMATS: ContentFormat[] = ["markdown", "html", "typst", "wikidot", "css", "svg"];
 type Mode = "pages" | "projects";
-
-function initialTheme(): "light" | "dark" {
-  try {
-    // 与管理端 / 内容站共用同一个主题键；旧编辑器键只作一次性迁移来源。
-    const saved = localStorage.getItem("kych-net-theme") ?? localStorage.getItem("kychnet-editor-theme");
-    if (saved === "light" || saved === "dark") return saved;
-  } catch {
-    // 存储被禁用时仍可使用默认主题。
-  }
-  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-}
 
 function initialMode(): Mode {
   const params = new URLSearchParams(window.location.search);
   return params.has("project") || params.get("tab") === "projects" ? "projects" : "pages";
 }
 
-function Loading({ text }: { text: string }) {
-  return (
-    <div className="splash">
-      <div className="spinner" aria-hidden="true" />
-      <p>{text}</p>
-    </div>
-  );
-}
-
 export function App() {
   const vp = useVisualViewport();
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
-  const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [authError, setAuthError] = useState("");
-  const [authAttempt, setAuthAttempt] = useState(0);
+  const toast = useToast();
+  const { canLeave, dirty } = useNavigationGuard();
+  const { theme, toggleTheme } = useTheme();
+  const { user, setUser, authError, retry } = useSession();
   const [mode, setMode] = useState<Mode>(initialMode);
 
   const [active, setActive] = useState<Content | null>(null);
@@ -62,11 +47,11 @@ export function App() {
   const [projectRef, setProjectRef] = useState<string | undefined>(undefined);
   const [projectFile, setProjectFile] = useState<string | undefined>(undefined);
   const deepLinkOpened = useRef(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // 列表三态交给 useResource（内建代际守卫）。未登录时保持加载态：
   // 挂起的 Promise 不会 resolve，登录完成后 deps 变化再真正拉取，
-  // 避免登录前闪现「空列表」。失败与「没有内容」必须区分，否则用户会
-  // 以为内容被清空了。
+  // 避免登录前闪现「空列表」。失败与「没有内容」必须区分。
   const pagesRes = useResource<Content[]>(
     () => (user ? api.contents().then((res) => res.items) : new Promise<Content[]>(() => {})),
     [user?.id],
@@ -78,41 +63,11 @@ export function App() {
   const pages = pagesRes.data ?? [];
   const projects = projectsRes.data ?? [];
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      localStorage.setItem("kych-net-theme", theme);
-      localStorage.removeItem("kychnet-editor-theme");
-    } catch {
-      // 主题偏好写入失败不影响编辑器使用。
-    }
-  }, [theme]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setAuthError("");
-    api
-      .me(controller.signal)
-      .then((value) => {
-        if (!controller.signal.aborted) setUser(value);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        if (error instanceof ApiError && error.status === 401) setUser(null);
-        else {
-          setUser(undefined);
-          setAuthError(error instanceof Error ? error.message : "无法连接服务器");
-        }
-      });
-    return () => controller.abort();
-  }, [authAttempt]);
-
-  // 深链 ?page=<id> 直达某页；?project=<id> 直达项目工作区。
-  // 只在首次拿到列表时处理一次：保存后列表刷新不能把用户踢回别的页面。
+  // 深链 ?page=<id> 直达某页；只在首次拿到列表时处理一次：
+  // 保存后列表刷新不能把用户踢回别的页面。
   useEffect(() => {
     if (!user || pagesRes.loading || deepLinkOpened.current) return;
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get("page");
+    const id = new URLSearchParams(window.location.search).get("page");
     if (!id) {
       deepLinkOpened.current = true;
       return;
@@ -125,6 +80,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, pagesRes.loading, pagesRes.data]);
 
+  // 深链 ?project=<id>&ref=&file= 直达项目工作区（同样只处理一次）。
   useEffect(() => {
     if (!user) return;
     const params = new URLSearchParams(window.location.search);
@@ -181,7 +137,8 @@ export function App() {
     pagesRes.refresh();
   }, [pagesRes.refresh]);
 
-  const createNew = useCallback((slug: string, format: ContentFormat) => {
+  const createNew = useCallback(async (slug: string, format: ContentFormat) => {
+    if (!(await canLeave())) return;
     setActive({
       id: "",
       slug,
@@ -195,12 +152,13 @@ export function App() {
     });
     setEditorKey((value) => value + 1);
     setNewOpen(false);
-  }, []);
+  }, [canLeave]);
 
-  const openPage = useCallback((found: Content) => {
+  const openPage = useCallback(async (found: Content) => {
+    if (!(await canLeave())) return;
     setActive(found);
     setEditorKey((value) => value + 1);
-  }, []);
+  }, [canLeave]);
 
   // Ctrl+K 命令面板：模式切换/新建/主题/管理端。
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -215,7 +173,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const switchMode = useCallback((next: Mode) => {
+  const switchMode = useCallback(async (next: Mode): Promise<boolean> => {
+    if (!(await canLeave())) return false;
     setMode(next);
     setActive(null);
     setActiveProject(null);
@@ -227,36 +186,28 @@ export function App() {
     if (next === "projects") url.searchParams.set("tab", "projects");
     else url.searchParams.delete("tab");
     window.history.replaceState(null, "", url);
-  }, []);
+    return true;
+  }, [canLeave]);
 
   const commands = useMemo<Command[]>(
     () => [
-      {
-        id: "mode-pages",
-        label: "内容编辑",
-        hint: "切换模式",
-        run: () => switchMode("pages"),
-      },
-      {
-        id: "mode-projects",
-        label: "项目工作区",
-        hint: "切换模式",
-        run: () => switchMode("projects"),
-      },
+      { id: "mode-pages", label: "内容编辑", hint: "切换模式", run: () => void switchMode("pages") },
+      { id: "mode-projects", label: "项目工作区", hint: "切换模式", run: () => void switchMode("projects") },
       {
         id: "new-page",
         label: "新建页面",
         hint: "内容",
         run: () => {
-          switchMode("pages");
-          setNewOpen(true);
+          void switchMode("pages").then((ok) => {
+            if (ok) setNewOpen(true);
+          });
         },
       },
       {
         id: "theme",
         label: theme === "dark" ? "切换到浅色" : "切换到深色",
         hint: "主题",
-        run: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+        run: toggleTheme,
       },
       {
         id: "admin",
@@ -265,10 +216,11 @@ export function App() {
         run: () => window.open("/管理/", "_blank", "noreferrer"),
       },
     ],
-    [switchMode, theme],
+    [switchMode, theme, toggleTheme],
   );
 
   const openProject = useCallback(async (id: string) => {
+    if (!(await canLeave())) return;
     try {
       const res = await api.project(id);
       setActiveProject(res.item);
@@ -283,14 +235,14 @@ export function App() {
       url.searchParams.delete("tab");
       window.history.replaceState(null, "", url);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : "打开项目失败");
+      toast(error instanceof Error ? error.message : "打开项目失败", "danger");
     }
-  }, []);
+  }, [canLeave, toast]);
 
   const backToProjects = useCallback(() => {
     setActiveProject(null);
     const url = new URL(window.location.href);
-    for (const key of ["project", "ref", "file", "tab"]) url.searchParams.delete(key);
+    for (const key of ["project", "ref", "file"]) url.searchParams.delete(key);
     url.searchParams.set("tab", "projects");
     window.history.replaceState(null, "", url);
     projectsRes.refresh();
@@ -307,153 +259,183 @@ export function App() {
 
   const importProject = useCallback(
     async (url: string, slug: string, description: string, branch: string) => {
-      const res = await api.importProject({
-        url,
-        slug,
-        description,
-        branch: branch || undefined,
-      });
+      const res = await api.importProject({ url, slug, description, branch: branch || undefined });
       projectsRes.refresh();
       await openProject(res.item.id);
     },
     [projectsRes.refresh, openProject],
   );
 
+  const logout = useCallback(async () => {
+    setMenuOpen(false);
+    if (!(await canLeave())) return;
+    try {
+      await api.logout();
+      setUser(null);
+      setActive(null);
+      setActiveProject(null);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "退出登录失败", "danger");
+    }
+  }, [canLeave, toast]);
+
+  const appStyle = { height: vp.height > 0 ? vp.height : "100dvh", top: vp.offsetTop };
+
+  // 会话门：登录态未知 / 服务不可用 / 未登录，都用 Card 呈现。
+  if (!user) {
+    return (
+      <div className="ed-app ed-gate" style={appStyle}>
+        <Card className="ed-gate-card">
+          {user === undefined && !authError && <Loading text="正在验证登录状态…" />}
+          {user === undefined && authError && (
+            <>
+              <h1>暂时无法验证登录状态</h1>
+              <ErrorState
+                message={`网络或服务器暂时不可用，请重试。${authError}`}
+                onRetry={retry}
+              />
+            </>
+          )}
+          {user === null && (
+            <>
+              <span className="ed-brand-mark" aria-hidden="true">✎</span>
+              <h1>需要登录</h1>
+              <p className="k-muted">编辑器使用与管理端相同的账号。请先登录后再回来。</p>
+              <a className="k-btn k-btn-primary" href="/管理/">前往登录</a>
+            </>
+          )}
+        </Card>
+      </div>
+    );
+  }
+
   return (
-    <div className="app" style={{ height: vp.height > 0 ? vp.height : "100dvh", top: vp.offsetTop }}>
-      {user === undefined && !authError && <Loading text="加载中…" />}
-
-      {user === undefined && authError && (
-        <div className="splash login" role="alert">
-          <h1>暂时无法验证登录状态</h1>
-          <p>网络或服务器暂时不可用，请重试。{authError}</p>
-          <button type="button" className="btn btn-accent" onClick={() => setAuthAttempt((value) => value + 1)}>
-            重试
-          </button>
-        </div>
-      )}
-
-      {user === null && (
-        <div className="splash login">
-          <span className="brand-mark big" aria-hidden="true">✎</span>
-          <h1>需要登录</h1>
-          <p>编辑器使用与管理端相同的账号。请先登录后再回来。</p>
-          <a className="btn btn-accent" href="/管理/">前往登录</a>
-        </div>
-      )}
-
-      {user && !active && !activeProject && mode === "pages" && (
-        <PagePicker
-          pages={pages}
-          loading={pagesRes.loading}
-          error={pagesRes.error}
-          onRetry={pagesRes.retry}
-          mode={mode}
-          onMode={switchMode}
-          onOpen={(id) => {
-            const found = pages.find((p) => p.id === id);
-            if (found) openPage(found);
-          }}
-          onNew={() => setNewOpen(true)}
-        />
-      )}
-
-      {user && !active && !activeProject && mode === "projects" && (
-        <ProjectPicker
-          projects={projects}
-          loading={projectsRes.loading}
-          error={projectsRes.error}
-          onRetry={projectsRes.retry}
-          onMode={switchMode}
-          onOpen={(id) => void openProject(id)}
-          onCreate={createProject}
-          onImport={importProject}
-        />
-      )}
-
-      {user && active && mode === "pages" && (
-        <Suspense fallback={<Loading text="编辑器加载中…" />}>
-          <EditorShell
-            key={editorKey}
-            page={active}
-            pages={pageLinks}
-            onBack={onBack}
-            onSaved={onSaved}
-            userId={user.id}
-            theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+    <div className="ed-app" style={appStyle}>
+      <header className="ed-topbar">
+        <div className="ed-topbar-inner">
+          <span className="ed-brand">
+            <span aria-hidden="true">✎</span>
+            <strong>跨越晨昏</strong>
+          </span>
+          <Tabs
+            items={[
+              { key: "pages", label: "页面" },
+              { key: "projects", label: "项目" },
+            ]}
+            value={mode}
+            onChange={(next) => void switchMode(next)}
+            label="编辑模式"
           />
-        </Suspense>
-      )}
+          <span className="k-grow" />
+          {dirty && <Badge tone="warn">未保存</Badge>}
+          <Button size="sm" variant="ghost" onClick={() => setPaletteOpen(true)} title="命令面板（Ctrl+K）">
+            ⌘K
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={toggleTheme}
+            title={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
+            aria-label={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}
+          >
+            ◐
+          </Button>
+          <div className="ed-menu-wrap">
+            <button
+              type="button"
+              className="k-avatar"
+              onClick={() => setMenuOpen((open) => !open)}
+              aria-label={`账号：${user.username}`}
+            >
+              {user.avatar_url ? (
+                <img src={user.avatar_url} alt="" />
+              ) : (
+                user.username.slice(0, 1).toUpperCase()
+              )}
+            </button>
+            <Menu open={menuOpen} onClose={() => setMenuOpen(false)} label="账号菜单">
+              <p className="k-small k-muted ed-menu-user">{user.username}</p>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  window.open("/管理/", "_blank", "noreferrer");
+                }}
+              >
+                前往管理端
+              </button>
+              <button type="button" role="menuitem" onClick={() => void logout()}>
+                退出登录
+              </button>
+            </Menu>
+          </div>
+        </div>
+      </header>
 
-      {user && activeProject && (
-        <Suspense fallback={<Loading text="项目工作区加载中…" />}>
-          <ProjectShell
-            key={activeProject.id}
-            project={activeProject}
-            initialRef={projectRef}
-            initialFile={projectFile}
-            theme={theme}
-            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            onBack={backToProjects}
-          />
-        </Suspense>
-      )}
+      <main className="ed-body">
+        {!active && !activeProject && mode === "pages" && (
+          <div className="ed-picker-wrap">
+            <PagePicker
+              pages={pages}
+              loading={pagesRes.loading}
+              error={pagesRes.error}
+              onRetry={pagesRes.retry}
+              onOpen={(id) => {
+                const found = pages.find((p) => p.id === id);
+                if (found) void openPage(found);
+              }}
+              onNew={() => setNewOpen(true)}
+            />
+          </div>
+        )}
 
-      {newOpen && (
-        <NewPageModal onCreate={createNew} onClose={() => setNewOpen(false)} />
-      )}
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        commands={commands}
+        {!active && !activeProject && mode === "projects" && (
+          <div className="ed-picker-wrap">
+            <ProjectPicker
+              projects={projects}
+              loading={projectsRes.loading}
+              error={projectsRes.error}
+              onRetry={projectsRes.retry}
+              onOpen={(id) => void openProject(id)}
+              onCreate={createProject}
+              onImport={importProject}
+            />
+          </div>
+        )}
+
+        {active && mode === "pages" && (
+          <Suspense fallback={<Loading text="编辑器加载中…" />}>
+            <EditorShell
+              key={editorKey}
+              page={active}
+              pages={pageLinks}
+              onBack={onBack}
+              onSaved={onSaved}
+              userId={user.id}
+            />
+          </Suspense>
+        )}
+
+        {activeProject && (
+          <Suspense fallback={<Loading text="项目工作区加载中…" />}>
+            <ProjectShell
+              key={activeProject.id}
+              project={activeProject}
+              initialRef={projectRef}
+              initialFile={projectFile}
+              onBack={backToProjects}
+            />
+          </Suspense>
+        )}
+      </main>
+
+      <NewPageDialog
+        open={newOpen}
+        onCreate={(slug, format) => void createNew(slug, format)}
+        onClose={() => setNewOpen(false)}
       />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
     </div>
-  );
-}
-
-function NewPageModal({
-  onCreate,
-  onClose,
-}: {
-  onCreate: (slug: string, format: ContentFormat) => void;
-  onClose: () => void;
-}) {
-  const [slug, setSlug] = useState("");
-  const [format, setFormat] = useState<ContentFormat>("markdown");
-  const valid = slug.trim().length > 0;
-  return (
-    <Modal title="新建页面" onClose={onClose}>
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        if (valid) onCreate(slug.trim(), format);
-      }}>
-        <label className="field">
-          <span>路径</span>
-          <input
-            value={slug}
-            onChange={(e) => setSlug(e.target.value)}
-            placeholder="如 notes/hello.md"
-            autoFocus
-            required
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-          />
-        </label>
-        <label className="field">
-          <span>格式</span>
-          <select value={format} onChange={(e) => setFormat(e.target.value as ContentFormat)}>
-            {FORMATS.map((f) => (
-              <option key={f} value={f}>{f}</option>
-            ))}
-          </select>
-        </label>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>取消</button>
-          <button type="submit" className="btn btn-accent" disabled={!valid}>创建</button>
-        </div>
-      </form>
-    </Modal>
   );
 }

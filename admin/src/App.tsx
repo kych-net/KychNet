@@ -4,6 +4,9 @@ import { AuthPage } from "./pages/AuthPage";
 import { applyTheme, readTheme, Theme } from "./theme";
 import { ConfirmProvider } from "@shared/ui/ConfirmProvider";
 import { NavigationGuardProvider } from "@shared/hooks/useLeaveGuard";
+import { ToastProvider } from "@shared/ui/Toast";
+import { Button } from "@shared/ui/controls";
+import { Card, Skeleton } from "@shared/ui/surfaces";
 
 // 登录后再加载管理端 Shell，避免把 CodeMirror 等重依赖塞进首屏。
 const Shell = lazy(() => import("./components/Shell").then((module) => ({ default: module.Shell })));
@@ -26,11 +29,13 @@ const defaultSite: SiteSettings = {
 
 export function App() {
   return (
-    <ConfirmProvider>
-      <NavigationGuardProvider>
-        <AppContent />
-      </NavigationGuardProvider>
-    </ConfirmProvider>
+    <ToastProvider>
+      <ConfirmProvider>
+        <NavigationGuardProvider>
+          <AppContent />
+        </NavigationGuardProvider>
+      </ConfirmProvider>
+    </ToastProvider>
   );
 }
 
@@ -88,16 +93,42 @@ function AppContent() {
   }, []);
 
   if (loading) {
-    return <p className="hint">加载中…</p>;
+    return (
+      <div
+        style={{
+          minHeight: "100dvh",
+          display: "grid",
+          placeItems: "center",
+          padding: "var(--k-space-4)",
+        }}
+      >
+        <div style={{ width: "min(420px, 100%)" }} role="status" aria-label="加载中…">
+          <Skeleton rows={3} />
+        </div>
+      </div>
+    );
   }
   if (authError) {
     return (
-      <div className="auth error-boundary" role="alert">
-        <h1>暂时无法验证登录状态</h1>
-        <p>网络或服务器暂时不可用，请重试。{authError}</p>
-        <button type="button" className="btn btn-accent" onClick={() => setAuthAttempt((value) => value + 1)}>
-          重试
-        </button>
+      <div
+        style={{
+          minHeight: "100dvh",
+          display: "grid",
+          placeItems: "center",
+          padding: "var(--k-space-4)",
+        }}
+      >
+        <div style={{ width: "min(420px, 100%)" }}>
+          <Card>
+            <div className="k-empty k-error-state" role="alert">
+              <strong className="k-danger-text">暂时无法验证登录状态</strong>
+              <p className="k-muted k-small">网络或服务器暂时不可用，请重试。{authError}</p>
+              <Button variant="primary" onClick={() => setAuthAttempt((value) => value + 1)}>
+                重试
+              </Button>
+            </div>
+          </Card>
+        </div>
       </div>
     );
   }
@@ -105,7 +136,13 @@ function AppContent() {
     return <AuthPage onLogin={setUser} />;
   }
   return (
-    <Suspense fallback={<p className="hint">加载管理端…</p>}>
+    <Suspense
+      fallback={
+        <div className="k-main" role="status" aria-label="加载管理端…">
+          <Skeleton rows={4} />
+        </div>
+      }
+    >
       <Shell
         user={user}
         site={site}

@@ -1,8 +1,12 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { api, LogEntry, LogsResponse } from "../api";
 import { useResource } from "@shared/hooks/useResource";
 import { usePolling } from "@shared/hooks/useMediaQuery";
+import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
+import { DataTable, type Column } from "@shared/ui/DataTable";
+import { Button, Checkbox, Field, Input, Select } from "@shared/ui/controls";
+import { Badge, Card, Section } from "@shared/ui/surfaces";
 
 const SERVICES = [
   ["all", "全部服务"],
@@ -35,11 +39,10 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-function priorityClass(priority: string): string {
-  if (priority === "emerg" || priority === "alert" || priority === "crit") return "critical";
-  if (priority === "err") return "error";
-  if (priority === "warning") return "warning";
-  return "normal";
+function priorityTone(priority: string): "danger" | "warn" | "neutral" {
+  if (priority === "emerg" || priority === "alert" || priority === "crit" || priority === "err") return "danger";
+  if (priority === "warning") return "warn";
+  return "neutral";
 }
 
 export function LogsView() {
@@ -49,6 +52,7 @@ export function LogsView() {
   const [keyword, setKeyword] = useState("");
   const [search, setSearch] = useState(keyword);
   const [autoRefresh, setAutoRefresh] = useState(false);
+  const toast = useToast();
   const logs = useResource<LogsResponse>(
     () => api.systemLogs(queryString(service, level, hours, search)),
     [service, level, hours, search],
@@ -60,10 +64,10 @@ export function LogsView() {
   const result = logs.data;
   const loading = logs.loading;
 
-  function submit(event: React.FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
     if (keyword === search) {
-      // 关键词没变时依赖不触发重fetch，手动刷新以保持「点查询必查」。
+      // 关键词没变时依赖不触发重 fetch，手动刷新以保持「点查询必查」。
       logs.refresh();
     } else {
       setSearch(keyword);
@@ -82,60 +86,126 @@ export function LogsView() {
     URL.revokeObjectURL(url);
   }
 
-  function copy(entry: LogEntry) {
-    return navigator.clipboard.writeText(
-      `${entry.timestamp} ${entry.service} ${entry.message}${entry.request_id ? ` request_id=${entry.request_id}` : ""}`,
-    );
+  async function copy(entry: LogEntry) {
+    try {
+      await navigator.clipboard.writeText(
+        `${entry.timestamp} ${entry.service} ${entry.message}${entry.request_id ? ` request_id=${entry.request_id}` : ""}`,
+      );
+      toast("日志已复制", "ok");
+    } catch {
+      toast("复制失败，请手动选择日志文本", "danger");
+    }
   }
 
+  type Row = LogEntry & { rowId: string };
+  const rows: Row[] = (result?.items ?? []).map((entry, index) => ({
+    ...entry,
+    rowId: `${index}-${entry.timestamp}-${entry.service}`,
+  }));
+  const columns: Column<Row>[] = [
+    { key: "time", head: "时间", width: "160px", render: (e) => <span className="k-small">{formatTime(e.timestamp)}</span> },
+    {
+      key: "service",
+      head: "来源",
+      width: "130px",
+      render: (e) => <span className="k-small">{SERVICE_LABELS[e.service] ?? e.service}</span>,
+    },
+    {
+      key: "level",
+      head: "级别",
+      width: "76px",
+      render: (e) => <Badge tone={priorityTone(e.priority)}>{PRIORITY_LABELS[e.priority] ?? e.priority}</Badge>,
+    },
+    {
+      key: "message",
+      head: "内容",
+      render: (e) => (
+        <div className="k-stack" style={{ gap: 2 }}>
+          <span className="k-mono k-small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {e.message}
+          </span>
+          {e.request_id && <code className="k-xs k-faint">请求 ID：{e.request_id}</code>}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      head: "",
+      align: "right",
+      width: "70px",
+      render: (e) => (
+        <Button size="sm" variant="ghost" onClick={() => void copy(e)}>复制</Button>
+      ),
+    },
+  ];
+
   return (
-    <div className="logs-wrap">
-      <form className="logs-filters" onSubmit={submit}>
-        <label>日志来源
-          <select value={service} onChange={(event) => setService(event.target.value)}>
-            {SERVICES.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>级别
-          <select value={level} onChange={(event) => setLevel(event.target.value)}>
-            {LEVELS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select>
-        </label>
-        <label>时间范围
-          <select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
-            <option value={1}>最近 1 小时</option>
-            <option value={24}>最近 24 小时</option>
-            <option value={168}>最近 7 天</option>
-          </select>
-        </label>
-        <label className="logs-keyword">关键词
-          <input value={keyword} maxLength={100} onChange={(event) => setKeyword(event.target.value)} placeholder="服务名、请求 ID 或日志内容" />
-        </label>
-        <button type="submit" disabled={loading}>{loading ? "查询中…" : "查询"}</button>
-      </form>
-      <div className="logs-toolbar">
-        <label className="logs-auto"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />每 15 秒刷新</label>
-        <span className="hint">{result ? `${result.items.length} 条 · 最多显示 500 条` : "正在加载…"}</span>
-        <button type="button" onClick={() => logs.refresh()} disabled={loading}>刷新</button>
-        <button type="button" onClick={exportLogs} disabled={!result || result.items.length === 0}>导出筛选结果</button>
-      </div>
-      {logs.error && <ErrorState message={logs.error} onRetry={logs.retry} />}
-      {result?.retention_hint && <p className="hint">保留策略：{result.retention_hint}</p>}
-      {result && result.items.length === 0 && !logs.error && !loading && <p className="hint">当前筛选条件下没有日志。</p>}
-      <div className="logs-list" aria-live="polite">
-        {result?.items.map((entry, index) => (
-          <article className={`log-entry ${priorityClass(entry.priority)}`} key={`${entry.timestamp}-${entry.service}-${index}`}>
-            <div className="log-meta">
-              <time>{formatTime(entry.timestamp)}</time>
-              <span className="log-service">{SERVICE_LABELS[entry.service] ?? entry.service}</span>
-              <span className={`log-level ${priorityClass(entry.priority)}`}>{PRIORITY_LABELS[entry.priority] ?? entry.priority}</span>
-              <button type="button" className="log-copy" onClick={() => void copy(entry)}>复制</button>
+    <div className="k-stack">
+      <Section title="筛选">
+        <Card>
+          <form className="k-row" onSubmit={submit}>
+            <Field label="日志来源">
+              <Select value={service} onChange={(event) => setService(event.target.value)}>
+                {SERVICES.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </Select>
+            </Field>
+            <Field label="级别">
+              <Select value={level} onChange={(event) => setLevel(event.target.value)}>
+                {LEVELS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </Select>
+            </Field>
+            <Field label="时间范围">
+              <Select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
+                <option value={1}>最近 1 小时</option>
+                <option value={24}>最近 24 小时</option>
+                <option value={168}>最近 7 天</option>
+              </Select>
+            </Field>
+            <div className="k-grow" style={{ minWidth: 180 }}>
+              <Field label="关键词">
+                <Input
+                  value={keyword}
+                  maxLength={100}
+                  onChange={(event) => setKeyword(event.target.value)}
+                  placeholder="服务名、请求 ID 或日志内容"
+                />
+              </Field>
             </div>
-            <pre>{entry.message}</pre>
-            {entry.request_id && <code className="log-request-id">请求 ID：{entry.request_id}</code>}
-          </article>
-        ))}
-      </div>
+            <Button variant="primary" type="submit" disabled={loading}>
+              {loading ? "查询中…" : "查询"}
+            </Button>
+          </form>
+          <div className="k-spread">
+            <div className="k-row">
+              <Checkbox
+                label="每 15 秒刷新"
+                checked={autoRefresh}
+                onChange={(event) => setAutoRefresh(event.target.checked)}
+              />
+              <span className="k-small k-faint">
+                {result ? `${result.items.length} 条 · 最多显示 500 条` : "正在加载…"}
+              </span>
+            </div>
+            <div className="k-row-tight">
+              <Button size="sm" onClick={() => logs.refresh()} disabled={loading}>刷新</Button>
+              <Button size="sm" onClick={exportLogs} disabled={!result || result.items.length === 0}>
+                导出筛选结果
+              </Button>
+            </div>
+          </div>
+          {result?.retention_hint && (
+            <p className="k-xs k-faint">保留策略：{result.retention_hint}</p>
+          )}
+        </Card>
+      </Section>
+      {logs.error && <ErrorState message={logs.error} onRetry={logs.retry} />}
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={(e) => e.rowId}
+        loading={loading}
+        empty="当前筛选条件下没有日志。"
+      />
     </div>
   );
 }

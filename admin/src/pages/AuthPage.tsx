@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import { Button, Field, Input } from "@shared/ui/controls";
+import { Card } from "@shared/ui/surfaces";
+import { Tabs } from "@shared/ui/Tabs";
 import { api, User } from "../api";
 
 type Props = {
@@ -141,164 +144,148 @@ export function AuthPage({ onLogin }: Props) {
   }
 
   return (
-    <div className="auth">
-      <div className="auth-card">
-        <div className="auth-brand">
-          <span className="auth-brand-mark" aria-hidden="true" />
-          <div className="auth-brand-copy">
-            <h1>{siteName || "管理"}</h1>
-            <p className="auth-brand-sub">管理后台 · 安全登录</p>
+    <div
+      style={{
+        minHeight: "100dvh",
+        display: "grid",
+        placeItems: "center",
+        padding: "var(--k-space-4)",
+      }}
+    >
+      <div className="k-stack" style={{ width: "min(420px, 100%)" }}>
+        <Card>
+          <div className="k-stack" style={{ gap: "var(--k-space-1)" }}>
+            <h1 style={{ fontSize: "var(--k-font-2xl)" }}>{siteName || "管理"}</h1>
+            <p className="k-muted k-small">管理后台 · 安全登录</p>
           </div>
-        </div>
 
-        <div className="tabs auth-tabs" role="group" aria-label="登录或注册">
-          <button
-            type="button"
-            aria-pressed={mode === "login"}
-            className={mode === "login" ? "active" : ""}
-            onClick={() => setMode("login")}
-            disabled={busy}
-          >
-            登录
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === "register"}
-            className={mode === "register" ? "active" : ""}
-            onClick={() => setMode("register")}
-            disabled={busy}
-          >
-            注册
-          </button>
-        </div>
+          <Tabs
+            items={[
+              { key: "login", label: "登录" },
+              { key: "register", label: "注册" },
+            ]}
+            value={mode}
+            onChange={(key) => {
+              if (!busy) setMode(key);
+            }}
+            label="登录或注册"
+          />
 
-        {mode === "login" ? (
-          <form
-            aria-busy={busy}
-            onSubmit={handleLogin}
-            className="auth-form"
-          >
-            <div className="tabs small auth-methods" aria-label="登录方式">
-              <button
-                type="button"
-                aria-pressed={method === "passkey"}
-                className={method === "passkey" ? "active" : ""}
-                onClick={() => setMethod("passkey")}
-                disabled={busy || !passkeySupported}
-              >
-                通行密钥
-              </button>
-              <button
-                type="button"
-                aria-pressed={method === "totp"}
-                className={method === "totp" ? "active" : ""}
-                onClick={() => setMethod("totp")}
-                disabled={busy}
-              >
-                动态验证码
-              </button>
-            </div>
-            <label>
-              <span className="field-label">用户名</span>
-              <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="请输入用户名"
-                required
+          {mode === "login" ? (
+            <form aria-busy={busy} onSubmit={handleLogin} className="k-stack">
+              <Tabs
+                items={[
+                  { key: "passkey", label: "通行密钥" },
+                  { key: "totp", label: "动态验证码" },
+                ]}
+                value={method}
+                onChange={(key) => {
+                  if (busy) return;
+                  if (key === "passkey" && !passkeySupported) return;
+                  setMethod(key);
+                }}
+                label="登录方式"
               />
-            </label>
-            {!passkeySupported && (
-              <p className="hint hint-warn">
-                当前浏览器不支持 WebAuthn 通行密钥（例如部分外置磁盘/便携版 Chrome），请使用动态验证码。
-              </p>
-            )}
-            {method === "passkey" && platformAuthenticator === false && (
-              <p className="hint hint-warn">
-                当前浏览器没有可用的平台认证器（Touch ID / Windows Hello）。通行密钥可能不会弹窗；
-                请改用动态验证码，或换成正常安装的 Chrome/Safari/Edge 后再试。
-              </p>
-            )}
-            <p className="hint">
-              先填写用户名，再点下方「{method === "passkey" ? "使用通行密钥登录" : "使用动态验证码登录"}」。
-              没有绑定过通行密钥，请先用动态验证码登录后在「用户设置」绑定。
-            </p>
-            {method === "totp" && (
-              <label>
-                <span className="field-label">6 位验证码</span>
-                <input
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  placeholder="6 位数字验证码"
+              <Field label="用户名">
+                <Input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="请输入用户名"
                   required
                 />
-              </label>
-            )}
-            <button type="submit" disabled={busy} className="auth-submit">
-              {busy
-                ? method === "passkey"
-                  ? "等待通行密钥窗口…"
-                  : "处理中…"
-                : method === "passkey"
-                  ? "使用通行密钥登录"
-                  : "使用动态验证码登录"}
-            </button>
-            {busy && method === "passkey" && (
-              <p className="hint">
-                正在等待浏览器弹出通行密钥窗口；如果 60 秒内没有弹窗，可以改用动态验证码。
+              </Field>
+              {!passkeySupported && (
+                <p className="k-small" style={{ color: "var(--k-warn)" }}>
+                  当前浏览器不支持 WebAuthn 通行密钥（例如部分外置磁盘/便携版 Chrome），请使用动态验证码。
+                </p>
+              )}
+              {method === "passkey" && platformAuthenticator === false && (
+                <p className="k-small" style={{ color: "var(--k-warn)" }}>
+                  当前浏览器没有可用的平台认证器（Touch ID / Windows Hello）。通行密钥可能不会弹窗；
+                  请改用动态验证码，或换成正常安装的 Chrome/Safari/Edge 后再试。
+                </p>
+              )}
+              <p className="k-muted k-small">
+                先填写用户名，再点下方「{method === "passkey" ? "使用通行密钥登录" : "使用动态验证码登录"}」。
+                没有绑定过通行密钥，请先用动态验证码登录后在「用户设置」绑定。
               </p>
-            )}
-          </form>
-        ) : (
-          <form
-            aria-busy={busy}
-            onSubmit={handleRegister}
-            className="auth-form"
-          >
-            <label>
-              <span className="field-label">邀请码</span>
-              <input
-                value={invite}
-                onChange={(e) => setInvite(e.target.value)}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="请输入邀请码"
-                required
-              />
-            </label>
-            <label>
-              <span className="field-label">用户名</span>
-              <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                minLength={3}
-                maxLength={32}
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                placeholder="3–32 个字符"
-                required
-              />
-            </label>
-            <p className="hint">注册后将立即创建通行密钥。</p>
-            <button type="submit" disabled={busy} className="auth-submit">
-              {busy ? "处理中…" : "注册并绑定通行密钥"}
-            </button>
-          </form>
-        )}
+              {method === "totp" && (
+                <Field label="6 位验证码">
+                  <Input
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    placeholder="6 位数字验证码"
+                    required
+                  />
+                </Field>
+              )}
+              <Button type="submit" variant="primary" disabled={busy} style={{ width: "100%" }}>
+                {busy
+                  ? method === "passkey"
+                    ? "等待通行密钥窗口…"
+                    : "处理中…"
+                  : method === "passkey"
+                    ? "使用通行密钥登录"
+                    : "使用动态验证码登录"}
+              </Button>
+              {busy && method === "passkey" && (
+                <p className="k-muted k-small">
+                  正在等待浏览器弹出通行密钥窗口；如果 60 秒内没有弹窗，可以改用动态验证码。
+                </p>
+              )}
+            </form>
+          ) : (
+            <form aria-busy={busy} onSubmit={handleRegister} className="k-stack">
+              <Field label="邀请码">
+                <Input
+                  value={invite}
+                  onChange={(e) => setInvite(e.target.value)}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="请输入邀请码"
+                  required
+                />
+              </Field>
+              <Field label="用户名">
+                <Input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  minLength={3}
+                  maxLength={32}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="3–32 个字符"
+                  required
+                />
+              </Field>
+              <p className="k-muted k-small">注册后将立即创建通行密钥。</p>
+              <Button type="submit" variant="primary" disabled={busy} style={{ width: "100%" }}>
+                {busy ? "处理中…" : "注册并绑定通行密钥"}
+              </Button>
+            </form>
+          )}
 
-        {error && <p className="error" role="alert">{error}</p>}
+          {error && (
+            <div className="k-empty k-error-state" role="alert">
+              <p className="k-small k-danger-text">{error}</p>
+            </div>
+          )}
+        </Card>
+        <p className="k-small k-faint" style={{ textAlign: "center" }}>
+          端到端加密 · 通行密钥安全登录
+        </p>
       </div>
-      <p className="auth-foot">端到端加密 · 通行密钥安全登录</p>
     </div>
   );
 }

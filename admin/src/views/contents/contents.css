@@ -1,0 +1,132 @@
+/* 内容视图专用布局（kc- 前缀，基于 k- 设计系统 token）。 */
+
+.kc-layout {
+  display: grid;
+  grid-template-columns: 252px minmax(0, 1fr);
+  gap: var(--k-space-4);
+  align-items: start;
+}
+.kc-layout.kc-with-preview {
+  grid-template-columns: 252px minmax(0, 1fr) minmax(300px, 400px);
+}
+.kc-tree-col {
+  position: sticky;
+  top: var(--k-space-4);
+  max-height: calc(100dvh - var(--k-space-6));
+  overflow: auto;
+  min-width: 0;
+}
+.kc-preview-col {
+  position: sticky;
+  top: var(--k-space-4);
+  min-width: 0;
+}
+
+/* 内容树 */
+.kc-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.kc-tree-child {
+  padding-left: var(--k-space-3);
+  border-left: 1px solid var(--k-border);
+  margin-left: var(--k-space-2);
+}
+.kc-tree .k-nav-item {
+  font-weight: 500;
+  padding: 5px 8px;
+  font-size: var(--k-font-sm);
+}
+.kc-tree .k-nav-item:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.kc-tree mark {
+  background: var(--k-warn-soft);
+  color: var(--k-warn);
+  border-radius: 2px;
+}
+
+/* 吸顶保存条：贴在编辑器卡片顶部，滚动时始终可见。 */
+.kc-savebar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--k-surface);
+  padding: var(--k-space-2) 0;
+  border-bottom: 1px solid var(--k-border);
+}
+
+/* CodeEditor 内部仍引用旧变量名；在容器作用域映射到新 token。 */
+.kc-editor {
+  --text: var(--k-text);
+  --panel: var(--k-surface);
+  --bg: var(--k-surface-2);
+  --accent: var(--k-accent);
+  --muted: var(--k-muted);
+  --border: var(--k-border);
+  border: 1px solid var(--k-border);
+  border-radius: var(--k-r-sm);
+  overflow: hidden;
+}
+
+.kc-head summary,
+.kc-hint summary {
+  cursor: pointer;
+  font-size: var(--k-font-sm);
+  font-weight: 600;
+  color: var(--k-muted);
+}
+.kc-head[open] summary,
+.kc-hint[open] summary {
+  margin-bottom: var(--k-space-2);
+}
+
+.kc-preview-frame {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - 220px);
+  min-height: 420px;
+  border: 1px solid var(--k-border);
+  border-radius: var(--k-r-sm);
+  background: #fff;
+}
+
+/* 版本历史：diff / 快照 / blame */
+.kc-pre {
+  margin: 0;
+  padding: var(--k-space-3);
+  background: var(--k-surface-2);
+  border: 1px solid var(--k-border);
+  border-radius: var(--k-r-sm);
+  font-family: var(--k-font-mono);
+  font-size: var(--k-font-sm);
+  line-height: 1.55;
+  overflow: auto;
+  max-height: 420px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kc-diff-add { color: var(--k-ok); }
+.kc-diff-del { color: var(--k-danger); }
+.kc-diff-hunk { color: var(--k-accent); font-weight: 600; }
+.kc-diff-head { color: var(--k-faint); }
+
+@media (max-width: 860px) {
+  .kc-layout,
+  .kc-layout.kc-with-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kc-tree-col,
+  .kc-preview-col {
+    position: static;
+    max-height: none;
+  }
+  .kc-preview-frame {
+    height: 68dvh;
+    min-height: 320px;
+  }
+}

@@ -1,8 +1,72 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, type User } from "@admin/api";
+import { useBusy } from "@shared/hooks/useBusy";
+import { useToast } from "@shared/ui/Toast";
 import { errText } from "./project/types";
 
 // 媒体查询统一走共享原语层；这里 re-export 保持既有 import 路径可用。
 export { useMediaQuery, usePolling } from "@shared/hooks/useMediaQuery";
+
+function initialTheme(): "light" | "dark" {
+  try {
+    // 与管理端 / 内容站共用同一个主题键；旧编辑器键只作一次性迁移来源。
+    const saved = localStorage.getItem("kych-net-theme") ?? localStorage.getItem("kychnet-editor-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // 存储被禁用时仍可使用默认主题。
+  }
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+/** 主题：kych-net-theme 持久化 + 旧键一次性迁移 + data-theme 落地。 */
+export function useTheme() {
+  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("kych-net-theme", theme);
+      localStorage.removeItem("kychnet-editor-theme");
+    } catch {
+      // 主题偏好写入失败不影响编辑器使用。
+    }
+  }, [theme]);
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === "dark" ? "light" : "dark"));
+  }, []);
+  return { theme, toggleTheme };
+}
+
+/**
+ * 会话门状态：undefined=验证中，null=未登录，User=已登录。
+ * 网络/服务器错误与 401 区分开，前者给重试入口。
+ */
+export function useSession() {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [authError, setAuthError] = useState("");
+  const [authAttempt, setAuthAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setAuthError("");
+    api
+      .me(controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setUser(value);
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 401) setUser(null);
+        else {
+          setUser(undefined);
+          setAuthError(error instanceof Error ? error.message : "无法连接服务器");
+        }
+      });
+    return () => controller.abort();
+  }, [authAttempt]);
+
+  const retry = useCallback(() => setAuthAttempt((value) => value + 1), []);
+  return { user, setUser, authError, retry };
+}
 
 // 可视视口：移动端软键盘弹出时 visualViewport 收缩，据此把编辑区与工具栏
 // 顶到键盘上方，避免遮挡。不支持 visualViewport 的环境退化为 innerHeight。
@@ -28,6 +92,37 @@ export function useVisualViewport() {
     };
   }, []);
   return vp;
+}
+
+/**
+ * 异步动作统一入口：共享 useBusy 防重复提交，结果经 useToast 反馈。
+ * 失败弹 danger toast（不依赖动作自身 try/catch），成功可选弹 ok toast。
+ * 返回是否真正执行且成功；被 busy 挡下时返回 false。
+ */
+export function useAction() {
+  const { busy, run } = useBusy();
+  const toast = useToast();
+
+  const act = useCallback(
+    async (task: () => Promise<void>, success?: string): Promise<boolean> => {
+      let started = false;
+      let ok = false;
+      await run(async () => {
+        started = true;
+        try {
+          await task();
+          ok = true;
+        } catch (e) {
+          toast(errText(e), "danger");
+        }
+      });
+      if (started && ok && success) toast(success, "ok");
+      return started && ok;
+    },
+    [run, toast],
+  );
+
+  return { busy, act };
 }
 
 export type SaveStatus = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -119,7 +214,7 @@ export function useAutosave(
     } catch {
       setDraftError("本机存储空间不足或不可用，草稿未保存");
     }
-  }, [body, dirty, draftData, draftKey, snapshot, clearTimer]);
+  }, [body, dirty, draftData, draftKey]);
 
   useEffect(() => {
     persistDraft();
