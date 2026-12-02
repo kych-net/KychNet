@@ -269,7 +269,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
                   onChange={(event) => changeFontSize(Number(event.target.value))}
                   aria-label="编辑器字号"
                   title="编辑器字号"
-                  style={{ width: "auto", padding: "2px 6px", fontSize: "var(--k-font-sm)" }}
+                  style={{ width: "auto", padding: "2px 6px" }}
                 >
                   {EDITOR_FONT_SIZES.map((size) => (
                     <option key={size} value={size}>{size}px</option>

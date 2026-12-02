@@ -237,9 +237,24 @@
   .k-btn-sm { min-height: 34px; }
   .k-nav-item { min-height: 48px; }
   .k-sidebar { padding-bottom: calc(var(--k-space-2) + env(safe-area-inset-bottom)); }
-  .k-table th, .k-table td { padding: 6px 8px; font-size: var(--k-font-sm); }
+  .k-table th, .k-table td { padding: 5px 8px; font-size: 12px; }
   .k-view-bar { gap: var(--k-space-2); }
   .k-pane-bar .k-btn { flex: none; }
+  /* 工具行窄屏单行横向滚动，不再折行挤高内容；子项不收缩，超出部分滚入视野。 */
+  .k-view-bar, .k-pane-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .k-view-bar > *, .k-pane-bar > * { flex-shrink: 0; }
+  /* 底部菜单：窄屏一律向上弹出（打开器多位于屏幕下半部），触控目标加大、限高内滚。 */
+  .k-menu {
+    top: auto; bottom: calc(100% + 8px); right: 0;
+    min-width: 200px; max-width: min(320px, calc(100vw - 24px));
+    max-height: 60dvh; overflow-y: auto;
+  }
+  .k-menu [role="menuitem"] { padding: 12px 14px; }
   /* 对话框改底部_sheet_，拇指可达 */
   .k-backdrop { place-items: end center; padding: 0; }
   .k-dialog {
@@ -249,7 +264,7 @@
   }
   @keyframes k-sheet-in { from { transform: translateY(24px); opacity: 0.6; } to { transform: none; opacity: 1; } }
   .k-palette-list { max-height: 52dvh; }
-  .k-toasts { right: var(--k-space-3); left: var(--k-space-3); width: auto; bottom: calc(72px + env(safe-area-inset-bottom)); }
+  .k-toasts { right: var(--k-space-3); left: var(--k-space-3); width: auto; bottom: calc(84px + env(safe-area-inset-bottom)); }
 }
 
 /* ---------- 视觉精修 · 第二轮 ---------- */
@@ -341,3 +356,8 @@
   .k-section-nav-item { flex: none; white-space: nowrap; padding: 8px 12px; font-size: var(--k-font-sm); }
   .k-section-nav-item-active::before { top: auto; bottom: 2px; left: 15%; right: 15%; height: 2px; width: auto; }
 }
+
+/* ---------- 菜单项适配：长文本截断、徽章右推、当前项高亮（底部栏「更多」/ 项目选择菜单共用） ---------- */
+.k-menu [role="menuitem"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-menu [role="menuitem"] .k-badge { margin-left: auto; flex: none; }
+.k-menu [role="menuitem"].k-menu-current { background: var(--k-accent-soft); color: var(--k-accent); font-weight: 650; }

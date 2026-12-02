@@ -23,7 +23,7 @@ import { ProjectWorkflowsPanel } from "./WorkflowsView";
 /**
  * 项目视图（邮箱式布局，不跳页）：左侧项目列表常驻（280px 紧凑列表＋折叠的
  * 新建 / 导入入口），右侧为当前选中项目的工作区（信息行与 Tabs 同行、面板满高）。
- * 窄屏（≤860px）左列收成顶部项目 Select。未选项目时右侧为空态提示。
+ * 窄屏（≤860px）左列收成顶部「项目 ▾」菜单按钮（大触控目标）。未选项目时右侧为空态提示。
  * 草稿与编辑器共用 localStorage 分桶存储；跨面板状态与代际守卫集中在这里。
  */
 export function ProjectsView({
@@ -78,8 +78,6 @@ export function ProjectsView({
   const [changes, setChanges] = useState<ChangeMap>({});
   const [tab, setTab] = useState<WorkspaceTab>("files");
   const [branchSelectKey, setBranchSelectKey] = useState(0);
-  // 窄屏顶部项目 Select 的重建令牌：守卫拒绝切换后受控下拉回到真实选中。
-  const [navSelectKey, setNavSelectKey] = useState(0);
   const [detailResetToken, setDetailResetToken] = useState(0);
 
   // PR / 讨论表单字段跨选项卡保留（面板随选项卡卸载，字段留在这里）。
@@ -251,8 +249,7 @@ export function ProjectsView({
         danger: true,
       }))
     ) {
-      // 窄屏受控下拉显示被拒绝的选择：重建令牌让它回到真实选中。
-      setNavSelectKey((value) => value + 1);
+      // 拒绝切换：内存选中未变，窄屏项目按钮与宽屏列表的高亮自动停在原项目。
       return;
     }
     setSelected(project);
@@ -440,7 +437,7 @@ export function ProjectsView({
             title="从左侧选择一个项目"
             hint={
               narrow
-                ? "使用顶部下拉选择项目，或新建 / 从 Git 导入一个项目。"
+                ? "使用顶部「项目 ▾」菜单选择项目，或新建 / 从 Git 导入一个项目。"
                 : "点击左侧列表中的项目进入工作区；也可以新建或从 Git 导入。"
             }
           />
@@ -451,14 +448,13 @@ export function ProjectsView({
 
   const onSelect = (project: Project) => void selectProject(project);
 
-  // 窄屏：左列收成顶部 Select＋新建 / 导入，工作区占满剩余高度。
+  // 窄屏：左列收成顶部「项目 ▾」菜单按钮＋新建 / 导入，工作区占满剩余高度。
   if (narrow) {
     return (
       <div className="k-view">
         <ProjectNav
           resource={projects}
           selectedId={selected?.id ?? null}
-          navSelectKey={navSelectKey}
           onSelect={onSelect}
           formBusy={locks.form}
         />

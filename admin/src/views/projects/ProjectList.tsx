@@ -369,48 +369,110 @@ export function ProjectSidebar({
 export interface ProjectNavProps {
   resource: Resource<Project[]>;
   selectedId: string | null;
-  /** 守卫拒绝切换后由主视图递增：受控 Select 重挂，回到真实选中。 */
-  navSelectKey: number;
   onSelect: (project: Project) => void;
   formBusy: BusyLock;
 }
 
-/** 窄屏（≤860px）顶部导航条：左列收成项目 Select＋新建 / 导入按钮。 */
+/**
+ * 窄屏（≤860px）顶部导航条：项目选择用「项目 ▾」大触控按钮＋向上弹出的菜单
+ * （当前项高亮、列表内滚），新建 / 导入折叠进「＋」菜单；按钮文案直接跟随
+ * 真实选中项，守卫拒绝切换后无需重挂即自动回到当前项目。
+ */
 export function ProjectNav({
   resource,
   selectedId,
-  navSelectKey,
   onSelect,
   formBusy,
 }: ProjectNavProps) {
   const forms = useProjectForms(resource, formBusy, onSelect);
-  // 与左栏「显示已隐藏」口径一致：管理端下拉里默认保留隐藏项目。
+  const [projectOpen, setProjectOpen] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  // 与左栏「显示已隐藏」口径一致：管理端菜单里默认保留隐藏项目。
   const projects = resource.data ?? [];
+  const selected = projects.find((project) => project.id === selectedId) ?? null;
+  const buttonLabel = selected
+    ? `${selected.slug}${selected.hidden ? "（已隐藏）" : ""}${selected.archived_at ? "（已归档）" : ""}`
+    : resource.loading
+      ? "加载项目…"
+      : "选择项目";
 
   return (
     <div className="k-view-bar">
-      <Select
-        key={`project-nav-${navSelectKey}`}
-        value={selectedId ?? ""}
-        onChange={(e) => {
-          const project = projects.find((item) => item.id === e.target.value);
-          if (project) onSelect(project);
-        }}
-        aria-label="选择项目"
-        title="切换项目"
-        style={{ flex: 1, minWidth: 160 }}
-      >
-        <option value="">{resource.loading ? "加载项目…" : "选择项目…"}</option>
-        {projects.map((project) => (
-          <option key={project.id} value={project.id}>
-            {project.slug}
-            {project.hidden ? "（已隐藏）" : ""}
-            {project.archived_at ? "（已归档）" : ""}
-          </option>
-        ))}
-      </Select>
-      <Button onClick={forms.openCreate}>＋ 新建</Button>
-      <Button onClick={forms.openImport}>⇣ 导入</Button>
+      <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+        <Button
+          aria-haspopup="menu"
+          aria-expanded={projectOpen}
+          onClick={() => setProjectOpen((value) => !value)}
+          title={selected ? `切换项目（当前：${selected.slug}）` : "选择项目"}
+          style={{ width: "100%", justifyContent: "space-between", gap: 8 }}
+        >
+          <span className="k-truncate" style={{ minWidth: 0 }}>{buttonLabel}</span>
+          <span aria-hidden="true">▾</span>
+        </Button>
+        <Menu open={projectOpen} onClose={() => setProjectOpen(false)} label="选择项目">
+          {projects.length === 0 ? (
+            <button type="button" role="menuitem" disabled>
+              {resource.loading ? "加载项目…" : "还没有项目，点右侧 ＋ 新建"}
+            </button>
+          ) : (
+            projects.map((project) => (
+              <button
+                key={project.id}
+                type="button"
+                role="menuitem"
+                className={project.id === selectedId ? "k-menu-current" : undefined}
+                aria-current={project.id === selectedId ? "true" : undefined}
+                title={
+                  `${project.slug} · 默认分支 ${project.default_branch}` +
+                  (project.description ? `\n${project.description}` : "") +
+                  `\n更新于 ${formatTime(project.updated_at)}`
+                }
+                onClick={() => {
+                  setProjectOpen(false);
+                  onSelect(project);
+                }}
+              >
+                {project.slug}
+                {project.hidden && "（已隐藏）"}
+                {project.archived_at && "（已归档）"}
+              </button>
+            ))
+          )}
+        </Menu>
+      </div>
+      <div style={{ position: "relative", flex: "none" }}>
+        <Button
+          aria-haspopup="menu"
+          aria-expanded={plusOpen}
+          aria-label="新建或导入项目"
+          title="新建或导入项目"
+          onClick={() => setPlusOpen((value) => !value)}
+        >
+          ＋
+        </Button>
+        <Menu open={plusOpen} onClose={() => setPlusOpen(false)} label="新建或导入项目">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setPlusOpen(false);
+              forms.openCreate();
+            }}
+          >
+            新建项目
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setPlusOpen(false);
+              forms.openImport();
+            }}
+          >
+            从 Git 导入
+          </button>
+        </Menu>
+      </div>
       {forms.dialog}
     </div>
   );

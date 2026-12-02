@@ -3,6 +3,7 @@ import { api, avatarUrl, SiteSettings, User } from "../api";
 import { Theme } from "../theme";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 import { useRoute } from "@shared/hooks/useRoute";
+import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { Menu } from "@shared/ui/Menu";
 import { CommandPalette, type Command } from "@shared/ui/CommandPalette";
 import { Button } from "@shared/ui/controls";
@@ -104,6 +105,9 @@ export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserC
   const effective: View = !user.is_admin && adminViews.includes(view) ? "contents" : view;
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  // 与底部栏 / 视图窄屏断点一致：底部 tab bar 精简与「更多」菜单只在窄屏生效。
+  const narrow = useMediaQuery("(max-width: 860px)");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const initial = user.username.slice(0, 1).toUpperCase();
@@ -128,6 +132,14 @@ export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserC
     ...(user.is_admin ? [{ label: "管理", items: adminViews }] : []),
     { label: "账户", items: ["profile"] as View[] },
   ];
+  // 底部 tab bar 精简：窄屏最多 5 个入口（内容 / 项目 / 监控 / 设置 +「更多」），
+  // 其余视图收进「更多」菜单；非管理员本就只有 3 个可达入口，无需「更多」。
+  const primaryViews: View[] = user.is_admin
+    ? ["contents", "projects", "system", "settings"]
+    : ["contents", "projects", "profile"];
+  const moreViews: View[] = validViews.filter(
+    (v) => !primaryViews.includes(v) && (user.is_admin || !adminViews.includes(v)),
+  );
 
   const commands = useMemo<Command[]>(() => {
     const views: Command[] = navGroups.flatMap((group) => group.items).map((v) => ({
@@ -164,25 +176,77 @@ export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserC
           <strong className="k-truncate">{site.site_name || "KychNet"}</strong>
         </div>
         <nav aria-label="主导航">
-          {navGroups.map((group) => (
-            <div key={group.label}>
-              <div className="k-nav-group" aria-hidden="true">{group.label}</div>
-              <div className="k-nav">
-                {group.items.map((v) => (
+          {narrow ? (
+            /* 窄屏底部 tab bar：主入口直接可达，其余收进「更多」向上弹出的菜单；
+               k-nav 设 relative 让菜单锚在栏的右上沿。 */
+            <div className="k-nav" style={{ position: "relative" }}>
+              {primaryViews.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={effective === v ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+                  aria-current={effective === v ? "page" : undefined}
+                  onClick={() => void navigate(v)}
+                >
+                  <span>{viewMeta[v].title}</span>
+                  {dirty && effective === v && <Badge tone="warn">未保存</Badge>}
+                </button>
+              ))}
+              {moreViews.length > 0 && (
+                <>
                   <button
-                    key={v}
                     type="button"
-                    className={effective === v ? "k-nav-item k-nav-item-active" : "k-nav-item"}
-                    aria-current={effective === v ? "page" : undefined}
-                    onClick={() => void navigate(v)}
+                    className={
+                      moreViews.includes(effective) ? "k-nav-item k-nav-item-active" : "k-nav-item"
+                    }
+                    aria-haspopup="menu"
+                    aria-expanded={moreOpen}
+                    onClick={() => setMoreOpen((open) => !open)}
                   >
-                    <span>{viewMeta[v].title}</span>
-                    {dirty && effective === v && <Badge tone="warn">未保存</Badge>}
+                    <span>更多</span>
                   </button>
-                ))}
-              </div>
+                  <Menu open={moreOpen} onClose={() => setMoreOpen(false)} label="更多导航">
+                    {moreViews.map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        role="menuitem"
+                        className={effective === v ? "k-menu-current" : undefined}
+                        aria-current={effective === v ? "page" : undefined}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void navigate(v);
+                        }}
+                      >
+                        <span>{viewMeta[v].title}</span>
+                        {dirty && effective === v && <Badge tone="warn">未保存</Badge>}
+                      </button>
+                    ))}
+                  </Menu>
+                </>
+              )}
             </div>
-          ))}
+          ) : (
+            navGroups.map((group) => (
+              <div key={group.label}>
+                <div className="k-nav-group" aria-hidden="true">{group.label}</div>
+                <div className="k-nav">
+                  {group.items.map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className={effective === v ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+                      aria-current={effective === v ? "page" : undefined}
+                      onClick={() => void navigate(v)}
+                    >
+                      <span>{viewMeta[v].title}</span>
+                      {dirty && effective === v && <Badge tone="warn">未保存</Badge>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </nav>
         <div className="k-sidebar-foot">
           <Button variant="ghost" size="sm" onClick={() => setPaletteOpen(true)}>

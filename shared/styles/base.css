@@ -59,6 +59,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
     z-index: 40;
   }
   .k-sidebar .k-sidebar-brand, .k-sidebar .k-sidebar-foot { display: none; }
-  .k-main { padding: var(--k-space-3) var(--k-space-3) 72px; }
-  .k-main-fill { padding: var(--k-space-3) var(--k-space-3) 72px; }
+  /* 底部栏实高 = 4px 顶距 + 48px 项 + 8px 底距 + 安全区；主区补 84px(≥栏高+16px 间隙)+安全区，
+     保证各视图固定在底部的保存 / 提交 / 审批条不被遮挡。 */
+  .k-main { padding: var(--k-space-3) var(--k-space-3) calc(84px + env(safe-area-inset-bottom)); }
+  .k-main-fill { padding: var(--k-space-3) var(--k-space-3) calc(84px + env(safe-area-inset-bottom)); }
 }

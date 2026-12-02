@@ -85,6 +85,10 @@
 
 /* 编辑器字号选择：顶部行内的紧凑控件。 */
 .kc-font-size { width: auto; padding: 4px 6px; font-size: var(--k-font-sm); }
+/* 本文件在 components.css 之后注入：窄屏须显式回到 16px，覆盖上面的 13px，防 iOS 聚焦缩放。 */
+@media (max-width: 860px) {
+  .kc-font-size { font-size: 16px; }
+}
 
 /* 保存条：固定在编辑 pane 底部（flex 布局），一行收纳版本说明 / 状态 / 发布 / 保存（52px）。 */
 .kc-savebar {
