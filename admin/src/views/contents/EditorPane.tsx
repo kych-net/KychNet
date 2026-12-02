@@ -3,6 +3,7 @@ import type { ContentFormat } from "../../api";
 import { CodeEditor } from "../../components/CodeEditor";
 import { Badge, Card } from "@shared/ui/surfaces";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "@shared/ui/controls";
+import { EDITOR_FONT_SIZES, useEditorFontSize } from "../../hooks/useEditorFontSize";
 import { formatLabel, rendersHtml } from "./helpers";
 
 type Props = {
@@ -56,6 +57,7 @@ export function EditorPane({
   onSave,
   onViewReady,
 }: Props) {
+  const { fontSize, changeFontSize } = useEditorFontSize();
   return (
     <Card>
       <form
@@ -126,6 +128,17 @@ export function EditorPane({
             </span>
           </div>
           <div className="k-row-tight">
+            <Select
+              value={fontSize}
+              onChange={(event) => changeFontSize(Number(event.target.value))}
+              aria-label="编辑器字号"
+              title="编辑器字号"
+              style={{ width: "auto", padding: "4px 6px", fontSize: "var(--k-font-sm)" }}
+            >
+              {EDITOR_FONT_SIZES.map((size) => (
+                <option key={size} value={size}>{size}px</option>
+              ))}
+            </Select>
             <Checkbox
               label="发布"
               checked={published}
@@ -148,6 +161,7 @@ export function EditorPane({
             format={format}
             onChange={onBodyChange}
             onViewReady={onViewReady}
+            fontSize={fontSize}
             readOnly={contentLoading}
           />
         </div>

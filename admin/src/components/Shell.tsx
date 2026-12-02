@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, avatarUrl, SiteSettings, User } from "../api";
 import { Theme } from "../theme";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
@@ -47,9 +47,56 @@ const viewMeta: Record<View, { title: string; subtitle: string }> = {
 
 const BASE = "/管理/";
 
+/** 深链初始选中（吸收自独立编辑器 App）：?page=<id> / ?project=<id>&ref=&file=。 */
+type DeepLink = {
+  pageId?: string;
+  projectId?: string;
+  ref?: string;
+  file?: string;
+};
+
 export function Shell({ user, site, siteUrl, theme, onThemeChange, onUserChange, onLogout }: Props) {
+  // 必须在 useRoute 读取 pathname 之前消费深链：读一次参数并 replaceState 清掉，
+  // 旧编辑器式链接（/管理/?project=…）按参数直达对应视图路径。
+  // ref 保证 StrictMode 双渲染 / 双挂载下只消费一次。
+  const deepLinkRef = useRef<DeepLink | null>(null);
+  if (deepLinkRef.current === null) {
+    const params = new URLSearchParams(window.location.search);
+    const link: DeepLink = {
+      pageId: params.get("page") ?? undefined,
+      projectId: params.get("project") ?? undefined,
+      ref: params.get("ref") ?? undefined,
+      file: params.get("file") ?? undefined,
+    };
+    deepLinkRef.current = link;
+    if (link.pageId || link.projectId || link.ref || link.file) {
+      const url = new URL(window.location.href);
+      for (const key of ["page", "project", "ref", "file"]) url.searchParams.delete(key);
+      const target = link.projectId ? "projects" : link.pageId ? "contents" : null;
+      const pathname = target ? `${BASE}${target}` : url.pathname;
+      window.history.replaceState(window.history.state, "", `${pathname}${url.search}${url.hash}`);
+    }
+  }
+  const [deepLink, setDeepLink] = useState<DeepLink>(() => deepLinkRef.current ?? {});
+  // 视图消费掉初始选中后清空，切走再切回不会把用户踢回深链目标。
+  const consumePageLink = useCallback(() => {
+    setDeepLink((current) => ({ ...current, pageId: undefined }));
+  }, []);
+  const consumeProjectLink = useCallback(() => {
+    setDeepLink((current) => ({ ...current, projectId: undefined, ref: undefined, file: undefined }));
+  }, []);
+
   const { canLeave, dirty } = useNavigationGuard();
   const { route, navigate } = useRoute(BASE, "contents", canLeave);
+
+  // 项目深链兜底：路径已指向 projects 时此 effect 无事可做；
+  // 旧链接（/管理/?project=…）落在 contents 时导航过去。ref 防 StrictMode 重复导航。
+  const deepLinkNavRef = useRef(false);
+  useEffect(() => {
+    if (!deepLink.projectId || deepLinkNavRef.current) return;
+    deepLinkNavRef.current = true;
+    if (route !== "projects") void navigate("projects");
+  }, [deepLink.projectId, route, navigate]);
   const view: View = validViews.includes(route as View)
     ? (route as View)
     : "contents";
@@ -173,8 +220,18 @@ export function Shell({ user, site, siteUrl, theme, onThemeChange, onUserChange,
           <p>{viewMeta[effective].subtitle}</p>
         </header>
         <Suspense fallback={<Skeleton rows={5} />}>
-          {effective === "contents" && <ContentsView />}
-          {effective === "projects" && <ProjectsView isAdmin={user.is_admin} />}
+          {effective === "contents" && (
+            <ContentsView initialPageId={deepLink.pageId} onInitialConsumed={consumePageLink} />
+          )}
+          {effective === "projects" && (
+            <ProjectsView
+              isAdmin={user.is_admin}
+              initialProjectId={deepLink.projectId}
+              initialRef={deepLink.ref}
+              initialFile={deepLink.file}
+              onInitialConsumed={consumeProjectLink}
+            />
+          )}
           {effective === "runners" && user.is_admin && <RunnersView />}
           {effective === "invites" && user.is_admin && <InvitesView />}
           {effective === "users" && user.is_admin && <UsersView />}

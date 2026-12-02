@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { api, type ContentSummary } from "../api";
 import { useResource } from "@shared/hooks/useResource";
 import { useMediaQuery } from "@shared/hooks/useMediaQuery";
+import { useToast } from "@shared/ui/Toast";
 import { Tabs } from "@shared/ui/Tabs";
+import { useSaveShortcut } from "../hooks/useSaveShortcut";
 import { supportsPreview } from "./contents/helpers";
 import { useEditorSession } from "./contents/useEditorSession";
 import { TreePane } from "./contents/TreePane";
@@ -26,7 +28,15 @@ const PANES: { key: Pane; label: string }[] = [
  * 窄屏（<=860px）用选项卡在三块之间切换；编辑会话的守卫与代际语义
  * 全部集中在 useEditorSession。
  */
-export function ContentsView() {
+export function ContentsView({
+  initialPageId,
+  onInitialConsumed,
+}: {
+  /** 深链 ?page=<id>：列表就绪后自动打开一次，刷新列表不重复触发。 */
+  initialPageId?: string;
+  onInitialConsumed?: () => void;
+}) {
+  const toast = useToast();
   const list = useResource(() => api.contentSummaries().then((result) => result.items));
   const session = useEditorSession(list.refresh);
   const narrow = useMediaQuery("(max-width: 860px)");
@@ -34,6 +44,25 @@ export function ContentsView() {
   const [previewOn, setPreviewOn] = useState(true);
   // 预览滚动同步需要 CodeMirror 的滚动容器，视图实例在编辑器与预览之间流转。
   const [editorView, setEditorView] = useState<EditorView | null>(null);
+
+  // Ctrl/Cmd+S 保存；保存中 / 加载正文时忽略（仍拦下浏览器默认行为）。
+  useSaveShortcut(() => void session.save(), session.busy || session.contentLoading);
+
+  // 深链只在首次拿到列表时消费一次：保存后的列表刷新不能把用户踢回目标页。
+  const deepLinkDone = useRef(false);
+  useEffect(() => {
+    // 加载失败时不消费：重试成功后再打开，避免把网络错误误报成「页面不存在」。
+    if (!initialPageId || deepLinkDone.current || list.loading || list.error) return;
+    deepLinkDone.current = true;
+    onInitialConsumed?.();
+    const found = (list.data ?? []).find((item) => item.id === initialPageId);
+    if (found) {
+      void session.edit(found);
+    } else {
+      toast("链接指向的页面不存在或已被删除", "info");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPageId, list.loading, list.data]);
 
   const items = list.data ?? [];
   const previewSupported = supportsPreview(session.format);

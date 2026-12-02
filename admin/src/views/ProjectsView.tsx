@@ -24,7 +24,20 @@ import { ProjectWorkflowsPanel } from "./WorkflowsView";
  * （顶栏 Card＋Tabs：文件 / 更改 / 历史 / 分支 / PR / 讨论 / 工作流）。
  * 草稿与编辑器共用 localStorage 分桶存储；跨面板状态与代际守卫集中在这里。
  */
-export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
+export function ProjectsView({
+  isAdmin,
+  initialProjectId,
+  initialRef,
+  initialFile,
+  onInitialConsumed,
+}: {
+  isAdmin: boolean;
+  /** 深链 ?project=<id>&ref=&file=：列表就绪后自动打开一次，刷新列表不重复触发。 */
+  initialProjectId?: string;
+  initialRef?: string;
+  initialFile?: string;
+  onInitialConsumed?: () => void;
+}) {
   const toast = useToast();
   const confirm = useConfirm();
   const [showArchived, setShowArchived] = useState(false);
@@ -135,6 +148,28 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     };
   }, []);
 
+  // 深链只在首次拿到项目列表时消费一次：打开项目 → 切到指定 ref → 打开文件。
+  // 每步之间用 selectedRef 校验，期间用户切走就中止，不抢用户的操作。
+  const deepLinkDone = useRef(false);
+  useEffect(() => {
+    // 加载失败时不消费：重试成功后再打开，避免把网络错误误报成「项目不存在」。
+    if (!initialProjectId || deepLinkDone.current || projects.loading || projects.error) return;
+    deepLinkDone.current = true;
+    onInitialConsumed?.();
+    const found = (projects.data ?? []).find((project) => project.id === initialProjectId);
+    if (!found) {
+      toast("链接指向的项目不存在或无权访问", "danger");
+      return;
+    }
+    void (async () => {
+      await selectProject(found);
+      if (selectedRef.current?.id !== found.id) return;
+      if (initialRef && initialRef !== branchRef.current) await switchBranch(initialRef);
+      if (initialFile && selectedRef.current?.id === found.id) await openFile(initialFile);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialProjectId, projects.loading, projects.data]);
+
   function closeEditor() {
     fileGen.current += 1;
     setFile(null);
@@ -213,7 +248,11 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
       return;
     }
     setSelected(project);
+    // 渲染期同步的 ref 这里立即跟上：深链的「选项目→切分支→开文件」链条
+    // 与快速连点场景都要在 React 重渲染前读到最新选中。
+    selectedRef.current = project;
     setBranch(project.default_branch);
+    branchRef.current = project.default_branch;
     setBranches([project.default_branch]);
     setDir("");
     setItems([]);
@@ -237,7 +276,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
 
   /** 切换分支的统一入口：草稿留在原分支桶、清空详情、刷新文件树。 */
   async function switchBranch(next: string) {
-    if (!selected || next === branch) return;
+    // 用 ref 读最新值：深链链条在重渲染前调用时闭包 state 还是旧的。
+    const project = selectedRef.current;
+    if (!project || next === branchRef.current) return;
     if (
       pendingCount > 0 &&
       !(await confirm("待提交的更改会留在原分支的本机草稿里，切回来可以继续提交。继续切换？", {
@@ -249,10 +290,12 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
       setBranchSelectKey((value) => value + 1);
       return;
     }
-    const project = selected;
+    // 确认期间用户已切到别的项目：丢弃这次切换。
+    if (selectedRef.current?.id !== project.id) return;
     restoreDrafts(project, next);
     setCommitMessage("");
     setBranch(next);
+    branchRef.current = next;
     detailGen.current += 1;
     setDetailResetToken((value) => value + 1);
     closeEditor();

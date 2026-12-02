@@ -4,8 +4,10 @@ import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
 import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { normalizeChange, type LocalChange } from "@shared/lib/drafts";
-import { Button } from "@shared/ui/controls";
+import { Button, Select } from "@shared/ui/controls";
 import { Badge, Card, EmptyState, Skeleton } from "@shared/ui/surfaces";
+import { EDITOR_FONT_SIZES, useEditorFontSize } from "../../hooks/useEditorFontSize";
+import { useSaveShortcut } from "../../hooks/useSaveShortcut";
 import { useCommitProject } from "./CommitPanel";
 import type { BusyLock, Workspace } from "./common";
 
@@ -66,6 +68,10 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
   const { commitProject } = useCommitProject(ws, commitBusy);
   const { file, draftPath, content, changes } = ws;
   const pendingCount = Object.keys(changes).length;
+  const { fontSize, changeFontSize } = useEditorFontSize();
+
+  // Ctrl/Cmd+S 提交待提交更改；提交中 / 无更改时忽略（仍拦下浏览器默认行为）。
+  useSaveShortcut(() => void commitProject(), commitBusy.busy || pendingCount === 0);
 
   async function newFile() {
     const name = await promptText("新建文件（路径相对于当前目录）", {
@@ -252,6 +258,17 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
             </span>
             <span className="k-row-tight k-xs k-muted">
               {currentFormat} · {content.length} 字符
+              <Select
+                value={fontSize}
+                onChange={(event) => changeFontSize(Number(event.target.value))}
+                aria-label="编辑器字号"
+                title="编辑器字号"
+                style={{ width: "auto", padding: "2px 6px", fontSize: "var(--k-font-sm)" }}
+              >
+                {EDITOR_FONT_SIZES.map((size) => (
+                  <option key={size} value={size}>{size}px</option>
+                ))}
+              </Select>
               {isSvg && (
                 <Button size="sm" variant="ghost" onClick={() => ws.setSvgPreviewOn((value) => !value)}>
                   {ws.svgPreviewOn ? "隐藏预览" : "预览"}
@@ -267,7 +284,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
             }
           >
             <div style={{ minWidth: 0 }}>
-              <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} />
+              <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
             </div>
             {isSvg && ws.svgPreviewOn && (
               <div style={{ minWidth: 0 }}>
