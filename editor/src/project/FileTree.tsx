@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@admin/api";
-import type { ChangeMap } from "./drafts";
+import type { ChangeMap } from "@shared/lib/drafts";
 import type { ProjectDirItem } from "./types";
 import { errText } from "./types";
 

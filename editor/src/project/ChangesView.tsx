@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ChangeMap } from "./drafts";
-import { changeStats } from "./drafts";
+import type { ChangeMap } from "@shared/lib/drafts";
+import { changeStats } from "@shared/lib/drafts";
 import { diffText } from "./diff";
 import { LocalDiffView } from "./DiffView";
 import { useConfirm } from "../confirm";

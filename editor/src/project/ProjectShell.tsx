@@ -4,8 +4,8 @@ import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { useResource } from "@shared/hooks/useResource";
 import { ErrorState } from "@shared/ui/States";
 import { useConfirm } from "../confirm";
-import type { ChangeMap, LocalChange } from "./drafts";
-import { draftKey, flushPersist, loadChanges, normalizeChange, persistChanges } from "./drafts";
+import type { ChangeMap, LocalChange } from "@shared/lib/drafts";
+import { draftKey, flushPersist, loadChanges, normalizeChange, persistChanges, removeChanges } from "@shared/lib/drafts";
 import { FileTree } from "./FileTree";
 import { FileEditor, type OpenFile } from "./FileEditor";
 import { ChangesView } from "./ChangesView";
@@ -247,11 +247,11 @@ export function ProjectShell({
 
   const discard = useCallback(
     (paths: string[]) => {
-      const next = { ...changes };
-      for (const path of paths) delete next[path];
-      applyChanges(next);
+      const next = removeChanges(draftKey(project.id, refName), paths);
+      changesRef.current = next;
+      setChanges(next);
     },
-    [changes, applyChanges],
+    [project.id, refName],
   );
 
   const commit = useCallback(
@@ -263,13 +263,13 @@ export function ProjectShell({
           : { path, content: change.content };
       });
       await api.commitProjectChanges(project.id, { ref: refName, message, changes: payload });
-      const next = { ...changes };
-      for (const path of paths) delete next[path];
-      applyChanges(next);
+      const next = removeChanges(draftKey(project.id, refName), paths);
+      changesRef.current = next;
+      setChanges(next);
       notify(`已提交 ${paths.length} 个变更`);
       await refresh();
     },
-    [changes, project.id, refName, applyChanges, notify, refresh],
+    [changes, project.id, refName, notify, refresh],
   );
 
   const quickCommit = useCallback(

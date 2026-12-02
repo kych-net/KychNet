@@ -12,6 +12,7 @@ import { useFeedback } from "@shared/hooks/useFeedback";
 import { useBusy } from "@shared/hooks/useBusy";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
+import { draftKey, flushPersist, loadChanges, persistChanges, type ChangeMap } from "@shared/lib/drafts";
 import { Tabs, type TabItem } from "@shared/ui/Tabs";
 import { COMMIT_PAGE, InlineFeedback } from "./projects/common";
 import { ProjectList } from "./projects/ProjectList";
@@ -64,8 +65,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   // 提交面板内的就地反馈：全局 error/notice 在 section 顶部，滚到工作区时看不见。
   const [commitError, setCommitError] = useState("");
   const [commitNotice, setCommitNotice] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [deletions, setDeletions] = useState<string[]>([]);
+  // 与编辑器共用同一 localStorage 草稿存储（按 项目 id + 分支 分桶）：
+  // 刷新 / 离开后可恢复，提交成功只清本次提交的路径。
+  const [changes, setChanges] = useState<ChangeMap>({});
 
   // 代际守卫：快速打开文件 / 切换分支时递增代际号，响应回来比对，
   // 不一致就丢弃，避免慢响应覆盖新选择。文件与目录树各自独立计数。
@@ -116,8 +118,13 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   const [discussionTitle, setDiscussionTitle] = useState("");
   const [discussionBody, setDiscussionBody] = useState("");
   const [discussionComment, setDiscussionComment] = useState("");
-  const stagedPaths = Object.keys(drafts).filter((path) => !deletions.includes(path));
-  const pendingCount = stagedPaths.length + deletions.length;
+  const pendingCount = Object.keys(changes).length;
+
+  // 草稿随改动节流落盘；桶 key 跟随当前项目 / 分支，切换时不会串写。
+  useEffect(() => {
+    if (!selected) return;
+    persistChanges(draftKey(selected.id, branch), changes);
+  }, [selected, branch, changes]);
 
   // 待提交更改接入全局离开守卫：切顶栏视图先确认，刷新/关页走浏览器原生提示。
   const pendingRef = useRef(0);
@@ -129,9 +136,9 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     setGuard(async () => {
       if (pendingRef.current === 0) return true;
-      return confirm("当前项目有待提交的更改，离开将丢失这些更改。确定离开吗？", {
+      return confirm("当前项目有待提交的更改，草稿会保留在本机，回来后还能继续提交。确定离开吗？", {
         title: "未提交的更改",
-        confirmLabel: "放弃更改并离开",
+        confirmLabel: "离开",
         cancelLabel: "继续编辑",
         danger: true,
       });
@@ -142,6 +149,7 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     if (pendingCount === 0) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      flushPersist();
       event.preventDefault();
       event.returnValue = "";
     };
@@ -153,6 +161,8 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      // 卸载前把待写草稿立刻落盘，避免节流窗口内的改动丢失。
+      flushPersist();
       // 统一作废在途响应；切换项目时各业务代际也会分别递增。
       fileGen.current += 1; treeGen.current += 1; detailGen.current += 1;
       commitListGen.current += 1; prListGen.current += 1; discussionListGen.current += 1;
@@ -190,7 +200,7 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
       selected.id !== project.id &&
       pendingCount > 0 &&
       !(
-        await confirm("切换项目会丢弃当前待提交的更改，继续？", {
+        await confirm("待提交的更改会保留为本机草稿，重新打开这个项目可以继续提交。继续切换？", {
           title: "未提交的更改",
           confirmLabel: "继续切换",
           danger: true,
@@ -213,9 +223,13 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     setDetailResetToken((value) => value + 1);
     setFile(null); setDraftPath(""); setContent("");
     setCommitMessage("");
-    setDrafts({});
-    setDeletions([]);
-    setError(""); setNotice("");
+    // 先把旧项目的待写草稿落盘，再换到新项目默认分支的草稿桶。
+    flushPersist();
+    const restored = loadChanges(draftKey(project.id, project.default_branch));
+    const restoredCount = Object.keys(restored).length;
+    setChanges(restored);
+    setError("");
+    setNotice(restoredCount > 0 ? `恢复自上次未提交的改动（${restoredCount} 个文件）` : "");
     setCommitError(""); setCommitNotice("");
     setMiddleTab("files"); setRightTab("history");
     setCommits([]); setCommitsOffset(0); setNewBranch("");
@@ -238,14 +252,15 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
 
   /**
    * 切换分支的统一入口：两个分支下拉（文件面板 / 提交历史面板）都走这里。
-   * 未提交改动先确认、清空待提交与所有详情、再同时刷新文件树与提交历史，
+   * 未提交改动先确认、草稿留在原分支并换到新分支的草稿桶、清空所有详情，
+   * 再同时刷新文件树与提交历史，
    * 避免出现「切了分支但提交历史还停在旧分支」的半更新状态。
    */
   async function switchBranch(next: string) {
     if (!selected || next === branch) return;
     if (
       pendingCount > 0 &&
-      !(await confirm("切换分支会丢弃当前待提交的更改，继续？", {
+      !(await confirm("待提交的更改会留在原分支的本机草稿里，切回来可以继续提交。继续切换？", {
         title: "未提交的更改",
         confirmLabel: "继续切换",
         danger: true,
@@ -255,7 +270,14 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
       return;
     }
     const project = selected;
-    clearStaged();
+    // 旧分支的待写草稿先落盘，再加载新分支的草稿桶（草稿留在原分支）。
+    flushPersist();
+    const restored = loadChanges(draftKey(project.id, next));
+    const restoredCount = Object.keys(restored).length;
+    setChanges(restored);
+    setCommitMessage("");
+    setCommitError("");
+    setCommitNotice("");
     setBranch(next);
     // 作废仍在途的文件 / 详情 / 列表请求。
     fileGen.current += 1; detailGen.current += 1; compareGen.current += 1;
@@ -264,7 +286,8 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
     setCmpResult(null);
     setDetailResetToken((value) => value + 1);
     setFile(null); setDraftPath(""); setContent("");
-    setError(""); setNotice("");
+    setError("");
+    setNotice(restoredCount > 0 ? `恢复自上次未提交的改动（${restoredCount} 个文件）` : "");
     void loadTree(project, next, "").catch((err) => setError((err as Error).message));
     void loadCommits(project, next).catch((err) => setError((err as Error).message));
   }
@@ -318,14 +341,6 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
       // 已被更新的加载取代时，陈旧请求的错误也一并丢弃。
       if (gen === treeGen.current && selectedRef.current?.id === project.id) throw e;
     }
-  }
-
-  function clearStaged() {
-    setDrafts({});
-    setDeletions([]);
-    setCommitMessage("");
-    setCommitError("");
-    setCommitNotice("");
   }
 
   const actions = useProjectActions({
@@ -382,10 +397,10 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
                   selected={selected} branch={branch} branches={branches}
                   branchSelectKey={branchSelectKey} onSwitchBranch={switchBranch}
                   dir={dir} items={items} file={file} draftPath={draftPath} content={content}
-                  drafts={drafts} deletions={deletions}
+                  changes={changes}
                   svgPreviewOn={svgPreviewOn} setSvgPreviewOn={setSvgPreviewOn}
                   setContent={setContent} setFile={setFile} setDraftPath={setDraftPath}
-                  setDrafts={setDrafts} setDeletions={setDeletions}
+                  setChanges={setChanges}
                   fileGen={fileGen} loadTree={loadTree}
                   setError={setError} setCommitError={setCommitError} setCommitNotice={setCommitNotice}
                 />
@@ -425,12 +440,12 @@ export function ProjectsView({ isAdmin }: { isAdmin: boolean }) {
               <InlineFeedback error={error} notice={notice} />
               <CommitPanel
                 selected={selected} selectedRef={selectedRef} branchRef={branchRef} dir={dir}
-                drafts={drafts} deletions={deletions}
+                changes={changes}
                 commitMessage={commitMessage} setCommitMessage={setCommitMessage}
                 commitError={commitError} commitNotice={commitNotice}
                 setCommitError={setCommitError} setCommitNotice={setCommitNotice}
                 commitBusy={commitBusy}
-                setDrafts={setDrafts} setDeletions={setDeletions}
+                setChanges={setChanges}
                 setFile={setFile} setDraftPath={setDraftPath} setContent={setContent}
                 fileGen={fileGen} loadTree={loadTree} loadCommits={loadCommits}
                 refreshProjects={refreshProjects} setError={setError} setNotice={setNotice}

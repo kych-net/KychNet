@@ -8,6 +8,7 @@ import {
 } from "../../api";
 import { CodeEditor } from "../../components/CodeEditor";
 import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
+import { normalizeChange, type ChangeMap, type LocalChange } from "@shared/lib/drafts";
 import type { GenRef, SetMessage } from "./common";
 
 function formatForPath(path: string): ContentFormat {
@@ -69,15 +70,13 @@ export interface FileTreeProps {
   file: ProjectFile | null;
   draftPath: string;
   content: string;
-  drafts: Record<string, string>;
-  deletions: string[];
+  changes: ChangeMap;
   svgPreviewOn: boolean;
   setSvgPreviewOn: Dispatch<SetStateAction<boolean>>;
   setContent: (value: string) => void;
   setFile: Dispatch<SetStateAction<ProjectFile | null>>;
   setDraftPath: (value: string) => void;
-  setDrafts: Dispatch<SetStateAction<Record<string, string>>>;
-  setDeletions: Dispatch<SetStateAction<string[]>>;
+  setChanges: Dispatch<SetStateAction<ChangeMap>>;
   fileGen: GenRef;
   loadTree: (project: Project, ref: string, path: string) => Promise<void>;
   setError: SetMessage;
@@ -97,15 +96,13 @@ export function FileTree({
   file,
   draftPath,
   content,
-  drafts,
-  deletions,
+  changes,
   svgPreviewOn,
   setSvgPreviewOn,
   setContent,
   setFile,
   setDraftPath,
-  setDrafts,
-  setDeletions,
+  setChanges,
   fileGen,
   loadTree,
   setError,
@@ -136,12 +133,17 @@ export function FileTree({
       const item = result.item;
       setFile(item);
       setDraftPath(item.path);
-      setContent(
-        Object.prototype.hasOwnProperty.call(drafts, item.path)
-          ? drafts[item.path]
-          : item.content,
-      );
-      setDeletions((current) => current.filter((path) => path !== item.path));
+      const existing = changes[item.path];
+      setContent(existing && existing.kind !== "delete" ? existing.content : item.content);
+      // 重新打开文件即取消其删除标记（与原实现一致）；其余草稿保持不动，
+      // base / baseOid 已在草稿里记录，编辑时兜底取本次读到的文件内容与 oid。
+      if (existing?.kind === "delete") {
+        setChanges((current) => {
+          const rest = { ...current };
+          delete rest[item.path];
+          return rest;
+        });
+      }
       setError("");
     } catch (e) {
       if (gen !== fileGen.current) return;
@@ -162,10 +164,17 @@ export function FileTree({
     fileGen.current += 1;
     setFile(null);
     setDraftPath(path);
-    const next = drafts[path] ?? "";
-    setContent(next);
-    setDrafts((current) => ({ ...current, [path]: next }));
-    setDeletions((current) => current.filter((item) => item !== path));
+    const existing = changes[path];
+    setContent(existing && existing.kind !== "delete" ? existing.content : "");
+    // 取消该路径可能存在的删除标记；空的新建文件先不留痕，
+    // 写入内容后由 normalizeChange 以 kind=add 记入草稿。
+    if (existing?.kind === "delete") {
+      setChanges((current) => {
+        const rest = { ...current };
+        delete rest[path];
+        return rest;
+      });
+    }
     setError("");
   }
 
@@ -179,12 +188,16 @@ export function FileTree({
       }))
     ) return;
     fileGen.current += 1;
-    setDeletions((current) => Array.from(new Set([...current, file.path])));
-    setDrafts((current) => {
-      const next = { ...current };
-      delete next[file.path];
-      return next;
-    });
+    setChanges((current) => ({
+      ...current,
+      [file.path]: {
+        path: file.path,
+        kind: "delete",
+        base: file.content,
+        baseOid: file.oid,
+        content: "",
+      },
+    }));
     setFile(null);
     setDraftPath("");
     setContent("");
@@ -205,13 +218,13 @@ export function FileTree({
         if (!next) return "请填写新路径";
         if (next === source) return "路径没有变化";
         // 目标已存在于待提交草稿或当前目录的文件列表时，不能覆盖。
-        if (Object.prototype.hasOwnProperty.call(drafts, next)) {
+        if (changes[next]?.kind === "delete") return `目标路径已被标记删除：${next}`;
+        if (Object.prototype.hasOwnProperty.call(changes, next)) {
           return `已存在待提交的文件：${next}`;
         }
         if (items.some((item) => !item.is_dir && item.path === next)) {
           return `目标路径已存在：${next}`;
         }
-        if (deletions.includes(next)) return `目标路径已被标记删除：${next}`;
         return null;
       },
     });
@@ -219,8 +232,18 @@ export function FileTree({
     const next = target.trim();
     if (next === source) return;
     fileGen.current += 1;
-    setDrafts((current) => ({ ...current, [next]: content }));
-    setDeletions((current) => Array.from(new Set([...current, source])));
+    // 重命名 = 目标路径新增当前内容 + 源路径标记删除（与原实现语义一致）。
+    setChanges((current) => ({
+      ...current,
+      [next]: { path: next, kind: "add", base: "", baseOid: "", content },
+      [source]: {
+        path: source,
+        kind: "delete",
+        base: file.content,
+        baseOid: file.oid,
+        content: "",
+      },
+    }));
     setFile(null);
     setDraftPath(next);
     setContent(content);
@@ -300,7 +323,7 @@ export function FileTree({
               <div className="editor-toolbar">
                 <span className="mono">{draftPath}</span>
                 <span className="editor-toolbar-right">
-                  {Object.prototype.hasOwnProperty.call(drafts, draftPath) && (
+                  {Object.prototype.hasOwnProperty.call(changes, draftPath) && (
                     <span className="staged-badge">待提交</span>
                   )}
                   {currentFormat} · {content.length} 字符
@@ -322,21 +345,23 @@ export function FileTree({
                     format={currentFormat ?? "markdown"}
                     onChange={(value) => {
                       setContent(value);
-                      setDrafts((current) => {
-                        // 内容改回磁盘上的原样时把草稿删掉，
-                        // 否则「敲一个字再删掉」会一直挂在待提交列表里。
-                        // file 为 null 表示这是新建的还没落盘的文件，
-                        // 没有「原样」可比，保持留痕。
-                        const original = file?.content;
-                        if (original !== undefined && value === original) {
-                          if (!Object.prototype.hasOwnProperty.call(current, draftPath)) {
-                            return current;
-                          }
-                          const rest = { ...current };
-                          delete rest[draftPath];
-                          return rest;
-                        }
-                        return { ...current, [draftPath]: value };
+                      setChanges((current) => {
+                        // 与编辑器同一套 normalizeChange 语义：改回服务端原文
+                        // 就把草稿删掉，空的新建文件也不留痕。
+                        // file 为 null 表示新建的还没落盘的文件（kind=add）。
+                        const existing = current[draftPath];
+                        const candidate: LocalChange = {
+                          path: draftPath,
+                          kind: existing?.kind ?? (file ? "modify" : "add"),
+                          base: existing?.base ?? file?.content ?? "",
+                          baseOid: existing?.baseOid ?? file?.oid ?? "",
+                          content: value,
+                        };
+                        const normalized = normalizeChange(candidate);
+                        const rest = { ...current };
+                        if (normalized) rest[draftPath] = normalized;
+                        else delete rest[draftPath];
+                        return rest;
                       });
                     }}
                   />

@@ -1,9 +1,9 @@
 /**
  * 项目工作区的「本地变更」。
  *
- * 站内 Git 没有磁盘工作树：编辑器把未提交的改动存在 localStorage，
- * 按 项目 id + 分支名 分桶。切换分支不会丢掉另一分支的草稿，提交成功后
- * 只清掉本次提交的那些路径。
+ * 站内 Git 没有磁盘工作树：编辑器与管理端把未提交的改动存在 localStorage，
+ * 按 项目 id + 分支名 分桶（两端共用同一存储与 schema）。切换分支不会丢掉
+ * 另一分支的草稿，提交成功后只清掉本次提交的那些路径。
  *
  * 存储布局（一个文件一个 key，避免每次按键都全量 stringify 整个工作区）：
  *   kychnet-editor-project:<project>:<ref>               → 该桶的路径索引（JSON 数组）
@@ -205,6 +205,23 @@ export function normalizeChange(change: LocalChange): LocalChange | null {
   if (change.kind === "add" && change.content === "") return null;
   if (change.content === change.base && change.kind === "modify") return null;
   return change;
+}
+
+/**
+ * 只清掉指定路径（提交成功后 / 放弃改动时）。
+ * 以尚未落盘的内存改动为准（若有），避免节流窗口内读到磁盘上的旧内容；
+ * 直接操作指定桶并立即落盘，不受当前工作区已切换项目 / 分支的影响。
+ */
+export function removeChanges(base: string, paths: string[]): ChangeMap {
+  // 待写任务属于别的桶时先落盘，避免被下面的 persistChanges 覆盖丢掉。
+  if (pendingWrite && pendingWrite.base !== base) flushPersist();
+  const source =
+    pendingWrite && pendingWrite.base === base ? pendingWrite.changes : loadChanges(base);
+  const next = { ...source };
+  for (const path of paths) delete next[path];
+  persistChanges(base, next);
+  flushPersist();
+  return next;
 }
 
 export function changeStats(changes: ChangeMap): { modified: number; added: number; deleted: number } {

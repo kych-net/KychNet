@@ -1,5 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { api, type Project, type ProjectFile } from "../../api";
+import { draftKey, removeChanges, type ChangeMap } from "@shared/lib/drafts";
 import type { BusyLock, GenRef, SetMessage } from "./common";
 
 export interface CommitPanelProps {
@@ -7,8 +8,7 @@ export interface CommitPanelProps {
   selectedRef: MutableRefObject<Project | null>;
   branchRef: MutableRefObject<string>;
   dir: string;
-  drafts: Record<string, string>;
-  deletions: string[];
+  changes: ChangeMap;
   commitMessage: string;
   setCommitMessage: (value: string) => void;
   commitError: string;
@@ -16,8 +16,7 @@ export interface CommitPanelProps {
   setCommitError: SetMessage;
   setCommitNotice: SetMessage;
   commitBusy: BusyLock;
-  setDrafts: Dispatch<SetStateAction<Record<string, string>>>;
-  setDeletions: Dispatch<SetStateAction<string[]>>;
+  setChanges: Dispatch<SetStateAction<ChangeMap>>;
   setFile: Dispatch<SetStateAction<ProjectFile | null>>;
   setDraftPath: (value: string) => void;
   setContent: (value: string) => void;
@@ -35,8 +34,7 @@ export function CommitPanel({
   selectedRef,
   branchRef,
   dir,
-  drafts,
-  deletions,
+  changes,
   commitMessage,
   setCommitMessage,
   commitError,
@@ -44,8 +42,7 @@ export function CommitPanel({
   setCommitError,
   setCommitNotice,
   commitBusy,
-  setDrafts,
-  setDeletions,
+  setChanges,
   setFile,
   setDraftPath,
   setContent,
@@ -56,16 +53,20 @@ export function CommitPanel({
   setError,
   setNotice,
 }: CommitPanelProps) {
-  const stagedPaths = Object.keys(drafts).filter((path) => !deletions.includes(path));
-  const pendingCount = stagedPaths.length + deletions.length;
+  const deletedPaths = Object.keys(changes).filter((path) => changes[path].kind === "delete");
+  const stagedPaths = Object.keys(changes).filter((path) => changes[path].kind !== "delete");
+  const pendingCount = stagedPaths.length + deletedPaths.length;
 
   async function commitProject() {
-    const staged = Object.entries(drafts).filter(([path]) => !deletions.includes(path));
-    const changes = [
-      ...deletions.map((path) => ({ path, delete: true })),
-      ...staged.map(([path, value]) => ({ path, content: value })),
-    ];
-    if (changes.length === 0) return;
+    const paths = [...deletedPaths, ...stagedPaths];
+    if (paths.length === 0) return;
+    // 载荷形状与编辑器 ProjectShell 一致：删除项 { path, delete: true }，其余 { path, content }。
+    const payload = paths.map((path) => {
+      const change = changes[path];
+      return change.kind === "delete"
+        ? { path, delete: true }
+        : { path, content: change.content };
+    });
     const project = selected;
     const targetBranch = branchRef.current;
     const targetDir = dir;
@@ -78,8 +79,11 @@ export function CommitPanel({
         const result = await api.commitProjectChanges(project.id, {
           ref: targetBranch,
           message: commitMessage || undefined,
-          changes,
+          changes: payload,
         });
+        // 无论期间是否切换项目 / 分支，都先把发起时那个草稿桶里本次提交的路径
+        // 清掉并立即落盘（removeChanges 直接操作存储，不碰当前工作区状态）。
+        removeChanges(draftKey(project.id, targetBranch), paths);
         if (selectedRef.current?.id !== project.id) {
           // 提交期间已切换项目：只提示结果，不再改动上一个项目的工作区状态。
           setCommitNotice(
@@ -87,8 +91,14 @@ export function CommitPanel({
           );
           return;
         }
-        setDrafts({});
-        setDeletions([]);
+        if (branchRef.current === targetBranch) {
+          // 函数式更新：提交期间新产生的其他路径草稿要保留。
+          setChanges((current) => {
+            const rest = { ...current };
+            for (const path of paths) delete rest[path];
+            return rest;
+          });
+        }
         setCommitMessage("");
         fileGen.current += 1;
         setFile(null);
@@ -128,7 +138,7 @@ export function CommitPanel({
         placeholder="提交说明（可选，留空自动生成）"
       />
       <ul className="project-pending-list">
-        {deletions.map((path) => (
+        {deletedPaths.map((path) => (
           <li key={`delete-${path}`}>
             <span className="pending-badge pending-delete">删除</span>
             <code>{path}</code>
@@ -136,7 +146,7 @@ export function CommitPanel({
         ))}
         {stagedPaths.map((path) => (
           <li key={`edit-${path}`}>
-            <span className="pending-badge">修改</span>
+            <span className="pending-badge">{changes[path].kind === "add" ? "新增" : "修改"}</span>
             <code>{path}</code>
           </li>
         ))}
