@@ -66,11 +66,38 @@
 }
 .kc-edit-body > details { flex: none; }
 
-/* 保存条：固定在编辑 pane 底部（flex 布局，不再 sticky），任何滚动位置可见。 */
+/* 顶部元数据行：一行收纳路径/格式/新建与工具，高度 40px；
+   label 全部隐藏（aria-label 代替），路径 Input 撑满剩余宽度。 */
+.kc-meta-row { flex: none; min-height: 40px; }
+.kc-meta-row .k-input { width: auto; }
+.kc-meta-row > .k-input, .kc-meta-row > .k-btn { padding-top: 7px; padding-bottom: 7px; }
+.kc-meta-row > .k-btn { padding-left: 14px; padding-right: 14px; }
+.kc-meta-slug { flex: 1 1 150px; min-width: 120px; }
+.kc-meta-format { flex: none; width: 100px; }
+.kc-meta-tools {
+  display: flex; gap: 6px; align-items: center;
+  margin-left: auto; flex: none; flex-wrap: wrap;
+}
+.kc-meta-tools > * { flex: none; }
+/* 选项卡（窄屏）合入元数据行右侧：去掉底边线、压缩内距。 */
+.kc-meta-row .k-tabs { flex: none; border-bottom: 0; margin-left: auto; }
+.kc-meta-row .k-tab { padding: 5px 9px; font-size: var(--k-font-sm); }
+
+/* 编辑器字号选择：顶部行内的紧凑控件。 */
+.kc-font-size { width: auto; padding: 4px 6px; font-size: var(--k-font-sm); }
+
+/* 保存条：固定在编辑 pane 底部（flex 布局），一行收纳版本说明 / 状态 / 发布 / 保存（52px）。 */
 .kc-savebar {
+  flex: none;
+  min-height: 52px;
   border-top: 1px solid var(--k-border);
   padding-top: var(--k-space-2);
+  gap: 10px;
 }
+.kc-savebar .k-input { width: auto; }
+.kc-save-message { flex: 1 1 160px; min-width: 120px; }
+.kc-save-status { flex: none; }
+.kc-save-actions { display: flex; gap: 10px; align-items: center; margin-left: auto; flex: none; }
 
 /* CodeEditor 内部仍引用旧变量名；在容器作用域映射到新 token。 */
 .kc-editor {

@@ -25,10 +25,10 @@ const PANES: { key: Pane; label: string }[] = [
 ];
 
 /**
- * 内容视图：零页面滚动的满高工作区。
+ * 内容视图：零页面滚动的满高工作区（编辑器最大化）。
  * 宽屏三栏（树 / 编辑 / 预览），<=1100px 预览收进 Dialog，
- * <=860px 用选项卡在三块之间切换；全站清单与版本历史走 Dialog 内滚。
- * 编辑会话的守卫与代际语义全部集中在 useEditorSession。
+ * <=860px 用选项卡在三块之间切换（编辑态合入编辑区顶部元数据行右侧）；
+ * 全站清单与版本历史走 Dialog 内滚。编辑会话的守卫与代际语义全部集中在 useEditorSession。
  */
 export function ContentsView({
   initialPageId,
@@ -113,6 +113,10 @@ export function ContentsView({
       previewSupported={previewSupported}
       previewOn={medium ? previewDialog : previewOn}
       showPreviewToggle={!narrow}
+      // 窄屏编辑态：选项卡合入顶部元数据行右侧，不再独立占行。
+      headerExtra={
+        narrow ? <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" /> : undefined
+      }
       onSlugChange={session.setSlug}
       onFormatChange={session.changeFormat}
       onBodyChange={session.setBody}
@@ -191,9 +195,13 @@ export function ContentsView({
   if (narrow) {
     return (
       <div className="k-view">
-        <div className="k-view-bar">
-          <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
-        </div>
+        {/* 编辑态的选项卡已合入编辑区顶部行；树/预览态保留切换行，
+            否则切出去就回不到编辑器。 */}
+        {pane !== "edit" && (
+          <div className="k-view-bar">
+            <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
+          </div>
+        )}
         <div
           role="tabpanel"
           className="k-panes"

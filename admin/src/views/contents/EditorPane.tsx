@@ -1,8 +1,9 @@
 import type { EditorView } from "@codemirror/view";
+import type { ReactNode } from "react";
 import type { ContentFormat } from "../../api";
 import { CodeEditor } from "../../components/CodeEditor";
 import { Badge } from "@shared/ui/surfaces";
-import { Button, Checkbox, Field, Input, Select, Textarea } from "@shared/ui/controls";
+import { Button, Checkbox, Input, Select, Textarea } from "@shared/ui/controls";
 import { EDITOR_FONT_SIZES, useEditorFontSize } from "../../hooks/useEditorFontSize";
 import { formatLabel, rendersHtml } from "./helpers";
 
@@ -31,12 +32,15 @@ type Props = {
   onReset: () => void;
   onSave: () => void;
   onViewReady: (view: EditorView | null) => void;
+  /** 合入顶部元数据行右侧的扩展节点（窄屏时放内容树/编辑/预览选项卡）。 */
+  headerExtra?: ReactNode;
 };
 
 /**
- * 中栏编辑 pane：顶部固定路径/格式/新建与版本说明行，
- * 中部内滚（CodeEditor 占满剩余高度 + hint/head 折叠），
- * 保存条固定在 pane 底部——任何滚动位置都可见。
+ * 中栏编辑 pane（编辑器最大化布局）：
+ * 顶部一行元数据（路径/格式/新建 + 工具行，label 隐藏，40px），
+ * 中部内滚（CodeEditor 撑满剩余高度，hint/head 折叠默认），
+ * 保存条固定在 pane 底部并一行收纳版本说明 / 状态 / 发布 / 保存（52px）。
  */
 export function EditorPane({
   slug,
@@ -62,6 +66,7 @@ export function EditorPane({
   onReset,
   onSave,
   onViewReady,
+  headerExtra,
 }: Props) {
   const { fontSize, changeFontSize } = useEditorFontSize();
   return (
@@ -72,49 +77,58 @@ export function EditorPane({
         onSave();
       }}
     >
-      <div className="k-toolbar-row">
-        <div className="k-field" style={{ flex: 1, minWidth: 160 }}>
-          <Field label="路径">
-            <Input
-              value={slug}
-              onChange={(event) => onSlugChange(event.target.value)}
-              placeholder="/xef/index 或 /reff/93df/l.html"
-              required
-            />
-          </Field>
-        </div>
-        <Field label="格式">
+      {/* 元数据收成一行：路径撑满剩余宽度，label 全部隐藏（aria-label 代替）。 */}
+      <div className="k-pane-bar kc-meta-row">
+        <Input
+          className="kc-meta-slug"
+          value={slug}
+          onChange={(event) => onSlugChange(event.target.value)}
+          placeholder="/xef/index 或 /reff/93df/l.html"
+          aria-label="内容路径"
+          required
+        />
+        <Select
+          className="kc-meta-format"
+          value={format}
+          onChange={(event) => onFormatChange(event.target.value as ContentFormat)}
+          aria-label="内容格式"
+          title="内容格式"
+        >
+          <option value="markdown">Markdown</option>
+          <option value="html">HTML</option>
+          <option value="typst">Typst</option>
+          <option value="wikidot">Wikidot</option>
+          <option value="css">CSS</option>
+          <option value="svg">SVG</option>
+        </Select>
+        <Button onClick={onReset} disabled={busy} title="清空表单，新建内容">
+          新建
+        </Button>
+        <span className="kc-meta-tools">
           <Select
-            value={format}
-            onChange={(event) => onFormatChange(event.target.value as ContentFormat)}
+            className="kc-font-size"
+            value={fontSize}
+            onChange={(event) => changeFontSize(Number(event.target.value))}
+            aria-label="编辑器字号"
+            title="编辑器字号"
           >
-            <option value="markdown">Markdown</option>
-            <option value="html">HTML</option>
-            <option value="typst">Typst</option>
-            <option value="wikidot">Wikidot</option>
-            <option value="css">CSS</option>
-            <option value="svg">SVG</option>
+            {EDITOR_FONT_SIZES.map((size) => (
+              <option key={size} value={size}>{size}px</option>
+            ))}
           </Select>
-        </Field>
-        <Button onClick={onReset} disabled={busy}>
-          新建内容
-        </Button>
-      </div>
-      <div className="k-toolbar-row">
-        <div className="k-field" style={{ flex: 1, minWidth: 160 }}>
-          <Field label="版本说明" hint="可选">
-            <Input
-              value={message}
-              onChange={(event) => onMessageChange(event.target.value)}
-              placeholder="描述本次修改"
-            />
-          </Field>
-        </div>
-        <Button size="sm" variant="ghost" onClick={onOpenHistory}>
-          版本历史
-        </Button>
+          <Button size="sm" variant="ghost" onClick={onOpenHistory} title="版本历史">
+            历史
+          </Button>
+          {previewSupported && showPreviewToggle && (
+            <Button size="sm" variant="ghost" onClick={onPreviewToggle}>
+              {previewOn ? "隐藏预览" : "实时预览"}
+            </Button>
+          )}
+        </span>
+        {headerExtra}
       </div>
 
+      {/* 编辑区自动填满剩余高度；hint / head 折叠默认，展开过高时在此内滚。 */}
       <div className="k-scroll k-scroll-y kc-edit-body">
         <details className="kc-hint">
           <summary>路径与格式规则</summary>
@@ -141,7 +155,7 @@ export function EditorPane({
         </div>
 
         {rendersHtml(format) && (
-          <details className="kc-head" open={head.trim() !== ""}>
+          <details className="kc-head">
             <summary>
               页面 &lt;head&gt; 自定义{" "}
               <span className="k-xs k-faint">
@@ -162,41 +176,32 @@ export function EditorPane({
         )}
       </div>
 
-      {/* 保存条固定在 pane 底部：任何宽度、任何滚动位置都不把保存入口藏起来。 */}
-      <div className="k-pane-bar kc-savebar k-spread">
-        <div className="k-row-tight">
+      {/* 保存条固定在 pane 底部并收成一行：版本说明 / 状态徽章 / 发布 / 保存。 */}
+      <div className="k-pane-bar kc-savebar">
+        <Input
+          className="kc-save-message"
+          value={message}
+          onChange={(event) => onMessageChange(event.target.value)}
+          placeholder="版本说明（可选）"
+          aria-label="版本说明"
+        />
+        <span className="k-row-tight kc-save-status">
           {dirty && <Badge tone="warn">未保存</Badge>}
           {contentLoading && <Badge tone="accent">加载正文…</Badge>}
           <span className="k-xs k-faint">
             {formatLabel(format)} · {body.length} 字符
           </span>
-        </div>
-        <div className="k-row-tight">
-          <Select
-            value={fontSize}
-            onChange={(event) => changeFontSize(Number(event.target.value))}
-            aria-label="编辑器字号"
-            title="编辑器字号"
-            style={{ width: "auto", padding: "4px 6px", fontSize: "var(--k-font-sm)" }}
-          >
-            {EDITOR_FONT_SIZES.map((size) => (
-              <option key={size} value={size}>{size}px</option>
-            ))}
-          </Select>
+        </span>
+        <span className="kc-save-actions">
           <Checkbox
             label="发布"
             checked={published}
             onChange={(event) => onPublishedChange(event.target.checked)}
           />
-          {previewSupported && showPreviewToggle && (
-            <Button size="sm" variant="ghost" onClick={onPreviewToggle}>
-              {previewOn ? "隐藏预览" : "实时预览"}
-            </Button>
-          )}
           <Button variant="primary" type="submit" disabled={busy || contentLoading}>
             {busy ? "保存中…" : "保存"}
           </Button>
-        </div>
+        </span>
       </div>
     </form>
   );

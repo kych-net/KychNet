@@ -320,3 +320,24 @@
 .k-toolbar-row > .k-field > .k-input { flex: 1; }
 .k-toolbar-row > .k-field-format { flex: none; min-width: 100px; }
 .k-toolbar-row > .k-btn { flex: none; align-self: flex-end; }
+
+/* ---------- 功能布局重排：分栏/分节导航 ---------- */
+.k-section-nav { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.k-section-nav-item {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  border: 0; background: transparent; cursor: pointer; position: relative;
+  border-radius: var(--k-r-sm); padding: 10px 14px;
+  font: inherit; font-size: var(--k-font-md); font-weight: 550; color: var(--k-muted);
+  text-align: left;
+}
+.k-section-nav-item:hover { background: var(--k-surface-2); color: var(--k-text); }
+.k-section-nav-item-active { background: var(--k-accent-soft); color: var(--k-accent); }
+.k-section-nav-item-active::before {
+  content: ""; position: absolute; left: 0; top: 20%; bottom: 20%; width: 3px;
+  border-radius: 3px; background: var(--k-spectrum);
+}
+@media (max-width: 860px) {
+  .k-section-nav { flex-direction: row; overflow-x: auto; gap: 4px; padding: 4px; border-bottom: 1px solid var(--k-border); }
+  .k-section-nav-item { flex: none; white-space: nowrap; padding: 8px 12px; font-size: var(--k-font-sm); }
+  .k-section-nav-item-active::before { top: auto; bottom: 2px; left: 15%; right: 15%; height: 2px; width: auto; }
+}

@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type Project, type ProjectDirItem, type ProjectFile } from "../api";
 import { useBusy } from "@shared/hooks/useBusy";
+import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { useResource } from "@shared/hooks/useResource";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 import { useToast } from "@shared/ui/Toast";
 import { draftKey, flushPersist, loadChanges, persistChanges, type ChangeMap } from "@shared/lib/drafts";
 import { Tabs, type TabItem } from "@shared/ui/Tabs";
-import { Badge } from "@shared/ui/surfaces";
+import { Badge, EmptyState } from "@shared/ui/surfaces";
 import type { Locks, Workspace, WorkspaceTab } from "./projects/common";
-import { ProjectList } from "./projects/ProjectList";
-import { ProjectTopbar, useProjectActions } from "./projects/ProjectTopbar";
+import { ProjectNav, ProjectSidebar } from "./projects/ProjectList";
+import { ProjectWorkspaceHeader, useProjectActions } from "./projects/ProjectTopbar";
 import { FilePane } from "./projects/FilePane";
 import { CommitPanel } from "./projects/CommitPanel";
 import { HistoryPanel } from "./projects/HistoryPanel";
@@ -20,8 +21,9 @@ import { DiscussionPanel, type DiscussionForm } from "./projects/DiscussionPanel
 import { ProjectWorkflowsPanel } from "./WorkflowsView";
 
 /**
- * 项目视图：列表页（满高内滚 DataTable＋新建/导入）→ 工作区页
- * （固定顶栏＋Tabs＋满高面板：文件 / 更改 / 历史 / 分支 / PR / 讨论 / 工作流）。
+ * 项目视图（邮箱式布局，不跳页）：左侧项目列表常驻（280px 紧凑列表＋折叠的
+ * 新建 / 导入入口），右侧为当前选中项目的工作区（信息行与 Tabs 同行、面板满高）。
+ * 窄屏（≤860px）左列收成顶部项目 Select。未选项目时右侧为空态提示。
  * 草稿与编辑器共用 localStorage 分桶存储；跨面板状态与代际守卫集中在这里。
  */
 export function ProjectsView({
@@ -42,6 +44,8 @@ export function ProjectsView({
   const confirm = useConfirm();
   const [showArchived, setShowArchived] = useState(false);
   const projects = useResource(async () => (await api.projects(showArchived)).items, [showArchived]);
+  // 邮箱式分栏断点：窄屏左列收成顶部 Select。
+  const narrow = useMediaQuery("(max-width: 860px)");
 
   // 动作按面板拆分 busy：某个面板在跑时不影响其他面板；面板卸载重挂也不解锁在途动作。
   const locks: Locks = {
@@ -74,6 +78,8 @@ export function ProjectsView({
   const [changes, setChanges] = useState<ChangeMap>({});
   const [tab, setTab] = useState<WorkspaceTab>("files");
   const [branchSelectKey, setBranchSelectKey] = useState(0);
+  // 窄屏顶部项目 Select 的重建令牌：守卫拒绝切换后受控下拉回到真实选中。
+  const [navSelectKey, setNavSelectKey] = useState(0);
   const [detailResetToken, setDetailResetToken] = useState(0);
 
   // PR / 讨论表单字段跨选项卡保留（面板随选项卡卸载，字段留在这里）。
@@ -245,6 +251,8 @@ export function ProjectsView({
         danger: true,
       }))
     ) {
+      // 窄屏受控下拉显示被拒绝的选择：重建令牌让它回到真实选中。
+      setNavSelectKey((value) => value + 1);
       return;
     }
     setSelected(project);
@@ -304,29 +312,6 @@ export function ProjectsView({
     await loadTree(project, next, "");
   }
 
-  async function backToList() {
-    if (
-      pendingCount > 0 &&
-      !(await confirm("待提交的更改会保留为本机草稿，重新打开这个项目可以继续提交。返回列表？", {
-        title: "未提交的更改",
-        confirmLabel: "返回列表",
-        danger: true,
-      }))
-    ) {
-      return;
-    }
-    flushPersist();
-    setSelected(null);
-    setChanges({});
-    closeEditor();
-    detailGen.current += 1;
-    setDetailResetToken((value) => value + 1);
-    setItems([]);
-    setDir("");
-    setCommitMessage("");
-    projects.refresh();
-  }
-
   const actions = useProjectActions({
     selected,
     setSelected,
@@ -346,109 +331,155 @@ export function ProjectsView({
     },
   });
 
-  if (!selected) {
-    return (
-      <ProjectList
-        resource={projects}
-        showArchived={showArchived}
-        setShowArchived={setShowArchived}
-        onSelect={(project) => void selectProject(project)}
-        formBusy={locks.form}
-      />
+  // 邮箱式右栏：选中项目 → 工作区（头部信息与 Tabs 同行，面板直接铺满）；
+  // 未选中 → 空态提示。flex:1 兼顾窄屏 k-view 的满高（宽屏下是 grid 子项，无副作用）。
+  let workspace: ReactNode;
+  if (selected) {
+    const ws: Workspace = {
+      project: selected,
+      branch,
+      branches,
+      branchSelectKey,
+      dir,
+      items,
+      treeLoading,
+      changes,
+      setChanges,
+      commitMessage,
+      setCommitMessage,
+      file,
+      setFile,
+      draftPath,
+      setDraftPath,
+      content,
+      setContent,
+      svgPreviewOn,
+      setSvgPreviewOn,
+      selectedRef,
+      branchRef,
+      fileGen,
+      detailGen,
+      detailResetToken,
+      loadTree,
+      refreshProjects: projects.refresh,
+      switchBranch,
+      setBranches,
+      setBranch,
+      openFile,
+      closeEditor,
+      gotoTab: setTab,
+    };
+
+    const tabItems: TabItem<WorkspaceTab>[] = [
+      { key: "files", label: "文件" },
+      {
+        key: "changes",
+        label: (
+          <span className="k-row-tight">
+            更改{pendingCount > 0 && <Badge tone="warn">{pendingCount}</Badge>}
+          </span>
+        ),
+      },
+      { key: "history", label: "历史" },
+      { key: "branches", label: "分支" },
+      { key: "prs", label: "PR" },
+      { key: "discussions", label: "讨论" },
+      ...(isAdmin ? [{ key: "workflows" as const, label: "工作流" }] : []),
+    ];
+
+    workspace = (
+      <div className="k-pane" style={{ flex: 1 }}>
+        {/* 项目信息 / 分支 / 操作与 Tabs 合入同一 k-row，不再有独立 view-bar 与返回列表。 */}
+        <ProjectWorkspaceHeader
+          ws={ws}
+          actions={actions}
+          busy={locks.project}
+          tabs={<Tabs items={tabItems} value={tab} onChange={setTab} label="项目工作区" />}
+        />
+        {/* 面板区满高，各面板内部滚动，页面零滚动。 */}
+        <div className="k-panes">
+          {tab === "files" && <FilePane ws={ws} commitBusy={locks.commit} />}
+          {tab === "changes" && <CommitPanel ws={ws} commitBusy={locks.commit} />}
+          {tab === "history" && (
+            <HistoryPanel ws={ws} loadMoreBusy={locks.loadMore} revertBusy={locks.revert} />
+          )}
+          {tab === "branches" && <BranchPanel key={selected.id} ws={ws} branchBusy={locks.branch} />}
+          {tab === "prs" && (
+            <PrPanel
+              key={selected.id}
+              ws={ws}
+              form={prForm}
+              setForm={setPrForm}
+              createBusy={locks.prCreate}
+              commentBusy={locks.prComment}
+              actionBusy={locks.prAction}
+            />
+          )}
+          {tab === "discussions" && (
+            <DiscussionPanel
+              key={selected.id}
+              ws={ws}
+              form={discussionForm}
+              setForm={setDiscussionForm}
+              createBusy={locks.discussionCreate}
+              commentBusy={locks.discussionComment}
+              actionBusy={locks.discussionAction}
+            />
+          )}
+          {tab === "workflows" && isAdmin && (
+            <ProjectWorkflowsPanel key={selected.id} projectId={selected.id} projectSlug={selected.slug} />
+          )}
+        </div>
+      </div>
+    );
+  } else {
+    workspace = (
+      <div className="k-pane" style={{ flex: 1 }}>
+        <div className="k-scroll k-scroll-y">
+          <EmptyState
+            title="从左侧选择一个项目"
+            hint={
+              narrow
+                ? "使用顶部下拉选择项目，或新建 / 从 Git 导入一个项目。"
+                : "点击左侧列表中的项目进入工作区；也可以新建或从 Git 导入。"
+            }
+          />
+        </div>
+      </div>
     );
   }
 
-  const ws: Workspace = {
-    project: selected,
-    branch,
-    branches,
-    branchSelectKey,
-    dir,
-    items,
-    treeLoading,
-    changes,
-    setChanges,
-    commitMessage,
-    setCommitMessage,
-    file,
-    setFile,
-    draftPath,
-    setDraftPath,
-    content,
-    setContent,
-    svgPreviewOn,
-    setSvgPreviewOn,
-    selectedRef,
-    branchRef,
-    fileGen,
-    detailGen,
-    detailResetToken,
-    loadTree,
-    refreshProjects: projects.refresh,
-    switchBranch,
-    setBranches,
-    setBranch,
-    openFile,
-    closeEditor,
-    gotoTab: setTab,
-  };
+  const onSelect = (project: Project) => void selectProject(project);
 
-  const tabItems: TabItem<WorkspaceTab>[] = [
-    { key: "files", label: "文件" },
-    {
-      key: "changes",
-      label: (
-        <span className="k-row-tight">
-          更改{pendingCount > 0 && <Badge tone="warn">{pendingCount}</Badge>}
-        </span>
-      ),
-    },
-    { key: "history", label: "历史" },
-    { key: "branches", label: "分支" },
-    { key: "prs", label: "PR" },
-    { key: "discussions", label: "讨论" },
-    ...(isAdmin ? [{ key: "workflows" as const, label: "工作流" }] : []),
-  ];
+  // 窄屏：左列收成顶部 Select＋新建 / 导入，工作区占满剩余高度。
+  if (narrow) {
+    return (
+      <div className="k-view">
+        <ProjectNav
+          resource={projects}
+          selectedId={selected?.id ?? null}
+          navSelectKey={navSelectKey}
+          onSelect={onSelect}
+          formBusy={locks.form}
+        />
+        {workspace}
+      </div>
+    );
+  }
 
   return (
     <div className="k-view">
-      <ProjectTopbar ws={ws} actions={actions} busy={locks.project} onBack={() => void backToList()} />
-      {/* Tabs 固定顶部；面板区满高，各面板内部滚动，页面零滚动。 */}
-      <div style={{ flex: "none" }}>
-        <Tabs items={tabItems} value={tab} onChange={setTab} label="项目工作区" />
-      </div>
-      <div className="k-panes">
-        {tab === "files" && <FilePane ws={ws} commitBusy={locks.commit} />}
-        {tab === "changes" && <CommitPanel ws={ws} commitBusy={locks.commit} />}
-        {tab === "history" && (
-          <HistoryPanel ws={ws} loadMoreBusy={locks.loadMore} revertBusy={locks.revert} />
-        )}
-        {tab === "branches" && <BranchPanel key={selected.id} ws={ws} branchBusy={locks.branch} />}
-        {tab === "prs" && (
-          <PrPanel
-            key={selected.id}
-            ws={ws}
-            form={prForm}
-            setForm={setPrForm}
-            createBusy={locks.prCreate}
-            commentBusy={locks.prComment}
-            actionBusy={locks.prAction}
-          />
-        )}
-        {tab === "discussions" && (
-          <DiscussionPanel
-            key={selected.id}
-            ws={ws}
-            form={discussionForm}
-            setForm={setDiscussionForm}
-            createBusy={locks.discussionCreate}
-            commentBusy={locks.discussionComment}
-            actionBusy={locks.discussionAction}
-          />
-        )}
-        {tab === "workflows" && isAdmin && (
-          <ProjectWorkflowsPanel key={selected.id} projectId={selected.id} projectSlug={selected.slug} />
-        )}
+      {/* 邮箱式分栏：左 280px 项目列表常驻，右为当前项目工作区，切换不跳页。 */}
+      <div className="k-split" style={{ gridTemplateColumns: "280px minmax(0, 1fr)" }}>
+        <ProjectSidebar
+          resource={projects}
+          showArchived={showArchived}
+          setShowArchived={setShowArchived}
+          selectedId={selected?.id ?? null}
+          onSelect={onSelect}
+          formBusy={locks.form}
+        />
+        {workspace}
       </div>
     </div>
   );

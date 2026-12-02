@@ -4,7 +4,7 @@ import { StepUpDialog } from "../components/StepUpDialog";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
 import { useBusy } from "@shared/hooks/useBusy";
-import { usePolling } from "@shared/hooks/useMediaQuery";
+import { useMediaQuery, usePolling } from "@shared/hooks/useMediaQuery";
 import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
@@ -15,6 +15,19 @@ const EMPTY_SITE: SiteSettings = {
   site_name: "", description: "", logo_url: "", icon_url: "", source_url: "", nav: [],
   icp_beian: "", police_beian: "", police_beian_code: "", source_repo: "", source_branch: "",
 };
+
+/** 分节导航：宽屏左侧固定竖列（k-split 左 180px），窄屏顶部水平滚动 pill 行；右侧一次只渲染一节。 */
+type SectionId = "site" | "nav" | "repo" | "beian" | "rebuild" | "deploy";
+const SECTIONS: { id: SectionId; label: string }[] = [
+  { id: "site", label: "站点信息" },
+  { id: "nav", label: "导航链接" },
+  { id: "repo", label: "源代码仓库" },
+  { id: "beian", label: "备案信息" },
+  { id: "rebuild", label: "整站重建" },
+  { id: "deploy", label: "构建与部署" },
+];
+/** 前四节是站点设置表单字段；整站重建与构建与部署不经表单提交。 */
+const FORM_SECTIONS: readonly SectionId[] = ["site", "nav", "repo", "beian"];
 const fmtTime = (ts: number) => new Date(ts * 1000).toLocaleString();
 const msg = (e: unknown) => (e as Error).message;
 function fmtDuration(seconds: number | null | undefined): string {
@@ -56,6 +69,9 @@ function ArtifactMeta({ a }: { a: ServerArtifact }) {
 export function SettingsView() {
   const [form, setForm] = useState<SiteSettings>(EMPTY_SITE);
   const patch = (p: Partial<SiteSettings>) => setForm((f) => ({ ...f, ...p }));
+  const [section, setSection] = useState<SectionId>("site");
+  // 与 k-split 单列断点一致：窄屏分节导航收成顶部水平滚动 pill 行。
+  const narrow = useMediaQuery("(max-width: 860px)");
   const [projects, setProjects] = useState<Project[]>([]);
   const [sourceBranches, setSourceBranches] = useState<string[]>([]);
   const [loadError, setLoadError] = useState("");
@@ -280,6 +296,156 @@ export function SettingsView() {
   const hasFrontends = (serverBuild?.artifact?.frontends?.length ?? 0) === 2;
   const scopeLabel = buildScope === "all" ? "前后端" : buildScope === "backend" ? "仅后端" : "仅前端";
 
+  // 当前分节内容：字段与控件同原纵向堆叠版一致，只按选中分节渲染一张卡。
+  const sectionNode: ReactNode = section === "site" ? (
+    <Section title="站点信息">
+      <Card>
+        {row(<>
+          {textField("site_name", "站点名称", { required: true }, undefined, true)}
+          {textField("logo_url", "页头 Logo URL", { placeholder: "留空则显示站点名首字" }, undefined, true)}
+        </>)}
+        {textField("icon_url", "网站图标（favicon）", { placeholder: "浏览器标签页图标 URL，如 https://…/icon.svg；留空用内置默认图标" })}
+        {textField("description", "站点描述", { maxLength: 300, placeholder: "用于 meta description / Open Graph，最多 300 字" })}
+      </Card>
+    </Section>
+  ) : section === "nav" ? (
+    <Section title="导航链接" extra={<Button size="sm" onClick={() => patch({ nav: [...form.nav, { label: "", href: "" }] })}>新增链接</Button>}>
+      <DataTable columns={navColumns} rows={form.nav.map((link, index) => ({ ...link, index }))} rowKey={(r) => String(r.index)} empty="还没有导航链接，点右上「新增链接」添加。" />
+    </Section>
+  ) : section === "repo" ? (
+    <Section title="源代码仓库">
+      <Card>
+        <Meta>选择站内源代码仓库和分支，用于编译 Rust 后端、管理端和编辑器。留空时使用服务器默认仓库与 <code>main</code>；保存后在下一次前后端编译时生效。</Meta>
+        {row(<>
+          <div className="k-grow" style={{ minWidth: 200 }}>
+            <Field label="构建源代码仓库">
+              <Select value={form.source_repo} onChange={(e) => patch({ source_repo: e.target.value })}>
+                <option value="">默认（服务器配置）</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.slug} disabled={project.archived_at !== null}>
+                    {project.slug}{project.archived_at ? "（已归档）" : ""}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+          <div className="k-grow" style={{ minWidth: 200 }}>
+            {textField("source_branch", "分支", { list: "source-repo-branches", maxLength: 200, placeholder: "留空使用 main" })}
+            <datalist id="source-repo-branches">{sourceBranches.map((branch) => <option key={branch} value={branch} />)}</datalist>
+          </div>
+        </>)}
+        {textField("source_url", "页脚源代码地址", { type: "url", maxLength: 512, autoCapitalize: "none", autoCorrect: "off", spellCheck: false, placeholder: "例如：https://github.com/用户名/仓库名" }, "填写不含账号密码的 http(s) 绝对地址；留空则页脚不显示「源代码仓库」，保存后需重建站点生效。")}
+      </Card>
+    </Section>
+  ) : section === "beian" ? (
+    <Section title="备案信息">
+      <Card>
+        <Meta>按《互联网信息服务管理办法》与公安机关互联网站安全管理要求，境内运营的网站需在页脚展示备案号并链接至官方查询平台。留空则不显示对应条目；保存后需重建站点生效。</Meta>
+        {textField("icp_beian", "ICP 备案号", { maxLength: 64, placeholder: "例如：京ICP备12345678号-1" })}
+        {row(<>
+          {textField("police_beian", "公安联网备案号", { maxLength: 64, placeholder: "例如：京公网安备 11010802012345号" }, undefined, true)}
+          {textField("police_beian_code", "公安备案编号（数字，可选）", { maxLength: 32, inputMode: "numeric", placeholder: "留空则从左侧备案号自动提取" }, undefined, true)}
+        </>)}
+      </Card>
+    </Section>
+  ) : section === "rebuild" ? (
+    <Section title="整站重建">
+      <Card>
+        {buildError && <p className="k-small k-danger-text" role="alert">{buildError}</p>}
+        <div className="k-row">
+          <Button onClick={() => void triggerRebuild()} disabled={rebuildBusy.busy || !!build?.running}>{rebuildBusy.busy ? "提交中…" : build?.running ? "构建中…" : "重建站点"}</Button>
+          {build?.running && <span className="k-small k-muted">正在生成静态页面，完成后本页自动刷新状态。</span>}
+        </div>
+        {build?.last && !build.running && (
+          <Meta>上次构建：{build.last.exit_code === null ? "启动失败" : build.last.exit_code === 0 ? "成功" : `失败（退出码 ${build.last.exit_code}）`}{build.last.finished_at !== null && <>，{fmtTime(build.last.finished_at)} 结束</>}</Meta>
+        )}
+        {build?.last?.exit_code != null && build.last.exit_code !== 0 && <LogPre text={build.last.tail || "（无输出）"} label="整站重建日志" />}
+      </Card>
+    </Section>
+  ) : (
+    <Section title="构建与部署">
+      <Card>
+        <Meta>
+          从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的 <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建，范围可选前后端、仅后端或仅前端；
+          未构建的组件沿用上一版产物，部署时也可按组件分别提交。
+          {serverBuild?.auto_deploy
+            ? " 编译成功后提交部署请求；在网站上重新验证并批准或拒绝后，root 部署器才会替换线上产物，健康检查失败时恢复旧版本。"
+            : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
+        </Meta>
+        {serverBuildError && <p className="k-small k-danger-text" role="alert">{serverBuildError}</p>}
+        {serverBuild && !serverBuild.available && <p className="k-small k-danger-text">{serverBuild.unavailable_reason || "当前服务器不支持前后端构建"}</p>}
+        {serverBuild?.available && (
+          <Meta>
+            最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟{serverBuild.auto_deploy && <> · 编译后提交部署批准</>}
+            {!serverBuild.step_up_required && <> · 快照目录：<code>{serverBuild.source_dir}</code></>}
+          </Meta>
+        )}
+        {serverBuild?.step_up_required && <Meta>重新验证后可查看快照目录、编译日志和下载产物。</Meta>}
+        <div className="k-row" style={{ alignItems: "flex-end" }}>
+          <Field label="构建范围">
+            <Select value={buildScope} onChange={(e) => setBuildScope(e.target.value as BuildScope)} disabled={!!serverBuild?.running || queued}>
+              <option value="all" disabled={!serverBuild?.backend_ready || !serverBuild?.frontends_ready}>前后端</option>
+              <option value="backend" disabled={!serverBuild?.backend_ready}>仅后端</option>
+              <option value="frontends" disabled={!serverBuild?.frontends_ready}>仅前端</option>
+            </Select>
+          </Field>
+          <Button variant="primary" onClick={() => void triggerServerBuild()} disabled={!serverBuild?.available || !!serverBuild?.running || queued || serverBuildStarting}>{queued ? "等待网站审批…" : serverBuild?.running ? "编译中…" : serverBuildStarting ? "正在启动…" : `${serverBuild?.auto_deploy ? "编译并提交部署" : "编译产物"}（${scopeLabel}）`}</Button>
+          {serverBuild?.step_up_required && (
+            <Button onClick={() => { serverBuildGeneration.current += 1; requestStepUp(refreshServerBuild); }}>重新验证以查看构建详情</Button>
+          )}
+          {serverBuild?.artifact && (
+            <Button onClick={downloadServerBuild} disabled={downloading || !hasBackend}>{downloading ? "正在校验并下载…" : "下载后端产物"}</Button>
+          )}
+        </div>
+        {serverBuild?.available && !serverBuild.step_up_required && serverBuild.artifact && (
+          <div className="k-row">
+            <span className="k-small k-muted">不重新编译，分别更新：</span>
+            <Button size="sm" onClick={() => void triggerDeploy("backend")} disabled={deployBlocked || !hasBackend}>部署后端</Button>
+            <Button size="sm" onClick={() => void triggerDeploy("frontends")} disabled={deployBlocked || !hasFrontends}>部署前端</Button>
+            <Button size="sm" onClick={() => void triggerDeploy("all")} disabled={deployBlocked || !hasBackend || !hasFrontends}>全部部署</Button>
+          </div>
+        )}
+        {(serverBuild?.running || queued) && (
+          <Meta>{queued ? "编译已完成，请核对产物摘要并在网站上批准或拒绝；处理前不会替换线上程序。" : "服务器正在编译前后端，关闭页面不会中断；重新打开页面可继续查看状态。"}</Meta>
+        )}
+        {serverBuild?.deployment && (
+          <div className="k-stack" style={{ gap: 2 }}>
+            <p className="k-small">部署状态：{serverBuild.deployment.state === "queued" ? "等待网站审批" : serverBuild.deployment.state === "succeeded" ? "成功" : serverBuild.deployment.state === "rolled_back" ? "失败并已回滚" : serverBuild.deployment.state === "rejected" ? "已拒绝" : "失败"}{serverBuild.deployment.finished_at !== null && <>，{fmtTime(serverBuild.deployment.finished_at)} 结束</>}</p>
+            <p className={`k-small ${serverBuild.deployment.state === "failed" || serverBuild.deployment.state === "rolled_back" ? "k-danger-text" : "k-muted"}`}>{serverBuild.deployment.message}</p>
+          </div>
+        )}
+        {serverBuild?.last && (
+          <Meta>
+            {serverBuild.running ? "本次编译：" : "上次编译："}{serverBuild.last.exit_code === null ? (serverBuild.running ? "进行中" : "构建失败") : serverBuild.last.exit_code === 0 ? "成功" : `失败（退出码 ${serverBuild.last.exit_code}）`}
+            {serverBuild.last.finished_at !== null && <>，{fmtTime(serverBuild.last.finished_at)} 结束</>}{serverBuild.last.duration_secs != null && <> · 总耗时 {fmtDuration(serverBuild.last.duration_secs)}</>}
+          </Meta>
+        )}
+        {serverBuild?.artifact && <ArtifactMeta a={serverBuild.artifact} />}
+        {serverBuild?.last && serverBuild.last.exit_code !== 0 && serverBuild.artifact && <Meta>最近一次编译未成功，当前下载的是上一次成功产物。</Meta>}
+        {serverBuild?.artifact?.frontends?.map((f) => (
+          <div className="k-stack" key={f.name} style={{ gap: 2 }}>
+            <p className="k-small"><strong>{f.name === "admin" ? "管理端" : "编辑器"}</strong> <code>{f.filename}</code> · {fmtBytes(f.size)}</p>
+            <Meta>编译耗时 {fmtDuration(f.build_duration_secs)} · SHA-256：<code>{f.sha256}</code></Meta>
+          </div>
+        ))}
+        {serverBuild?.last && <LogPre text={serverBuild.last.tail || "正在等待编译输出…"} label="前后端编译日志" />}
+      </Card>
+    </Section>
+  );
+
+  // 表单分节仍包在 <form> 内、保存行随分节常驻；整站重建与构建与部署直接渲染，各自面板内滚。
+  const sectionBody = FORM_SECTIONS.includes(section) ? (
+    <form className="k-scroll k-stack" onSubmit={(e) => void save(e)}>
+      {sectionNode}
+      <div className="k-row">
+        <Button variant="primary" type="submit" disabled={busy}>{busy ? "保存中…" : "保存设置"}</Button>
+        {settingsDirty && <Badge tone="warn">未保存</Badge>}
+      </div>
+    </form>
+  ) : (
+    <div className="k-scroll k-stack">{sectionNode}</div>
+  );
+
   return (
     <div className="k-view">
       {loadError && <ErrorState message={loadError} />}
@@ -303,142 +469,48 @@ export function SettingsView() {
           </div>
         </section>
       )}
-      <div className="k-scroll k-stack">
-        <form className="k-stack" onSubmit={(e) => void save(e)}>
-          <Section title="站点信息">
-            <Card>
-              {row(<>
-                {textField("site_name", "站点名称", { required: true }, undefined, true)}
-                {textField("logo_url", "页头 Logo URL", { placeholder: "留空则显示站点名首字" }, undefined, true)}
-              </>)}
-              {textField("icon_url", "网站图标（favicon）", { placeholder: "浏览器标签页图标 URL，如 https://…/icon.svg；留空用内置默认图标" })}
-              {textField("description", "站点描述", { maxLength: 300, placeholder: "用于 meta description / Open Graph，最多 300 字" })}
-            </Card>
-          </Section>
-          <Section title="顶栏链接" extra={<Button size="sm" onClick={() => patch({ nav: [...form.nav, { label: "", href: "" }] })}>新增链接</Button>}>
-            <DataTable columns={navColumns} rows={form.nav.map((link, index) => ({ ...link, index }))} rowKey={(r) => String(r.index)} empty="还没有顶栏链接，点右上「新增链接」添加。" />
-          </Section>
-          <Section title="源代码仓库">
-            <Card>
-              <Meta>选择站内源代码仓库和分支，用于编译 Rust 后端、管理端和编辑器。留空时使用服务器默认仓库与 <code>main</code>；保存后在下一次前后端编译时生效。</Meta>
-              {row(<>
-                <div className="k-grow" style={{ minWidth: 200 }}>
-                  <Field label="构建源代码仓库">
-                    <Select value={form.source_repo} onChange={(e) => patch({ source_repo: e.target.value })}>
-                      <option value="">默认（服务器配置）</option>
-                      {projects.map((project) => (
-                        <option key={project.id} value={project.slug} disabled={project.archived_at !== null}>
-                          {project.slug}{project.archived_at ? "（已归档）" : ""}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                </div>
-                <div className="k-grow" style={{ minWidth: 200 }}>
-                  {textField("source_branch", "分支", { list: "source-repo-branches", maxLength: 200, placeholder: "留空使用 main" })}
-                  <datalist id="source-repo-branches">{sourceBranches.map((branch) => <option key={branch} value={branch} />)}</datalist>
-                </div>
-              </>)}
-              {textField("source_url", "页脚源代码地址", { type: "url", maxLength: 512, autoCapitalize: "none", autoCorrect: "off", spellCheck: false, placeholder: "例如：https://github.com/用户名/仓库名" }, "填写不含账号密码的 http(s) 绝对地址；留空则页脚不显示「源代码仓库」，保存后需重建站点生效。")}
-            </Card>
-          </Section>
-          <Section title="备案信息">
-            <Card>
-              <Meta>按《互联网信息服务管理办法》与公安机关互联网站安全管理要求，境内运营的网站需在页脚展示备案号并链接至官方查询平台。留空则不显示对应条目；保存后需重建站点生效。</Meta>
-              {textField("icp_beian", "ICP 备案号", { maxLength: 64, placeholder: "例如：京ICP备12345678号-1" })}
-              {row(<>
-                {textField("police_beian", "公安联网备案号", { maxLength: 64, placeholder: "例如：京公网安备 11010802012345号" }, undefined, true)}
-                {textField("police_beian_code", "公安备案编号（数字，可选）", { maxLength: 32, inputMode: "numeric", placeholder: "留空则从左侧备案号自动提取" }, undefined, true)}
-              </>)}
-            </Card>
-          </Section>
-          <div className="k-row">
-            <Button variant="primary" type="submit" disabled={busy}>{busy ? "保存中…" : "保存设置"}</Button>
-            {settingsDirty && <Badge tone="warn">未保存</Badge>}
-          </div>
-        </form>
-        <Section title="整站重建">
-          <Card>
-            {buildError && <p className="k-small k-danger-text" role="alert">{buildError}</p>}
-            <div className="k-row">
-              <Button onClick={() => void triggerRebuild()} disabled={rebuildBusy.busy || !!build?.running}>{rebuildBusy.busy ? "提交中…" : build?.running ? "构建中…" : "重建站点"}</Button>
-              {build?.running && <span className="k-small k-muted">正在生成静态页面，完成后本页自动刷新状态。</span>}
-            </div>
-            {build?.last && !build.running && (
-              <Meta>上次构建：{build.last.exit_code === null ? "启动失败" : build.last.exit_code === 0 ? "成功" : `失败（退出码 ${build.last.exit_code}）`}{build.last.finished_at !== null && <>，{fmtTime(build.last.finished_at)} 结束</>}</Meta>
-            )}
-            {build?.last?.exit_code != null && build.last.exit_code !== 0 && <LogPre text={build.last.tail || "（无输出）"} label="整站重建日志" />}
-          </Card>
-        </Section>
-        <Section title="构建与部署">
-          <Card>
-            <Meta>
-              从源代码仓库 <code>{serverBuild?.source_repo || "默认仓库"}</code> 的 <code>{serverBuild?.source_branch || "main"}</code> 分支同一提交构建，范围可选前后端、仅后端或仅前端；
-              未构建的组件沿用上一版产物，部署时也可按组件分别提交。
-              {serverBuild?.auto_deploy
-                ? " 编译成功后提交部署请求；在网站上重新验证并批准或拒绝后，root 部署器才会替换线上产物，健康检查失败时恢复旧版本。"
-                : " 构建不会替换正在运行的程序；部署前请校验产物 SHA-256 并备份旧版本。"}
-            </Meta>
-            {serverBuildError && <p className="k-small k-danger-text" role="alert">{serverBuildError}</p>}
-            {serverBuild && !serverBuild.available && <p className="k-small k-danger-text">{serverBuild.unavailable_reason || "当前服务器不支持前后端构建"}</p>}
-            {serverBuild?.available && (
-              <Meta>
-                最长 {Math.round(serverBuild.timeout_secs / 60)} 分钟{serverBuild.auto_deploy && <> · 编译后提交部署批准</>}
-                {!serverBuild.step_up_required && <> · 快照目录：<code>{serverBuild.source_dir}</code></>}
-              </Meta>
-            )}
-            {serverBuild?.step_up_required && <Meta>重新验证后可查看快照目录、编译日志和下载产物。</Meta>}
-            <div className="k-row" style={{ alignItems: "flex-end" }}>
-              <Field label="构建范围">
-                <Select value={buildScope} onChange={(e) => setBuildScope(e.target.value as BuildScope)} disabled={!!serverBuild?.running || queued}>
-                  <option value="all" disabled={!serverBuild?.backend_ready || !serverBuild?.frontends_ready}>前后端</option>
-                  <option value="backend" disabled={!serverBuild?.backend_ready}>仅后端</option>
-                  <option value="frontends" disabled={!serverBuild?.frontends_ready}>仅前端</option>
-                </Select>
-              </Field>
-              <Button variant="primary" onClick={() => void triggerServerBuild()} disabled={!serverBuild?.available || !!serverBuild?.running || queued || serverBuildStarting}>{queued ? "等待网站审批…" : serverBuild?.running ? "编译中…" : serverBuildStarting ? "正在启动…" : `${serverBuild?.auto_deploy ? "编译并提交部署" : "编译产物"}（${scopeLabel}）`}</Button>
-              {serverBuild?.step_up_required && (
-                <Button onClick={() => { serverBuildGeneration.current += 1; requestStepUp(refreshServerBuild); }}>重新验证以查看构建详情</Button>
-              )}
-              {serverBuild?.artifact && (
-                <Button onClick={downloadServerBuild} disabled={downloading || !hasBackend}>{downloading ? "正在校验并下载…" : "下载后端产物"}</Button>
-              )}
-            </div>
-            {serverBuild?.available && !serverBuild.step_up_required && serverBuild.artifact && (
-              <div className="k-row">
-                <span className="k-small k-muted">不重新编译，分别更新：</span>
-                <Button size="sm" onClick={() => void triggerDeploy("backend")} disabled={deployBlocked || !hasBackend}>部署后端</Button>
-                <Button size="sm" onClick={() => void triggerDeploy("frontends")} disabled={deployBlocked || !hasFrontends}>部署前端</Button>
-                <Button size="sm" onClick={() => void triggerDeploy("all")} disabled={deployBlocked || !hasBackend || !hasFrontends}>全部部署</Button>
-              </div>
-            )}
-            {(serverBuild?.running || queued) && (
-              <Meta>{queued ? "编译已完成，请核对产物摘要并在网站上批准或拒绝；处理前不会替换线上程序。" : "服务器正在编译前后端，关闭页面不会中断；重新打开页面可继续查看状态。"}</Meta>
-            )}
-            {serverBuild?.deployment && (
-              <div className="k-stack" style={{ gap: 2 }}>
-                <p className="k-small">部署状态：{serverBuild.deployment.state === "queued" ? "等待网站审批" : serverBuild.deployment.state === "succeeded" ? "成功" : serverBuild.deployment.state === "rolled_back" ? "失败并已回滚" : serverBuild.deployment.state === "rejected" ? "已拒绝" : "失败"}{serverBuild.deployment.finished_at !== null && <>，{fmtTime(serverBuild.deployment.finished_at)} 结束</>}</p>
-                <p className={`k-small ${serverBuild.deployment.state === "failed" || serverBuild.deployment.state === "rolled_back" ? "k-danger-text" : "k-muted"}`}>{serverBuild.deployment.message}</p>
-              </div>
-            )}
-            {serverBuild?.last && (
-              <Meta>
-                {serverBuild.running ? "本次编译：" : "上次编译："}{serverBuild.last.exit_code === null ? (serverBuild.running ? "进行中" : "构建失败") : serverBuild.last.exit_code === 0 ? "成功" : `失败（退出码 ${serverBuild.last.exit_code}）`}
-                {serverBuild.last.finished_at !== null && <>，{fmtTime(serverBuild.last.finished_at)} 结束</>}{serverBuild.last.duration_secs != null && <> · 总耗时 {fmtDuration(serverBuild.last.duration_secs)}</>}
-              </Meta>
-            )}
-            {serverBuild?.artifact && <ArtifactMeta a={serverBuild.artifact} />}
-            {serverBuild?.last && serverBuild.last.exit_code !== 0 && serverBuild.artifact && <Meta>最近一次编译未成功，当前下载的是上一次成功产物。</Meta>}
-            {serverBuild?.artifact?.frontends?.map((f) => (
-              <div className="k-stack" key={f.name} style={{ gap: 2 }}>
-                <p className="k-small"><strong>{f.name === "admin" ? "管理端" : "编辑器"}</strong> <code>{f.filename}</code> · {fmtBytes(f.size)}</p>
-                <Meta>编译耗时 {fmtDuration(f.build_duration_secs)} · SHA-256：<code>{f.sha256}</code></Meta>
-              </div>
+      {narrow ? (
+        <>
+          {/* 窄屏：分节导航收成顶部水平滚动 pill 行，内容区面板内滚。 */}
+          <nav aria-label="分节导航" style={{ flex: "none", display: "flex", gap: 6, overflowX: "auto", overscrollBehaviorX: "contain", paddingBottom: 2 }}>
+            {SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={section === s.id ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+                style={{ flex: "none", flexDirection: "row", minHeight: 0, padding: "6px 14px", borderRadius: "var(--k-r-full)", whiteSpace: "nowrap" }}
+                aria-current={section === s.id ? "true" : undefined}
+                onClick={() => setSection(s.id)}
+              >
+                <span>{s.label}</span>
+                {settingsDirty && FORM_SECTIONS.includes(s.id) && <Badge tone="warn">未保存</Badge>}
+              </button>
             ))}
-            {serverBuild?.last && <LogPre text={serverBuild.last.tail || "正在等待编译输出…"} label="前后端编译日志" />}
-          </Card>
-        </Section>
-      </div>
+          </nav>
+          {sectionBody}
+        </>
+      ) : (
+        <div className="k-split" style={{ gridTemplateColumns: "180px minmax(0, 1fr)" }}>
+          {/* 宽屏：左侧固定分节导航，右侧仅渲染当前选中分节，切换不整页滚动。 */}
+          <nav aria-label="分节导航" className="k-scroll k-scroll-y">
+            <div className="k-nav">
+              {SECTIONS.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={section === s.id ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+                  aria-current={section === s.id ? "true" : undefined}
+                  onClick={() => setSection(s.id)}
+                >
+                  <span>{s.label}</span>
+                  {settingsDirty && FORM_SECTIONS.includes(s.id) && <Badge tone="warn">未保存</Badge>}
+                </button>
+              ))}
+            </div>
+          </nav>
+          {sectionBody}
+        </div>
+      )}
       <StepUpDialog
         open={stepUpOpen}
         onClose={() => { setStepUpOpen(false); setPendingAction(null); }}

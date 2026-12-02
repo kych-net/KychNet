@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { api, gitUrl, sshGitUrl, type Project } from "../../api";
 import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
@@ -172,17 +172,21 @@ export function useProjectActions({
   return { editProject, copyCloneUrl, archiveProject, unarchiveProject, hideProject, deleteProject };
 }
 
-/** 工作区顶栏（固定 k-view-bar）：项目名 / 分支 Select / 隐藏与归档 Badge / 操作 Menu。 */
-export function ProjectTopbar({
+/**
+ * 工作区头部（邮箱式，无独立 view-bar）：项目名 / 分支 Select / 隐藏与归档 Badge /
+ * 操作 Menu 与 Tabs 合入同一 k-row，直接铺满右栏、不返回列表。
+ */
+export function ProjectWorkspaceHeader({
   ws,
   actions,
   busy,
-  onBack,
+  tabs,
 }: {
   ws: Workspace;
   actions: ProjectActions;
   busy: BusyLock;
-  onBack: () => void;
+  /** 工作区选项卡（文件 / 更改 / 历史 / 分支 / PR / 讨论…）。 */
+  tabs: ReactNode;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const selected = ws.project;
@@ -193,11 +197,12 @@ export function ProjectTopbar({
   }
 
   return (
-    <div className="k-view-bar">
-      <Button size="sm" variant="ghost" onClick={onBack}>
-        ← 项目列表
-      </Button>
-      <h2 className="k-truncate" title={selected.description || selected.slug}>
+    <div className="k-row" style={{ flex: "none" }}>
+      <h2
+        className="k-truncate"
+        style={{ fontSize: "var(--k-font-lg)" }}
+        title={selected.description || selected.slug}
+      >
         {selected.slug}
       </h2>
       {selected.hidden && <Badge tone="warn">已隐藏</Badge>}
@@ -222,7 +227,7 @@ export function ProjectTopbar({
       >
         <code>{gitUrl(selected.slug)}</code>
       </span>
-      <div style={{ position: "relative" }}>
+      <div style={{ position: "relative", flex: "none" }}>
         <Button
           size="sm"
           aria-haspopup="menu"
@@ -266,6 +271,7 @@ export function ProjectTopbar({
           )}
         </Menu>
       </div>
+      {tabs}
     </div>
   );
 }
