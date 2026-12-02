@@ -7,6 +7,8 @@ import { useFeedback } from "@shared/hooks/useFeedback";
 import { useBusy } from "@shared/hooks/useBusy";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 
 type Props = {
   user: User;
@@ -65,16 +67,10 @@ export function ProfileView({ user, onUserChange }: Props) {
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<(() => Promise<void>) | null>(null);
 
-  const [tokens, setTokens] = useState<GitToken[]>([]);
+  const tokensRes = useResource<GitToken[]>(() => api.gitTokens().then((data) => data.items));
+  const tokens = tokensRes.data ?? [];
   const [tokenName, setTokenName] = useState("");
   const [newToken, setNewToken] = useState("");
-
-  useEffect(() => {
-    api
-      .gitTokens()
-      .then((data) => setTokens(data.items))
-      .catch((e) => setError((e as Error).message));
-  }, []);
 
   async function createToken(event: React.FormEvent) {
     event.preventDefault();
@@ -82,7 +78,7 @@ export function ProfileView({ user, onUserChange }: Props) {
       setError("");
       try {
         const result = await api.createGitToken(tokenName);
-        setTokens((items) => [result.item, ...items]);
+        tokensRes.setData((previous) => [result.item, ...(previous ?? [])]);
         setNewToken(result.token);
         setTokenName("");
         setNotice("令牌已创建，请立即复制保存，之后无法再次查看");
@@ -106,7 +102,7 @@ export function ProfileView({ user, onUserChange }: Props) {
     setBusyTokenId(id);
     try {
       await api.revokeGitToken(id);
-      setTokens((items) => items.filter((item) => item.id !== id));
+      tokensRes.setData((previous) => (previous ?? []).filter((item) => item.id !== id));
       setNotice("令牌已吊销");
     } catch (e) {
       setError((e as Error).message);
@@ -264,6 +260,7 @@ export function ProfileView({ user, onUserChange }: Props) {
       )}
 
       <h3>Git 访问令牌</h3>
+      {tokensRes.error && <ErrorState message={tokensRes.error} onRetry={tokensRes.retry} />}
       <p className="hint">
         推送到 /git/&lt;项目&gt;.git 时需要令牌；克隆与拉取匿名即可。
       </p>

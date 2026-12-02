@@ -57,6 +57,29 @@ export function SettingsView() {
   const deployBusy = useBusy();
   const [serverBuildDownloading, setServerBuildDownloading] = useState(false);
   const [deploymentAction, setDeploymentAction] = useState<"approve" | "reject" | null>(null);
+  const [digestCopied, setDigestCopied] = useState(false);
+
+  // 审批框「复制摘要」：把请求 ID/提交/各组件摘要一次复制，便于可信渠道核对。
+  async function copyDeploymentDigest() {
+    const request = serverBuild?.request;
+    const artifact = serverBuild?.artifact;
+    if (!request) return;
+    const lines = [
+      `部署请求：${request.id}`,
+      `提交：${artifact?.commit || "未知"}`,
+      request.sha256 ? `后端 SHA-256：${request.sha256}` : "后端：本次不更新",
+      ...request.frontends.map(
+        (frontend) => `${frontend.name} SHA-256：${frontend.sha256}（${frontend.size} 字节）`,
+      ),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setDigestCopied(true);
+      window.setTimeout(() => setDigestCopied(false), 1600);
+    } catch {
+      setServerBuildError("复制失败，请手动选择摘要文本");
+    }
+  }
   const [resolvedDeploymentId, setResolvedDeploymentId] = useState<string | null>(null);
   const [deploymentDecisionError, setDeploymentDecisionError] = useState("");
   const [stepUpOpen, setStepUpOpen] = useState(false);
@@ -853,12 +876,28 @@ export function SettingsView() {
             </div>
             <div className="deployment-approval-meta">
               <span>请求：<code>{pendingDeployment.id}</code></span>
+              <span>
+                范围：
+                {serverBuild?.request
+                  ? serverBuild.request.sha256
+                    ? serverBuild.request.frontends.length > 0
+                      ? "后端 + 管理端/编辑器"
+                      : "仅后端"
+                    : "仅前端（不替换后端程序）"
+                  : "未知（刷新后核对）"}
+              </span>
               {serverBuild?.artifact && (
                 <>
                   <span>提交：<code>{serverBuild.artifact.commit || "未知"}</code></span>
-                  <span>SHA-256：<code>{serverBuild.artifact.sha256}</code></span>
+                  <span>
+                    SHA-256：
+                    <code>{serverBuild.request?.sha256 || "（本次无后端产物）"}</code>
+                  </span>
                 </>
               )}
+              <button type="button" onClick={() => void copyDeploymentDigest()}>
+                {digestCopied ? "已复制" : "复制摘要"}
+              </button>
               {serverBuild?.step_up_required && (
                 <span>重新验证身份后可核对并处理部署。</span>
               )}

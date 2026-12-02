@@ -164,3 +164,40 @@ select:focus-visible,
 textarea:focus-visible {
   outline: none;
 }
+/* ---------- 命令面板 ---------- */
+.ui-palette { display: grid; gap: 0.6rem; width: min(32rem, 100%); }
+.ui-palette-input {
+  width: 100%;
+  padding: 0.55rem 0.8rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-soft);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+.ui-palette-list {
+  display: grid;
+  gap: 0.1rem;
+  max-height: 46vh;
+  overflow: auto;
+}
+.ui-palette-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+.ui-palette-item small { color: var(--muted); font-size: 0.76rem; }
+.ui-palette-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ui-palette-foot { margin: 0; font-size: 0.76rem; }

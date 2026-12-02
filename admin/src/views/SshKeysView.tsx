@@ -1,33 +1,23 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, GitSshKey, sshCloneTemplate } from "../api";
 import { useFeedback } from "@shared/hooks/useFeedback";
 import { useBusy } from "@shared/hooks/useBusy";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "从未使用";
 }
 
 export function SshKeysView() {
-  const [items, setItems] = useState<GitSshKey[]>([]);
+  const keys = useResource<GitSshKey[]>(() => api.sshKeys().then((result) => result.items));
   const [name, setName] = useState("");
   const [publicKey, setPublicKey] = useState("");
   const { error, notice, setError, setNotice } = useFeedback();
   const { busy, run } = useBusy();
   const confirm = useConfirm();
   const [busyId, setBusyId] = useState<string | null>(null);
-
-  useEffect(() => {
-    void load();
-  }, []);
-
-  async function load() {
-    try {
-      setItems((await api.sshKeys()).items);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
@@ -39,7 +29,7 @@ export function SshKeysView() {
         setName("");
         setPublicKey("");
         setNotice("公钥已添加，可以用 SSH 推送或拉取仓库");
-        await load();
+        keys.refresh();
       } catch (e) {
         setError((e as Error).message);
       }
@@ -61,7 +51,7 @@ export function SshKeysView() {
     try {
       await api.revokeSshKey(item.id);
       setNotice("公钥已撤销");
-      await load();
+      keys.refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -69,6 +59,7 @@ export function SshKeysView() {
     }
   }
 
+  const items = keys.data ?? [];
   return (
     <section>
       <div className="ssh-header">
@@ -83,6 +74,7 @@ export function SshKeysView() {
       </div>
 
       {error && <p className="error" role="alert">{error}</p>}
+      {keys.error && <ErrorState message={keys.error} onRetry={keys.retry} />}
       {notice && <p className="notice" role="status">{notice}</p>}
 
       <form className="ssh-add" onSubmit={add}>
@@ -115,7 +107,7 @@ export function SshKeysView() {
       </form>
 
       <div className="ssh-list">
-        {items.length === 0 ? (
+        {items.length === 0 && !keys.loading ? (
           <p className="hint">还没有登记公钥。</p>
         ) : (
           items.map((item) => (

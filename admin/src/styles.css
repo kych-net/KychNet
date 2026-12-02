@@ -1,65 +1,3 @@
-:root,
-[data-theme="light"] {
-  /* 晨昏 · 浅色：暖纸底 + 破晓琥珀 + 暮色靛，与内容站保持同一套配色。 */
-  --bg: #faf8f5;
-  --panel: #ffffff;
-  --panel-soft: #f6f3ee;
-  --text: #26221e;
-  --muted: #7c756c;
-  --border: #e9e3da;
-  --border-strong: #dcd4c8;
-  --accent: #b45309;
-  --accent-hover: #92400e;
-  --accent-soft: #fbf1e3;
-  --accent-2: #6d5ce7;
-  --accent-text: #ffffff;
-  --dawn: #f59e0b;
-  --dusk: #6366f1;
-  --glow: rgba(245, 158, 11, 0.10);
-  --code-bg: #f7f5f1;
-  --surface: #ffffff;
-  --warning: #b45309;
-  --radius: 12px;
-  --serif: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", serif;
-  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --error-bg: #fdf1ed;
-  --error-border: #f3c9bb;
-  --error-text: #b4361f;
-  --notice-bg: #eaf5e9;
-  --notice-border: #bfe0bb;
-  --notice-text: #256b33;
-  color-scheme: light;
-}
-
-[data-theme="dark"] {
-  /* 晨昏 · 深色：夜靛底 + 琥珀金 + 暮紫。 */
-  --bg: #10131c;
-  --panel: #171c27;
-  --panel-soft: #1c2230;
-  --text: #e9e7e2;
-  --muted: #9a9aa6;
-  --border: #2a3140;
-  --border-strong: #384156;
-  --accent: #f0b057;
-  --accent-hover: #f7c982;
-  --accent-soft: #2a2216;
-  --accent-2: #a78bfa;
-  --accent-text: #1a1204;
-  --dawn: #fbbf24;
-  --dusk: #818cf8;
-  --glow: rgba(99, 102, 241, 0.14);
-  --code-bg: #1b2130;
-  --surface: #171c27;
-  --warning: #f0b057;
-  --radius: 12px;
-  --error-bg: #321a16;
-  --error-border: #6b342a;
-  --error-text: #f5a08c;
-  --notice-bg: #15271c;
-  --notice-border: #2d5b3a;
-  --notice-text: #8ee6a8;
-  color-scheme: dark;
-}
 
 * {
   box-sizing: border-box;
@@ -1198,18 +1136,6 @@ td button {
   background: transparent;
 }
 
-/* ---------- 2026 UI refresh ---------- */
-/* 这里只补阴影变量；配色统一由文件开头的晨昏变量定义，避免覆盖成蓝色系。 */
-:root,
-[data-theme="light"] {
-  --shadow: 0 12px 30px rgba(40, 30, 20, 0.10);
-  --shadow-soft: 0 1px 2px rgba(40, 30, 20, 0.05);
-}
-
-[data-theme="dark"] {
-  --shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
-  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3);
-}
 
 body {
   background:
@@ -1288,12 +1214,6 @@ body {
   font-weight: 650;
 }
 
-.shell main,
-.shell .app-main {
-  width: min(1280px, 100%);
-  margin: 0 auto;
-  padding: clamp(1rem, 2.5vw, 2rem) clamp(1rem, 3vw, 2.25rem) 3rem;
-}
 
 section {
   animation: kych-fade-in 0.24s ease both;
@@ -2890,9 +2810,27 @@ code,
   }
 
   /* 右栏隐藏后，用选项卡在三个视图之间切换。 */
+  /* 底部拇指区 tab bar：固定底边＋安全区，滚动时始终可达。 */
   .contents-mobile-tabs {
     display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    margin: 0;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.12);
   }
+  .contents-mobile-tabs > button { min-height: 2.75rem; }
+  .contents-layout { padding-bottom: 3.6rem; }
   .contents-aux {
     display: none;
   }
@@ -4742,4 +4680,13 @@ code,
   .ssh-card-head button,
   .project-crumbs button { min-height: 2.75rem; }
   .dir-search-clear { width: 2.75rem; height: 2.75rem; }
+}
+
+/* 保存条常驻：编辑器工具栏吸顶，任何宽度保存入口可见（修交互 7）。 */
+.editor-toolbar {
+  position: sticky;
+  top: 4.25rem;
+  z-index: 6;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
 }

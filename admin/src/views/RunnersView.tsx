@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, WorkflowRunner } from "../api";
 import { useFeedback } from "@shared/hooks/useFeedback";
 import { useBusy } from "@shared/hooks/useBusy";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "—";
@@ -12,29 +14,12 @@ function fmt(value: string | null): string {
  * 但 runner 池是全站共享的，因此单独作为一个管理视图。
  */
 export function RunnersView() {
-  const [runners, setRunners] = useState<WorkflowRunner[]>([]);
+  const runners = useResource<WorkflowRunner[]>(() => api.runners().then((result) => result.items));
   const [runnerName, setRunnerName] = useState("");
   const [code, setCode] = useState("");
   const { error, notice, setError, setNotice } = useFeedback();
   const { busy, run } = useBusy();
   const [busyId, setBusyId] = useState<string | null>(null);
-  // 首屏加载中：区分「加载中 / 空列表 / 有数据」，避免首帧就闪一下「暂无执行器」。
-  const [loading, setLoading] = useState(true);
-
-  async function loadRunners() {
-    setLoading(true);
-    try {
-      setRunners((await api.runners()).items);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadRunners();
-  }, []);
 
   async function registerRunner(event: React.FormEvent) {
     event.preventDefault();
@@ -47,7 +32,7 @@ export function RunnersView() {
         setCode(result.registration_code);
         setRunnerName("");
         setNotice("注册码只显示一次，请立即交给 kychrunner");
-        await loadRunners();
+        runners.refresh();
       } catch (e) {
         setError((e as Error).message);
       }
@@ -59,7 +44,7 @@ export function RunnersView() {
     setBusyId(runner.id);
     try {
       await api.setRunnerEnabled(runner.id, !runner.enabled);
-      await loadRunners();
+      runners.refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -67,6 +52,7 @@ export function RunnersView() {
     }
   }
 
+  const items = runners.data ?? [];
   return (
     <section>
       <h2>执行器</h2>
@@ -74,11 +60,9 @@ export function RunnersView() {
       {error && (
         <p className="error" role="alert">
           {error}
-          <button type="button" onClick={() => void loadRunners()}>
-            重试
-          </button>
         </p>
       )}
+      {runners.error && <ErrorState message={runners.error} onRetry={runners.retry} />}
       {notice && <p className="notice" role="status">{notice}</p>}
       <form className="row" onSubmit={(e) => void registerRunner(e)}>
         <label>
@@ -93,7 +77,7 @@ export function RunnersView() {
       <table>
         <thead><tr><th>名称</th><th>协议</th><th>在线</th><th /></tr></thead>
         <tbody>
-          {runners.map((runner) => (
+          {items.map((runner) => (
             <tr key={runner.id}>
               <td>{runner.name}</td>
               <td>v{runner.protocol_version}</td>
@@ -109,13 +93,13 @@ export function RunnersView() {
               </td>
             </tr>
           ))}
-          {loading && runners.length === 0 ? (
+          {runners.loading && items.length === 0 ? (
             <tr>
               <td colSpan={4} className="hint">
                 加载中…
               </td>
             </tr>
-          ) : runners.length === 0 ? (
+          ) : items.length === 0 && !runners.loading ? (
             <tr>
               <td colSpan={4} className="hint">
                 还没有执行器。在上方填写名称并生成注册码，交给 kychrunner 注册后即可运行工作流。

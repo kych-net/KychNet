@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   NetworkEvent,
@@ -9,6 +9,8 @@ import {
   RepoStats,
   SystemResources,
 } from "../api";
+import { useResource } from "@shared/hooks/useResource";
+import { usePolling } from "@shared/hooks/useMediaQuery";
 
 const POLL_MS = 10_000;
 
@@ -324,62 +326,37 @@ function RepoCard({ repo }: { repo: RepoStats }) {
  * 资源监控：实时指标、60 分钟历史趋势、IPv6 巡检事件与仓库存储占用。
  */
 export function ResourcesView() {
-  const [res, setRes] = useState<SystemResources | null>(null);
-  // 错误只由这里持有：不用 useFeedback 的自动清除，否则 12 秒后横幅消失、
-  // 页面看起来「正常」但其实停在旧数据上，形成闪烁与误判。
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
   // 上一次结果的时间戳：标签页切回来时不必立刻重扫（后端那次统计要扫
   // git_objects 与 LFS 目录），短时间内直接用现有数据。
   const lastLoadedAt = useRef(0);
-  const alive = useRef(true);
-  const timer = useRef<number | undefined>(undefined);
-
-  const load = useCallback(async (force = false) => {
-    if (!force && Date.now() - lastLoadedAt.current < POLL_MS / 2) return;
-    try {
-      const result = await api.systemResources();
+  const resources = useResource<SystemResources>(() =>
+    api.systemResources().then((result) => {
       lastLoadedAt.current = Date.now();
-      if (!alive.current) return;
-      setRes(result);
-      setError("");
-    } catch (e) {
-      // 已渲染的指标保持不动，只在顶部加一条错误横幅。
-      if (!alive.current) return;
-      setError((e as Error).message);
-    } finally {
-      if (alive.current) setLoading(false);
-    }
-  }, []);
+      return result;
+    }),
+  );
+  const res = resources.data;
+  // 错误只由资源层持有：不自动清除，否则横幅消失、页面看起来「正常」
+  // 但其实停在旧数据上，形成闪烁与误判。
+  const error = resources.error;
+  const loading = resources.loading;
+  const [visible, setVisible] = useState(() => !document.hidden);
 
   useEffect(() => {
-    alive.current = true;
-    void load(true);
-    const startPolling = () => {
-      if (timer.current !== undefined) window.clearInterval(timer.current);
-      timer.current = window.setInterval(() => void load(), POLL_MS);
-    };
-    const stopPolling = () => {
-      if (timer.current !== undefined) window.clearInterval(timer.current);
-      timer.current = undefined;
-    };
-    startPolling();
-    // 页面隐藏时停掉轮询：后台标签页没必要每 10 秒让服务器扫一遍磁盘。
     const onVisible = () => {
-      if (document.hidden) {
-        stopPolling();
-      } else {
-        startPolling();
-        void load();
+      setVisible(!document.hidden);
+      if (!document.hidden && Date.now() - lastLoadedAt.current >= POLL_MS / 2) {
+        resources.refresh();
       }
     };
     document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      alive.current = false;
-      stopPolling();
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [load]);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [resources.refresh]);
+
+  // 页面隐藏时停掉轮询：后台标签页没必要每 10 秒让服务器扫一遍磁盘。
+  usePolling(() => {
+    if (Date.now() - lastLoadedAt.current >= POLL_MS / 2) resources.refresh();
+  }, POLL_MS, visible);
 
   const memUsed =
     res && res.mem_total > res.mem_available ? res.mem_total - res.mem_available : 0;
@@ -389,7 +366,7 @@ export function ResourcesView() {
       {error && (
         <p className="error res-error-banner" role="alert">
           数据刷新失败：{error}（下面是最近一次成功获取的数据）
-          <button type="button" onClick={() => void load(true)} disabled={loading}>
+          <button type="button" onClick={() => resources.retry()} disabled={loading}>
             重试
           </button>
         </p>

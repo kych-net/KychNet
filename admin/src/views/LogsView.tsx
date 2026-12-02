@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { api, LogEntry, LogsResponse } from "../api";
+import { useResource } from "@shared/hooks/useResource";
+import { usePolling } from "@shared/hooks/useMediaQuery";
+import { ErrorState } from "@shared/ui/States";
 
 const SERVICES = [
   ["all", "全部服务"],
@@ -46,50 +49,25 @@ export function LogsView() {
   const [keyword, setKeyword] = useState("");
   const [search, setSearch] = useState(keyword);
   const [autoRefresh, setAutoRefresh] = useState(false);
-  const [result, setResult] = useState<LogsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const alive = useRef(true);
-  const abort = useRef<AbortController | null>(null);
-
-  const load = useCallback(async () => {
-    abort.current?.abort();
-    const controller = new AbortController();
-    abort.current = controller;
-    try {
-      const data = await api.systemLogs(queryString(service, level, hours, search), controller.signal);
-      if (!alive.current) return;
-      setResult(data);
-      setError("");
-    } catch (cause) {
-      if (!alive.current || controller.signal.aborted) return;
-      setError(cause instanceof Error ? cause.message : "日志查询失败");
-    } finally {
-      if (alive.current && !controller.signal.aborted) setLoading(false);
-    }
-  }, [service, level, hours, search]);
-
-  useEffect(() => {
-    alive.current = true;
-    void load();
-    return () => {
-      alive.current = false;
-      abort.current?.abort();
-    };
-  }, [load]);
-
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void load();
-    }, 15_000);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, load]);
+  const logs = useResource<LogsResponse>(
+    () => api.systemLogs(queryString(service, level, hours, search)),
+    [service, level, hours, search],
+  );
+  // 页面在后台时跳过本轮，避免无意义的请求。
+  usePolling(() => {
+    if (!document.hidden) logs.refresh();
+  }, 15_000, autoRefresh);
+  const result = logs.data;
+  const loading = logs.loading;
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    setLoading(true);
-    setSearch(keyword);
+    if (keyword === search) {
+      // 关键词没变时依赖不触发重fetch，手动刷新以保持「点查询必查」。
+      logs.refresh();
+    } else {
+      setSearch(keyword);
+    }
   }
 
   function exportLogs() {
@@ -138,12 +116,12 @@ export function LogsView() {
       <div className="logs-toolbar">
         <label className="logs-auto"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />每 15 秒刷新</label>
         <span className="hint">{result ? `${result.items.length} 条 · 最多显示 500 条` : "正在加载…"}</span>
-        <button type="button" onClick={() => void load()} disabled={loading}>刷新</button>
+        <button type="button" onClick={() => logs.refresh()} disabled={loading}>刷新</button>
         <button type="button" onClick={exportLogs} disabled={!result || result.items.length === 0}>导出筛选结果</button>
       </div>
-      {error && <p className="error" role="alert">{error}</p>}
+      {logs.error && <ErrorState message={logs.error} onRetry={logs.retry} />}
       {result?.retention_hint && <p className="hint">保留策略：{result.retention_hint}</p>}
-      {result && result.items.length === 0 && !error && <p className="hint">当前筛选条件下没有日志。</p>}
+      {result && result.items.length === 0 && !logs.error && !loading && <p className="hint">当前筛选条件下没有日志。</p>}
       <div className="logs-list" aria-live="polite">
         {result?.items.map((entry, index) => (
           <article className={`log-entry ${priorityClass(entry.priority)}`} key={`${entry.timestamp}-${entry.service}-${index}`}>

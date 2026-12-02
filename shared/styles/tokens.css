@@ -60,3 +60,14 @@
   --notice-text: #8ee6a8;
   color-scheme: dark;
 }
+
+/* 阴影补充变量（原管理端单体 2026 UI refresh 块） */
+:root,
+[data-theme="light"] {
+  --shadow: 0 12px 30px rgba(40, 30, 20, 0.10);
+  --shadow-soft: 0 1px 2px rgba(40, 30, 20, 0.05);
+}
+[data-theme="dark"] {
+  --shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3);
+}

@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, Invite } from "../api";
 import { useFeedback } from "@shared/hooks/useFeedback";
 import { useBusy } from "@shared/hooks/useBusy";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 
 export function InvitesView() {
-  const [items, setItems] = useState<Invite[]>([]);
+  const invites = useResource<Invite[]>(() => api.invites().then((result) => result.items));
   const [maxUses, setMaxUses] = useState(1);
   const [expiresInDays, setExpiresInDays] = useState(7);
   const { error, notice, setError, setNotice } = useFeedback();
@@ -14,23 +16,6 @@ export function InvitesView() {
   const [busyCode, setBusyCode] = useState<string | null>(null);
   // 最新生成的邀请码：一次性凭据，单独常驻展示，不被提示的超时清掉。
   const [createdCode, setCreatedCode] = useState("");
-  // 首屏加载中：区分「加载中 / 空列表 / 有数据」三态，避免先闪一下「暂无」。
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    void refresh();
-  }, []);
-
-  async function refresh() {
-    setLoading(true);
-    try {
-      setItems((await api.invites()).items);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
 
   async function create(event: React.FormEvent) {
     event.preventDefault();
@@ -43,7 +28,7 @@ export function InvitesView() {
         setCreatedCode(created.code);
         // 提示放在拿到结果之后：失败时不能先播报「已生成」。
         setNotice("邀请码已生成");
-        await refresh();
+        invites.refresh();
       } catch (e) {
         setError((e as Error).message);
       }
@@ -64,7 +49,7 @@ export function InvitesView() {
     setBusyCode(invite.id);
     try {
       await api.revokeInvite(invite.id);
-      await refresh();
+      invites.refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -72,17 +57,16 @@ export function InvitesView() {
     }
   }
 
+  const items = invites.data ?? [];
   return (
     <section>
       <h2>邀请码</h2>
       {error && (
         <p className="error" role="alert">
           {error}
-          <button type="button" onClick={() => void refresh()}>
-            重试
-          </button>
         </p>
       )}
+      {invites.error && <ErrorState message={invites.error} onRetry={invites.retry} />}
       {notice && <p className="notice" role="status">{notice}</p>}
 
       <form onSubmit={(e) => void create(e)} className="row align">
@@ -128,13 +112,13 @@ export function InvitesView() {
         </thead>
         <tbody>
           {/* 已有数据时不再显示「加载中」，避免每次刷新表格闪一下。 */}
-          {loading && items.length === 0 ? (
+          {invites.loading && items.length === 0 ? (
             <tr>
               <td colSpan={4} className="hint">
                 加载中…
               </td>
             </tr>
-          ) : items.length === 0 ? (
+          ) : items.length === 0 && !invites.loading ? (
             <tr>
               <td colSpan={4} className="hint">
                 还没有邀请码。在上方设置使用次数与有效期后点「生成」，把生成的邀请码发给要邀请的人。
