@@ -142,7 +142,7 @@ export function SshKeys({ embedded = false }: { embedded?: boolean }) {
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+    <div className="admin-view" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="spread" style={{ flex: "none" }}>
         <div className="row-tight">
           <h2 className="card-title" style={{ margin: 0, fontSize: 16 }}>SSH 公钥</h2>

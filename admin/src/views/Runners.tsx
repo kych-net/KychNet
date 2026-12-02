@@ -78,7 +78,7 @@ export function Runners() {
   ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+    <div className="admin-view" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <form className="row" onSubmit={(e) => void registerRunner(e)} style={{ flex: "none" }}>
         <div className="row-tight">
           <h2 className="card-title" style={{ margin: 0, fontSize: 16 }}>执行器</h2>

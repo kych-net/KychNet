@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import type { EditorView } from "@codemirror/view";
 import { marked } from "marked";
 import { api, type ContentFormat } from "../../lib/api";
 import { Badge, Btn, EmptyState, ErrorState } from "../../ui/primitives";
@@ -8,13 +7,14 @@ import { formatLabel, normalizeHeading, previewDocument, stripPreviewHeader, sup
 type Props = {
   body: string;
   format: ContentFormat;
-  editorView: EditorView | null;
+  /** 源码光标所在行；预览只在该行变化时跟随，不接管用户手动滚动。 */
+  cursorLine: number;
   /** 预览作为第三栏 / Dialog 时提供关闭入口；窄屏选项卡不需要。 */
   onClose?: () => void;
 };
 
-/** 实时预览 pane：防抖渲染 + 编辑器→预览滚动同步。只在需要时挂载。 */
-export function PreviewPane({ body, format, editorView, onClose }: Props) {
+/** 实时预览 pane：防抖渲染 + 按源码光标位置同步预览。只在需要时挂载。 */
+export function PreviewPane({ body, format, cursorLine, onClose }: Props) {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -93,36 +93,53 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
     };
   }, [body, format, previewSupported]);
 
-  // 编辑器 → 预览滚动同步。预览 iframe 每次重渲染都会重新加载，
-  // load 时按当前编辑器位置再对齐一次。
+  // 源码光标行 → 预览纵坐标。只监听光标行与预览内容变化，不监听编辑器滚动，
+  // 因此用户可以自由浏览预览，不会被源码滚动位置抢走。
   useEffect(() => {
-    if (!editorView) return;
-    const view = editorView;
-    const scroller = view.scrollDOM;
     const frame = frameRef.current;
+    if (!frame) return;
     let raf = 0;
-
-    // 源码行与渲染高度不成比例，纯比例滚动在长文里会偏；只取最近两个标题插值
-    // 又会在跨节时跳一下。用「全部标题」建一张 行号 → 预览纵坐标 的分段线性映射：
-    // 映射在节点处连续，滚动时预览不会跳。
+    let observer: ResizeObserver | null = null;
     let lineMap: { lines: number[]; ys: number[] } | null = null;
+    const sourceLines = body.split(/\r?\n/);
+
+    const sourceHeading = (text: string): string | null => {
+      let value: string | null = null;
+      if (format === "markdown") {
+        const match = text.match(/^#{1,6}\s+(.+?)\s*#*\s*$/);
+        value = match?.[1] ?? null;
+      } else if (format === "html") {
+        const match = text.match(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i);
+        value = match?.[1] ?? null;
+      } else if (format === "wikidot") {
+        const match = text.match(/^\+{1,6}\s+(.+)$/);
+        value = match?.[1] ?? null;
+      }
+      if (value === null) return null;
+      return normalizeHeading(
+        value
+          .replace(/<[^>]+>/g, "")
+          .replace(/&amp;/g, "&")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'"),
+      );
+    };
 
     const buildLineMap = (doc: Document) => {
       const nodes = Array.from(doc.querySelectorAll("h1,h2,h3,h4,h5,h6"));
       if (!nodes.length) return null;
-      const src = view.state.doc;
       const scrollTop = doc.documentElement.scrollTop;
       const lines: number[] = [];
       const ys: number[] = [];
       let cursor = 0;
-      for (let n = 1; n <= src.lines; n++) {
-        const text = src.line(n).text;
-        if (!/^#{1,6}\s+\S/.test(text)) continue;
-        const label = normalizeHeading(text);
-        // 按顺序匹配，重复标题也不会错位。
+      for (let index = 0; index < sourceLines.length; index++) {
+        const label = sourceHeading(sourceLines[index]);
+        if (!label) continue;
         for (let i = cursor; i < nodes.length; i++) {
           if (normalizeHeading(nodes[i].textContent ?? "") === label) {
-            lines.push(n);
+            lines.push(index + 1);
             ys.push(nodes[i].getBoundingClientRect().top + scrollTop);
             cursor = i + 1;
             break;
@@ -142,7 +159,7 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
         return Math.max(0, ys[0]) * Math.min(1, Math.max(0, t));
       }
       if (line >= lines[last]) {
-        const total = Math.max(1, view.state.doc.lines - lines[last]);
+        const total = Math.max(1, sourceLines.length - lines[last]);
         const t = Math.min(1, Math.max(0, (line - lines[last]) / total));
         const endY = Math.max(maxScroll, ys[last]);
         return ys[last] + (endY - ys[last]) * t;
@@ -157,27 +174,23 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
     };
 
     const applyPreviewScroll = () => {
-      const doc = frame?.contentDocument;
-      if (!doc) return;
-      const editorMax = scroller.scrollHeight - scroller.clientHeight;
-      if (editorMax <= 0) return;
-
-      const topLine = view.state.doc.lineAt(view.viewport.from).number;
+      const doc = frame.contentDocument;
+      if (!doc?.body) return;
+      const line = Math.min(sourceLines.length, Math.max(1, cursorLine));
       const map = lineMap ?? buildLineMap(doc);
       if (map) {
         lineMap = map;
-        frame?.contentWindow?.scrollTo(0, Math.round(previewYForLine(doc, map, topLine)));
+        frame.contentWindow?.scrollTo(0, Math.round(previewYForLine(doc, map, line)));
         return;
       }
-      // 没有标题可用时退回整体比例。
-      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / editorMax));
+      // 没有标题时按光标在源码中的位置比例定位，而不是按编辑器滚动比例。
+      const ratio = sourceLines.length <= 1 ? 0 : (line - 1) / (sourceLines.length - 1);
       const root = doc.documentElement;
-      const previewMax = root.scrollHeight - root.clientHeight;
-      if (previewMax <= 0) return;
-      frame?.contentWindow?.scrollTo(0, Math.round(ratio * previewMax));
+      const previewMax = Math.max(0, root.scrollHeight - root.clientHeight);
+      frame.contentWindow?.scrollTo(0, Math.round(ratio * previewMax));
     };
 
-    const onScroll = () => {
+    const schedule = () => {
       if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
@@ -185,18 +198,25 @@ export function PreviewPane({ body, format, editorView, onClose }: Props) {
       });
     };
 
-    scroller.addEventListener("scroll", onScroll, { passive: true });
     const onLoad = () => {
       lineMap = null;
-      applyPreviewScroll();
+      observer?.disconnect();
+      const doc = frame.contentDocument;
+      if (doc?.body && typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver(schedule);
+        observer.observe(doc.body);
+      }
+      schedule();
     };
-    frame?.addEventListener("load", onLoad);
+
+    frame.addEventListener("load", onLoad);
+    if (frame.contentDocument?.body) onLoad();
     return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      frame?.removeEventListener("load", onLoad);
+      frame.removeEventListener("load", onLoad);
+      observer?.disconnect();
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [editorView, previewHtml]);
+  }, [cursorLine, body, format, previewHtml]);
 
   if (!previewSupported) {
     return (

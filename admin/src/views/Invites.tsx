@@ -89,7 +89,7 @@ export function Invites() {
   ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+    <div className="admin-view" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <form onSubmit={(e) => void create(e)} className="row" style={{ flex: "none" }}>
         <div className="row-tight">
           <h2 className="card-title" style={{ margin: 0, fontSize: 16 }}>邀请码</h2>

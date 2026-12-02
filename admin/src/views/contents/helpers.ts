@@ -52,6 +52,12 @@ export function previewDocument(html: string): string {
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<!--
+  预览 iframe 必须保留 allow-same-origin 才能由父页读 contentDocument 做滚动同步，
+  因此改由 CSP 在文档内部封死注入面：默认拒绝一切资源与脚本，只放行预览所需的
+  内联样式与图片。内容站正文里的 <script>、事件属性、外链 iframe/object 均不生效。
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https: http:; media-src data: blob: https:; font-src data:;" />
 <style>
   :root { color-scheme: light; }
   body { margin: 0; padding: 1rem; color: #1a1a1a; background: #fff; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.7; }

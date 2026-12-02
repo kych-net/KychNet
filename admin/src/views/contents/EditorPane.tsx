@@ -1,4 +1,3 @@
-import type { EditorView } from "@codemirror/view";
 import type { ReactNode } from "react";
 import type { ContentFormat } from "../../lib/api";
 import { CodeEditor } from "../projects/CodeEditor";
@@ -30,7 +29,7 @@ type Props = {
   onOpenHistory: () => void;
   onReset: () => void;
   onSave: () => void;
-  onViewReady: (view: EditorView | null) => void;
+  onCursorLineChange: (line: number) => void;
   /** 合入顶部元数据行右侧的扩展节点（窄屏时放内容树/编辑/预览选项卡）。 */
   headerExtra?: ReactNode;
 };
@@ -63,7 +62,7 @@ export function EditorPane({
   onOpenHistory,
   onReset,
   onSave,
-  onViewReady,
+  onCursorLineChange,
   headerExtra,
 }: Props) {
   const { fontSize, changeFontSize } = useEditorFontSize();
@@ -145,7 +144,7 @@ export function EditorPane({
             value={body}
             format={format}
             onChange={onBodyChange}
-            onViewReady={onViewReady}
+            onCursorLineChange={onCursorLineChange}
             fontSize={fontSize}
             readOnly={contentLoading}
           />

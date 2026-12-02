@@ -1,12 +1,13 @@
-import { api, type ContentFormat } from "../../lib/api";
-import { CodeEditor } from "./CodeEditor";
-import { Badge, Btn, EmptyState, Inp, Sel, Skeleton, useConfirm, usePrompt, useToast } from "../../ui/primitives";
+import { useState } from "react";
+import { api } from "../../lib/api";
+import { CodeEditor, type EditorFormat } from "./CodeEditor";
+import { Badge, Btn, EmptyState, Inp, Sel, Skeleton, Tabs, useConfirm, usePrompt, useToast } from "../../ui/primitives";
 import { EDITOR_FONT_SIZES, useEditorFontSize, useMediaQuery, useSaveShortcut } from "./hooks";
 import { normalizeChange, type LocalChange } from "../../lib/drafts";
 import { useCommitProject } from "./CommitPanel";
 import type { BusyLock, Workspace } from "./common";
 
-function formatForPath(path: string): ContentFormat {
+function formatForPath(path: string): EditorFormat {
   const extension = path.split(".").pop()?.toLowerCase();
   switch (extension) {
     case "md":
@@ -24,8 +25,23 @@ function formatForPath(path: string): ContentFormat {
       return "typst";
     case "wj":
       return "wikidot";
+    case "js":
+    case "mjs":
+    case "cjs":
+    case "jsx":
+    case "ts":
+    case "tsx":
+      return "javascript";
+    case "json":
+    case "jsonc":
+      return "json";
+    case "rs":
+      return "rust";
+    case "yaml":
+    case "yml":
+      return "yaml";
     default:
-      return "markdown";
+      return "plain";
   }
 }
 
@@ -61,6 +77,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
   const toast = useToast();
   // 窄屏不并排 SVG 预览。
   const narrow = useMediaQuery("(max-width: 860px)");
+  const [mobilePane, setMobilePane] = useState<"tree" | "editor">("tree");
   const { commitProject } = useCommitProject(ws, commitBusy);
   const { file, draftPath, content, changes } = ws;
   const pendingCount = Object.keys(changes).length;
@@ -84,6 +101,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
     ws.setDraftPath(path);
     const existing = changes[path];
     ws.setContent(existing && existing.kind !== "delete" ? existing.content : "");
+    setMobilePane("editor");
     // 取消该路径可能存在的删除标记；空的新建文件先不留痕，
     // 写入内容后由 normalizeChange 以 kind=add 记入草稿。
     if (existing?.kind === "delete") {
@@ -166,6 +184,11 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
     toast("重命名已加入待提交，提交项目时生效", "info");
   }
 
+  function closeCurrentEditor() {
+    ws.closeEditor();
+    setMobilePane("tree");
+  }
+
   function onEdit(value: string) {
     ws.setContent(value);
     ws.setChanges((current) => {
@@ -194,8 +217,18 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
 
   return (
     <div className="ws-split" style={{ flex: 1, minHeight: 0 }}>
+      {narrow && (
+        <div style={{ gridColumn: "1 / -1" }}>
+          <Tabs
+            items={[{ key: "tree", label: "目录" }, { key: "editor", label: "编辑" }]}
+            value={mobilePane}
+            onChange={setMobilePane}
+            label="文件工作区"
+          />
+        </div>
+      )}
       {/* 左树：导航固定，文件列表内滚。 */}
-      <div className="ws-pane">
+      {(!narrow || mobilePane === "tree") && <div className="ws-pane">
         <div className="ws-bar">
           <strong>目录</strong>
           <Btn size="sm" style={{ marginLeft: "auto" }} onClick={() => void newFile()}>
@@ -225,9 +258,13 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
                   <button
                     type="button"
                     className={`tree-item${file?.path === item.path ? " on" : ""}`}
-                    onClick={() =>
-                      item.is_dir ? void ws.loadTree(ws.project, ws.branch, item.path) : void ws.openFile(item.path)
-                    }
+                    onClick={() => {
+                      if (item.is_dir) void ws.loadTree(ws.project, ws.branch, item.path);
+                      else {
+                        setMobilePane("editor");
+                        void ws.openFile(item.path);
+                      }
+                    }}
                   >
                     <span aria-hidden="true" className="tree-arrow">{item.is_dir ? "▸" : "·"}</span>
                     <span className="tree-label">{item.name}</span>
@@ -243,10 +280,10 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
             </ul>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* 右编辑：文件路径 / 操作固定顶部，编辑区内滚，提交条固定底部。 */}
-      <div className="ws-pane">
+      {(!narrow || mobilePane === "editor") && <div className="ws-pane">
         {draftPath ? (
           <>
             <div className="ws-bar">
@@ -286,7 +323,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
                     </Btn>
                   </>
                 )}
-                <Btn size="sm" variant="ghost" onClick={ws.closeEditor}>
+                <Btn size="sm" variant="ghost" onClick={closeCurrentEditor}>
                   关闭
                 </Btn>
               </span>
@@ -370,7 +407,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
             {commitBusy.busy ? "提交中…" : `提交 ${pendingCount > 0 ? `${pendingCount} 个文件` : ""}`}
           </Btn>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

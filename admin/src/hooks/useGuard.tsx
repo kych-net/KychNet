@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 
 type Guard = () => boolean | Promise<boolean>;
 type Ctx = { setGuard: (g: Guard | null) => void; canLeave: () => Promise<boolean>; dirty: boolean; setDirty: (d: boolean) => void };
@@ -17,18 +17,4 @@ export function GuardProvider({ children }: { children: ReactNode }) {
   }, []);
   const setDirty = useCallback((d: boolean) => setDirtyState(d), []);
   return <GuardCtx.Provider value={{ setGuard, canLeave, dirty, setDirty }}>{children}</GuardCtx.Provider>;
-}
-
-/** 注册离开守卫 + beforeunload；dirty 时顶栏显示徽标。 */
-export function useLeaveGuard(guard: () => boolean) {
-  const { setGuard, setDirty } = useGuardCtx();
-  const dirtyRef = useRef(false); dirtyRef.current = guard();
-  useEffect(() => { setDirty(dirtyRef.current); }, [dirtyRef.current, setDirty]);
-  useEffect(() => { setGuard(() => true); return () => setGuard(null); }, [setGuard]);
-  useEffect(() => {
-    if (!dirtyRef.current) return;
-    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
-    window.addEventListener("beforeunload", h);
-    return () => window.removeEventListener("beforeunload", h);
-  }, [dirtyRef.current]);
 }

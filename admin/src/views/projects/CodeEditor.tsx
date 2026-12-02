@@ -5,18 +5,23 @@ import { EditorView, keymap } from "@codemirror/view";
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, type StreamParser } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { indentWithTab } from "@codemirror/commands";
+import { completeAnyWord, completeFromList, snippetCompletion, type CompletionSource } from "@codemirror/autocomplete";
 import type { ContentFormat } from "../../lib/api";
+
+export type EditorFormat = ContentFormat | "javascript" | "json" | "rust" | "yaml" | "plain";
 
 type Props = {
   value: string;
-  format: ContentFormat;
+  format: EditorFormat;
   onChange: (value: string) => void;
   /** 正文字号（px）；持久化在外层 hook。 */
   fontSize: number;
   /** 只读（内容加载期间锁编辑，防止「新路径+旧正文」窗口内输入）。 */
   readOnly?: boolean;
-  /** 编辑器实例回调：预览滚动同步需要拿到滚动容器。 */
+  /** 编辑器实例回调：兼容需要直接访问 CodeMirror 的面板。 */
   onViewReady?: (view: EditorView | null) => void;
+  /** 光标所在行：预览按源码光标位置同步，而不是按滚动比例。 */
+  onCursorLineChange?: (line: number) => void;
 };
 
 // 标记「由外部 setValue 引起的文档变更」。
@@ -99,28 +104,118 @@ const typstParser: StreamParser<EmptyState> = {
   tokenTable,
 };
 
+const markdownCompletions = [
+  snippetCompletion("# ${1:标题}", { label: "标题", detail: "一级标题", type: "heading" }),
+  snippetCompletion("## ${1:标题}", { label: "二级标题", detail: "章节标题", type: "heading" }),
+  snippetCompletion("**${1:粗体}**", { label: "粗体", detail: "强调文本", type: "keyword" }),
+  snippetCompletion("*${1:斜体}*", { label: "斜体", detail: "次要强调", type: "keyword" }),
+  snippetCompletion("[${1:标签}](${2:https://example.com})", { label: "链接", detail: "Markdown 链接", type: "link" }),
+  snippetCompletion("![${1:说明}](${2:图片地址})", { label: "图片", detail: "Markdown 图片", type: "link" }),
+  snippetCompletion("`${1:代码}`", { label: "行内代码", detail: "等宽代码", type: "monospace" }),
+  snippetCompletion("```${1:language}\n${2:代码}\n```", { label: "代码块", detail: "围栏代码块", type: "monospace" }),
+  snippetCompletion("> ${1:引用}", { label: "引用", detail: "块引用", type: "quote" }),
+  snippetCompletion("- [ ] ${1:待办事项}", { label: "待办", detail: "任务列表", type: "list" }),
+  snippetCompletion("| ${1:列一} | ${2:列二} |\n| --- | --- |\n| ${3:内容} | ${4:内容} |", { label: "表格", detail: "Markdown 表格", type: "list" }),
+];
+
+const typstCompletions = [
+  snippetCompletion("= ${1:标题}", { label: "标题", detail: "章节标题", type: "heading" }),
+  snippetCompletion("#text(${1:内容})", { label: "文本", detail: "正文", type: "function" }),
+  snippetCompletion("#strong[${1:粗体}]", { label: "粗体", detail: "强调", type: "function" }),
+  snippetCompletion("#emph[${1:斜体}]", { label: "斜体", detail: "强调", type: "function" }),
+  snippetCompletion("#link(\"${1:https://example.com}\")[${2:标签}]", { label: "链接", detail: "超链接", type: "link" }),
+  snippetCompletion("#raw(\"${1:language}\", \"${2:代码}\")", { label: "代码块", detail: "原始文本", type: "monospace" }),
+  snippetCompletion("$ ${1:公式} $", { label: "行内公式", detail: "数学公式", type: "keyword" }),
+  snippetCompletion("$ ${1:公式} $", { label: "块公式", detail: "独立公式", type: "keyword", boost: -1 }),
+  snippetCompletion("#figure(\n  image(\"${1:image.png}\"),\n  caption: [${2:图注}],\n)", { label: "图片", detail: "插图与图注", type: "function" }),
+  snippetCompletion("#table(\n  columns: ${1:2},\n  [${2:内容}],\n)", { label: "表格", detail: "表格", type: "function" }),
+];
+
+const wikidotCompletions = [
+  snippetCompletion("+ ${1:标题}", { label: "标题", detail: "一级标题", type: "heading" }),
+  snippetCompletion("**${1:粗体}**", { label: "粗体", detail: "强调文本", type: "keyword" }),
+  snippetCompletion("//${1:斜体}//", { label: "斜体", detail: "次要强调", type: "keyword" }),
+  snippetCompletion("[[[${1:https://example.com}|${2:标签}]]]", { label: "链接", detail: "Wikidot 链接", type: "link" }),
+  snippetCompletion("[[image ${1:图片地址}]]", { label: "图片", detail: "图片", type: "link" }),
+  snippetCompletion("[[code type=\"${1:language}\"]]\n${2:代码}\n[[/code]]", { label: "代码块", detail: "代码块", type: "monospace" }),
+  snippetCompletion("[[module ListPages]]\n[[/module]]", { label: "模块", detail: "Wikidot 模块", type: "function" }),
+  snippetCompletion("[[toc]]", { label: "目录", detail: "页内目录", type: "list" }),
+];
+
+const rustCompletions = completeFromList([
+  "fn", "let", "mut", "pub", "use", "mod", "struct", "enum", "impl", "trait", "match", "if", "else", "loop", "while", "for", "in", "return", "async", "await", "move", "ref", "Self", "self", "super", "crate", "const", "static", "type", "where", "unsafe", "extern",
+].map((label) => ({ label, type: "keyword" })));
+
+const jsonCompletions = completeFromList([
+  { label: "true", type: "constant" }, { label: "false", type: "constant" }, { label: "null", type: "constant" },
+]);
+
+function completionExtension(format: EditorFormat): Extension {
+  if (format === "html" || format === "svg" || format === "css" || format === "javascript") return [];
+  let source: CompletionSource | null = null;
+  if (format === "markdown") source = completeFromList(markdownCompletions);
+  else if (format === "typst") source = completeFromList(typstCompletions);
+  else if (format === "wikidot") source = completeFromList(wikidotCompletions);
+  else if (format === "rust") source = rustCompletions;
+  else if (format === "json") source = jsonCompletions;
+  const providers = [
+    ...(source ? [{ autocomplete: source }] : []),
+    { autocomplete: completeAnyWord },
+  ];
+  return EditorState.languageData.of(() => providers);
+}
+
 // 语言包按需动态 import，单独分包，不进编辑器主 chunk。
-// Wikidot / Typst 用的是本地 StreamLanguage，无需额外加载。
-async function loadLanguage(format: ContentFormat): Promise<Extension> {
+async function loadLanguage(format: EditorFormat): Promise<Extension> {
+  let language: Extension;
   switch (format) {
     case "markdown": {
       const { markdown } = await import("@codemirror/lang-markdown");
-      return markdown();
+      language = markdown();
+      break;
     }
     case "html":
     case "svg": {
       const { html } = await import("@codemirror/lang-html");
-      return html();
+      language = html();
+      break;
     }
     case "css": {
       const { css } = await import("@codemirror/lang-css");
-      return css();
+      language = css();
+      break;
+    }
+    case "javascript": {
+      const { javascript } = await import("@codemirror/lang-javascript");
+      language = javascript({ typescript: true, jsx: true });
+      break;
+    }
+    case "json": {
+      const { json } = await import("@codemirror/lang-json");
+      language = json();
+      break;
+    }
+    case "rust": {
+      const { rust } = await import("@codemirror/lang-rust");
+      language = rust();
+      break;
+    }
+    case "yaml": {
+      const { yaml } = await import("@codemirror/lang-yaml");
+      language = yaml();
+      break;
     }
     case "wikidot":
-      return StreamLanguage.define(wikidotParser);
+      language = StreamLanguage.define(wikidotParser);
+      break;
     case "typst":
-      return StreamLanguage.define(typstParser);
+      language = StreamLanguage.define(typstParser);
+      break;
+    case "plain":
+      language = [];
+      break;
   }
+  return [language, completionExtension(format)];
 }
 
 // 满高布局：编辑器填满 pane，内部自滚（旧版 maxHeight 58vh 属于滚动页面时代）。
@@ -184,11 +279,12 @@ function fontTheme(fontSize: number) {
 }
 
 /** CodeMirror 6 文件编辑器：语法高亮 / 行号 / Tab 缩进 / 外部同步不触发 onChange。 */
-export function CodeEditor({ value, format, onChange, fontSize = 14, readOnly = false, onViewReady }: Props) {
+export function CodeEditor({ value, format, onChange, fontSize = 14, readOnly = false, onViewReady, onCursorLineChange }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onViewReadyRef = useRef(onViewReady);
+  const onCursorLineChangeRef = useRef(onCursorLineChange);
   const languageCompartment = useRef(new Compartment()).current;
   const fontCompartment = useRef(new Compartment()).current;
   const readOnlyCompartment = useRef(new Compartment()).current;
@@ -202,6 +298,10 @@ export function CodeEditor({ value, format, onChange, fontSize = 14, readOnly = 
   useEffect(() => {
     onViewReadyRef.current = onViewReady;
   }, [onViewReady]);
+
+  useEffect(() => {
+    onCursorLineChangeRef.current = onCursorLineChange;
+  }, [onCursorLineChange]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -226,11 +326,15 @@ export function CodeEditor({ value, format, onChange, fontSize = 14, readOnly = 
           spellcheck: "false",
         }),
         EditorView.updateListener.of((update) => {
-          if (!update.docChanged) return;
-          // 外部同步进来的内容不算用户编辑。
-          const external = update.transactions.some((tr) => tr.annotation(ExternalSync));
-          if (external) return;
-          onChangeRef.current(update.state.doc.toString());
+          if (update.docChanged) {
+            // 外部同步进来的内容不算用户编辑。
+            const external = update.transactions.some((tr) => tr.annotation(ExternalSync));
+            if (!external) onChangeRef.current(update.state.doc.toString());
+          }
+          if (update.docChanged || update.selectionSet) {
+            const line = update.state.doc.lineAt(update.state.selection.main.head).number;
+            onCursorLineChangeRef.current?.(line);
+          }
         }),
       ],
     });
@@ -238,6 +342,8 @@ export function CodeEditor({ value, format, onChange, fontSize = 14, readOnly = 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
     onViewReadyRef.current?.(view);
+    const initialLine = view.state.doc.lineAt(view.state.selection.main.head).number;
+    onCursorLineChangeRef.current?.(initialLine);
     return () => {
       onViewReadyRef.current?.(null);
       view.destroy();

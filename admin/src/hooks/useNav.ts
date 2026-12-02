@@ -2,11 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export type CanLeave = () => Promise<boolean>;
 
+function decodePath(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
 /** 路径路由 + 离开守卫 + 浏览器前进后退。 */
 export function useNav(base: string, initial: string, canLeave: CanLeave) {
   const read = useCallback(() => {
-    const path = location.pathname.replace(/\/+$/, "");
-    const prefix = base.replace(/\/+$/, "");
+    const path = decodePath(location.pathname).replace(/\/+$/, "");
+    const prefix = decodePath(base).replace(/\/+$/, "");
     const rest = path.startsWith(prefix) ? path.slice(prefix.length) : "";
     return rest.replace(/^\//, "") || initial;
   }, [base, initial]);

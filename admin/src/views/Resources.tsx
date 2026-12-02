@@ -55,7 +55,7 @@ export function Resources() {
   const note = { margin: 0, color: "var(--muted)", fontSize: 13 } as const;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+    <div className="admin-view admin-scroll" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="spread" style={{ flex: "none" }}>
         <Badge tone={resources.error ? "danger" : visible ? "ok" : ""}>
           {resources.error ? "刷新失败" : visible ? "自动刷新 · 10 秒" : "后台已暂停"}

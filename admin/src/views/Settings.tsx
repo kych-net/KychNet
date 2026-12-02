@@ -391,7 +391,7 @@ export function Settings() {
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+    <div className="admin-view settings-view" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       {loadError && <ErrorState message={loadError} />}
       {pendingDeployment && serverBuild && (
         <PendingCard

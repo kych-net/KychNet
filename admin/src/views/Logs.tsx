@@ -136,7 +136,7 @@ export function Logs() {
   ];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100dvh - 76px)" }}>
+    <div className="admin-view" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <form className="row" onSubmit={submit} style={{ flex: "none" }}>
         <Lbl label="日志来源">
           <Sel value={service} onChange={(e) => setService(e.target.value)} style={{ width: 170 }}>

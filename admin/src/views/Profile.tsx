@@ -258,7 +258,7 @@ export function Profile({ user, onUserChange }: Props) {
   );
 
   return (
-    <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))", alignItems: "start" }}>
+    <div className="admin-view admin-scroll profile-layout" style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))", alignItems: "start" }}>
       <div style={{ display: "grid", gap: 12, minWidth: 0 }}>{accountPane}</div>
       <div style={{ display: "grid", gap: 12, minWidth: 0 }}>{accessPane}</div>
       <StepUpDialog

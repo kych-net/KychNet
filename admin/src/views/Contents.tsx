@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import type { EditorView } from "@codemirror/view";
 import { api, type ContentSummary } from "../lib/api";
 import { useResource } from "../hooks/useResource";
 import { useMediaQuery, useSaveShortcut } from "./projects/hooks";
@@ -45,8 +44,8 @@ export function Contents({
   const [previewDialog, setPreviewDialog] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  // 预览滚动同步需要 CodeMirror 的滚动容器，视图实例在编辑器与预览之间流转。
-  const [editorView, setEditorView] = useState<EditorView | null>(null);
+  // 预览按源码光标所在行同步；窄屏切走编辑器后仍保留最后一次光标行。
+  const [cursorLine, setCursorLine] = useState(1);
 
   // Ctrl/Cmd+S 保存；保存中 / 加载正文时忽略（仍拦下浏览器默认行为）。
   useSaveShortcut(() => void session.save(), session.busy || session.contentLoading);
@@ -125,7 +124,7 @@ export function Contents({
       onOpenHistory={() => setHistoryOpen(true)}
       onReset={() => void session.resetEditor()}
       onSave={() => void session.save()}
-      onViewReady={setEditorView}
+      onCursorLineChange={setCursorLine}
     />
   );
 
@@ -133,7 +132,7 @@ export function Contents({
     <PreviewPane
       body={session.body}
       format={session.format}
-      editorView={editorView}
+      cursorLine={cursorLine}
       onClose={previewColumn ? () => setPreviewOn(false) : undefined}
     />
   );
@@ -174,7 +173,7 @@ export function Contents({
           <PreviewPane
             body={session.body}
             format={session.format}
-            editorView={editorView}
+            cursorLine={cursorLine}
             onClose={() => setPreviewDialog(false)}
           />
         </Modal>
