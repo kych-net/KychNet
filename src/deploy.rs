@@ -78,7 +78,7 @@ impl DeploymentRequest {
     }
 }
 
-fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
+pub(crate) fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
     if frontends.is_empty() {
         return Ok(());
     }

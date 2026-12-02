@@ -101,6 +101,27 @@ struct ApprovalInput {
     frontends: Vec<DeployFrontend>,
 }
 
+impl ApprovalInput {
+    fn validate(&self) -> Result<(), ApiError> {
+        if self.sha256.is_empty() {
+            if self.frontends.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "部署请求至少包含后端或前端产物",
+                ));
+            }
+        } else if !deploy::valid_sha256(&self.sha256) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "部署产物 SHA-256 不合法",
+            ));
+        }
+        deploy::validate_frontends(&self.frontends)
+            .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, error.to_string()))?;
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 struct ApprovalResponse {
     approved: bool,
@@ -389,12 +410,7 @@ async fn approve_request(
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "部署请求 ID 不合法"));
     }
-    if !deploy::valid_sha256(&input.sha256) {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "部署产物 SHA-256 不合法",
-        ));
-    }
+    input.validate()?;
     let config = state.config.clone();
     let approval_id = id.clone();
     let expected_sha256 = input.sha256.clone();
@@ -477,12 +493,7 @@ async fn reject_request(
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "部署请求 ID 不合法"));
     }
-    if !deploy::valid_sha256(&input.sha256) {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "部署产物 SHA-256 不合法",
-        ));
-    }
+    input.validate()?;
     let config = state.config.clone();
     let rejection_id = id.clone();
     let expected_sha256 = input.sha256.clone();
@@ -821,5 +832,51 @@ mod tests {
             json!({"sha256": "a".repeat(64), "admin": true})
         )
         .is_err());
+    }
+
+    fn frontend(name: &str) -> DeployFrontend {
+        DeployFrontend {
+            name: name.to_string(),
+            filename: format!("kych-{name}-{}.tar.gz", Uuid::new_v4()),
+            size: 1,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn approval_input_accepts_frontend_only_empty_backend_digest() {
+        let input = ApprovalInput {
+            sha256: String::new(),
+            frontends: vec![frontend("admin")],
+        };
+        input.validate().unwrap();
+    }
+
+    #[test]
+    fn approval_input_rejects_missing_artifacts_and_invalid_digests() {
+        let input = ApprovalInput {
+            sha256: String::new(),
+            frontends: Vec::new(),
+        };
+        assert!(input.validate().is_err());
+
+        let input = ApprovalInput {
+            sha256: "short".to_string(),
+            frontends: vec![frontend("admin")],
+        };
+        assert!(input.validate().is_err());
+
+        let input = ApprovalInput {
+            sha256: String::new(),
+            frontends: vec![frontend("editor")],
+        };
+        assert!(input.validate().is_err());
+
+        let mut input = ApprovalInput {
+            sha256: String::new(),
+            frontends: vec![frontend("admin")],
+        };
+        input.frontends[0].sha256 = "short".to_string();
+        assert!(input.validate().is_err());
     }
 }

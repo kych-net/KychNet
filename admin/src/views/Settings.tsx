@@ -194,8 +194,8 @@ export function Settings() {
       const scopeLines = backendSha ? `后端提交：${artifact.commit || "未知"}\nSHA-256：${backendSha}\n` : "本次仅更新前端，不替换后端程序\n";
       const frontendLines = frontends.map((f) => `${f.name} SHA-256：${f.sha256}（${f.size} 字节）`).join("\n");
       if (!(await confirmDecision(rejecting, requestId, scopeLines, frontends.length, frontendLines, consequence))) return;
-      if (rejecting) await api.rejectDeployment(requestId, artifact.sha256, frontends);
-      else await api.approveDeployment(requestId, artifact.sha256, frontends);
+      if (rejecting) await api.rejectDeployment(requestId, backendSha, frontends);
+      else await api.approveDeployment(requestId, backendSha, frontends);
       setResolvedDeploymentId(requestId);
       setServerBuild({
         ...latest,
