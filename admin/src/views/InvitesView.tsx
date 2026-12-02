@@ -7,7 +7,7 @@ import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { Button, Field, Input } from "@shared/ui/controls";
-import { Badge, Card, Section } from "@shared/ui/surfaces";
+import { Badge } from "@shared/ui/surfaces";
 
 export function InvitesView() {
   const invites = useResource<Invite[]>(() => api.invites().then((result) => result.items));
@@ -94,52 +94,47 @@ export function InvitesView() {
   ];
 
   return (
-    <div className="k-stack">
+    <div className="k-view">
+      <form onSubmit={(e) => void create(e)} className="k-view-bar">
+        <h2 style={{ fontSize: "var(--k-font-lg)" }}>邀请码</h2>
+        <Field label="使用次数">
+          <Input
+            type="number"
+            min={1}
+            max={100}
+            value={maxUses}
+            onChange={(e) => setMaxUses(Number(e.target.value))}
+            style={{ width: 110 }}
+          />
+        </Field>
+        <Field label="有效期（天）">
+          <Input
+            type="number"
+            min={0}
+            value={expiresInDays}
+            onChange={(e) => setExpiresInDays(Number(e.target.value))}
+            style={{ width: 110 }}
+          />
+        </Field>
+        <Button variant="primary" type="submit" disabled={busy}>
+          {busy ? "生成中…" : "生成"}
+        </Button>
+      </form>
+      {createdCode && (
+        <div className="k-view-bar">
+          <Badge tone="accent">只显示一次</Badge>
+          <code className="k-mono" style={{ overflowWrap: "anywhere" }}>{createdCode}</code>
+          <Button size="sm" onClick={() => void copyCode()}>复制</Button>
+        </div>
+      )}
       {invites.error && <ErrorState message={invites.error} onRetry={invites.retry} />}
-      <Section title="生成邀请码">
-        <Card>
-          <form onSubmit={(e) => void create(e)} className="k-row">
-            <Field label="使用次数">
-              <Input
-                type="number"
-                min={1}
-                max={100}
-                value={maxUses}
-                onChange={(e) => setMaxUses(Number(e.target.value))}
-                style={{ width: 110 }}
-              />
-            </Field>
-            <Field label="有效期（天）">
-              <Input
-                type="number"
-                min={0}
-                value={expiresInDays}
-                onChange={(e) => setExpiresInDays(Number(e.target.value))}
-                style={{ width: 110 }}
-              />
-            </Field>
-            <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? "生成中…" : "生成"}
-            </Button>
-          </form>
-          {createdCode && (
-            <div className="k-row">
-              <Badge tone="accent">只显示一次</Badge>
-              <code className="k-mono" style={{ overflowWrap: "anywhere" }}>{createdCode}</code>
-              <Button size="sm" onClick={() => void copyCode()}>复制</Button>
-            </div>
-          )}
-        </Card>
-      </Section>
-      <Section title="邀请码列表">
-        <DataTable
-          columns={columns}
-          rows={invites.data ?? []}
-          rowKey={(i) => i.id}
-          loading={invites.loading}
-          empty="还没有邀请码。在上方设置使用次数与有效期后点「生成」，把生成的邀请码发给要邀请的人。"
-        />
-      </Section>
+      <DataTable
+        columns={columns}
+        rows={invites.data ?? []}
+        rowKey={(i) => i.id}
+        loading={invites.loading}
+        empty="还没有邀请码。在上方设置使用次数与有效期后点「生成」，把生成的邀请码发给要邀请的人。"
+      />
     </div>
   );
 }

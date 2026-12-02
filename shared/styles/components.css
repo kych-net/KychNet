@@ -180,3 +180,21 @@
   .k-nav-item .k-badge { display: none; }
 }
 .k-error-state { border-color: var(--k-danger); border-style: solid; }
+
+/* ---------- app-shell 零页面滚动：视图满高、面板内滚 ---------- */
+.k-view { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: var(--k-space-3); }
+.k-view-bar { flex: none; display: flex; gap: var(--k-space-3); align-items: center; flex-wrap: wrap; }
+.k-panes { flex: 1; min-height: 0; display: grid; gap: var(--k-space-3); }
+.k-pane { min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--k-space-2); }
+.k-pane-bar { flex: none; display: flex; gap: var(--k-space-2); align-items: center; flex-wrap: wrap; }
+.k-scroll { flex: 1; min-height: 0; overflow: auto; }
+.k-scroll-y { overflow-y: auto; overflow-x: hidden; }
+.k-table-wrap { flex: 1; min-height: 0; overflow: auto; }
+.k-table thead th { position: sticky; top: 0; z-index: 2; }
+.k-split { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--k-space-3); flex: 1; min-height: 0; }
+.k-split-3 { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr) minmax(0, 1fr); gap: var(--k-space-3); flex: 1; min-height: 0; }
+@media (max-width: 1100px) { .k-split-3 { grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); } }
+@media (max-width: 860px) {
+  .k-split, .k-split-3 { grid-template-columns: minmax(0, 1fr); }
+  .k-view { gap: var(--k-space-2); }
+}

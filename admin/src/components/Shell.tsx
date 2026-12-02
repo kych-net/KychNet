@@ -214,7 +214,7 @@ export function Shell({ user, site, siteUrl, theme, onThemeChange, onUserChange,
         </div>
       </aside>
 
-      <main className="k-main">
+      <main className={effective === "contents" || effective === "projects" ? "k-main k-main-fill" : "k-main"}>
         <header className="k-page-head">
           <h1>{viewMeta[effective].title}</h1>
           <p>{viewMeta[effective].subtitle}</p>

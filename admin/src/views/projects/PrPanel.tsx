@@ -278,9 +278,10 @@ export function PrPanel({
   ));
 
   return (
-    <div className="k-stack">
-      <div className="k-spread">
+    <div className="k-pane">
+      <div className="k-view-bar">
         <strong>Pull Requests</strong>
+        <span className="k-grow" />
         <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
           + 新建 PR
         </Button>

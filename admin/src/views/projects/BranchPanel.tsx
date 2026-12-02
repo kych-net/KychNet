@@ -4,16 +4,18 @@ import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
 import { draftKey, flushPersist, loadChanges } from "@shared/lib/drafts";
 import { Button, Field, Input, Select } from "@shared/ui/controls";
-import { Badge, Card } from "@shared/ui/surfaces";
+import { Badge } from "@shared/ui/surfaces";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
+import { Dialog } from "@shared/ui/Dialog";
 import { DiffView, firstLine, formatTime, type BusyLock, type Workspace } from "./common";
 
-/** 分支页：分支管理（切换 / 创建 / 删除）＋分支对比。 */
+/** 分支页：固定工具条（新建 / 对比入口）＋满高内滚分支表；对比结果走 Dialog。 */
 export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: BusyLock }) {
   const confirm = useConfirm();
   const toast = useToast();
   const [newBranch, setNewBranch] = useState("");
+  const [compareOpen, setCompareOpen] = useState(false);
 
   async function createBranch(event: FormEvent) {
     event.preventDefault();
@@ -107,37 +109,37 @@ export function BranchPanel({ ws, branchBusy }: { ws: Workspace; branchBusy: Bus
   ];
 
   return (
-    <div className="k-stack">
-      <Card>
+    <div className="k-pane">
+      <form className="k-view-bar" onSubmit={createBranch}>
         <strong>分支管理</strong>
-        <DataTable
-          columns={columns}
-          rows={ws.branches}
-          rowKey={(name) => name}
-          empty="暂无分支。"
+        <Input
+          value={newBranch}
+          onChange={(e) => setNewBranch(e.target.value)}
+          placeholder="新分支名 feature/…"
+          aria-label="新分支名"
+          style={{ width: 200 }}
         />
-        <form className="k-row" style={{ alignItems: "flex-end" }} onSubmit={createBranch}>
-          <div className="k-grow" style={{ maxWidth: 320 }}>
-            <Field label="新分支名" hint={`默认分支为 ${ws.project.default_branch}，不能删除。`}>
-              <Input
-                value={newBranch}
-                onChange={(e) => setNewBranch(e.target.value)}
-                placeholder="feature/…"
-              />
-            </Field>
-          </div>
-          <Button type="submit" disabled={branchBusy.busy || !newBranch.trim()}>
-            {branchBusy.busy ? "创建中…" : `基于 ${ws.branch} 创建`}
-          </Button>
-        </form>
-      </Card>
-      <CompareSection ws={ws} />
+        <Button type="submit" disabled={branchBusy.busy || !newBranch.trim()}>
+          {branchBusy.busy ? "创建中…" : `基于 ${ws.branch} 创建`}
+        </Button>
+        <span className="k-muted k-small">默认分支为 {ws.project.default_branch}，不能删除。</span>
+        <span className="k-grow" />
+        <Button onClick={() => setCompareOpen(true)}>分支对比</Button>
+      </form>
+      <DataTable
+        columns={columns}
+        rows={ws.branches}
+        rowKey={(name) => name}
+        empty="暂无分支。"
+      />
+      {/* 常驻挂载：对比的来源 / 目标与结果在 Dialog 关闭后仍保留。 */}
+      <CompareSection ws={ws} open={compareOpen} onClose={() => setCompareOpen(false)} />
     </div>
   );
 }
 
-/** 分支对比：source 相对 target 的领先提交与文件差异。 */
-function CompareSection({ ws }: { ws: Workspace }) {
+/** 分支对比：source 相对 target 的领先提交与文件差异；Dialog 内滚，不占页面高度。 */
+function CompareSection({ ws, open, onClose }: { ws: Workspace; open: boolean; onClose: () => void }) {
   const toast = useToast();
   // 来源/目标选择跨分支切换保留；切换项目时本面板按 key 重建，回到默认分支。
   const [source, setSource] = useState(ws.project.default_branch);
@@ -231,8 +233,8 @@ function CompareSection({ ws }: { ws: Workspace }) {
   ];
 
   return (
-    <Card>
-      <strong>分支对比</strong>
+    <Dialog open={open} onClose={onClose} label="分支对比" wide>
+      <h3 className="k-dialog-title">分支对比</h3>
       <div className="k-row" style={{ alignItems: "flex-end" }}>
         <Field label="来源（领先方）">
           <Select
@@ -305,6 +307,9 @@ function CompareSection({ ws }: { ws: Workspace }) {
       {!result && !busy && !error && (
         <p className="k-muted k-small">选择两个分支后开始对比。</p>
       )}
-    </Card>
+      <div className="k-dialog-actions">
+        <Button onClick={onClose}>关闭</Button>
+      </div>
+    </Dialog>
   );
 }

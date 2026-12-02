@@ -20,8 +20,8 @@ import { DiscussionPanel, type DiscussionForm } from "./projects/DiscussionPanel
 import { ProjectWorkflowsPanel } from "./WorkflowsView";
 
 /**
- * 项目视图：列表页（DataTable＋新建/导入）→ 工作区页
- * （顶栏 Card＋Tabs：文件 / 更改 / 历史 / 分支 / PR / 讨论 / 工作流）。
+ * 项目视图：列表页（满高内滚 DataTable＋新建/导入）→ 工作区页
+ * （固定顶栏＋Tabs＋满高面板：文件 / 更改 / 历史 / 分支 / PR / 讨论 / 工作流）。
  * 草稿与编辑器共用 localStorage 分桶存储；跨面板状态与代际守卫集中在这里。
  */
 export function ProjectsView({
@@ -411,40 +411,45 @@ export function ProjectsView({
   ];
 
   return (
-    <div className="k-stack">
+    <div className="k-view">
       <ProjectTopbar ws={ws} actions={actions} busy={locks.project} onBack={() => void backToList()} />
-      <Tabs items={tabItems} value={tab} onChange={setTab} label="项目工作区" />
-      {tab === "files" && <FilePane ws={ws} commitBusy={locks.commit} />}
-      {tab === "changes" && <CommitPanel ws={ws} commitBusy={locks.commit} />}
-      {tab === "history" && (
-        <HistoryPanel ws={ws} loadMoreBusy={locks.loadMore} revertBusy={locks.revert} />
-      )}
-      {tab === "branches" && <BranchPanel key={selected.id} ws={ws} branchBusy={locks.branch} />}
-      {tab === "prs" && (
-        <PrPanel
-          key={selected.id}
-          ws={ws}
-          form={prForm}
-          setForm={setPrForm}
-          createBusy={locks.prCreate}
-          commentBusy={locks.prComment}
-          actionBusy={locks.prAction}
-        />
-      )}
-      {tab === "discussions" && (
-        <DiscussionPanel
-          key={selected.id}
-          ws={ws}
-          form={discussionForm}
-          setForm={setDiscussionForm}
-          createBusy={locks.discussionCreate}
-          commentBusy={locks.discussionComment}
-          actionBusy={locks.discussionAction}
-        />
-      )}
-      {tab === "workflows" && isAdmin && (
-        <ProjectWorkflowsPanel key={selected.id} projectId={selected.id} projectSlug={selected.slug} />
-      )}
+      {/* Tabs 固定顶部；面板区满高，各面板内部滚动，页面零滚动。 */}
+      <div style={{ flex: "none" }}>
+        <Tabs items={tabItems} value={tab} onChange={setTab} label="项目工作区" />
+      </div>
+      <div className="k-panes">
+        {tab === "files" && <FilePane ws={ws} commitBusy={locks.commit} />}
+        {tab === "changes" && <CommitPanel ws={ws} commitBusy={locks.commit} />}
+        {tab === "history" && (
+          <HistoryPanel ws={ws} loadMoreBusy={locks.loadMore} revertBusy={locks.revert} />
+        )}
+        {tab === "branches" && <BranchPanel key={selected.id} ws={ws} branchBusy={locks.branch} />}
+        {tab === "prs" && (
+          <PrPanel
+            key={selected.id}
+            ws={ws}
+            form={prForm}
+            setForm={setPrForm}
+            createBusy={locks.prCreate}
+            commentBusy={locks.prComment}
+            actionBusy={locks.prAction}
+          />
+        )}
+        {tab === "discussions" && (
+          <DiscussionPanel
+            key={selected.id}
+            ws={ws}
+            form={discussionForm}
+            setForm={setDiscussionForm}
+            createBusy={locks.discussionCreate}
+            commentBusy={locks.discussionComment}
+            actionBusy={locks.discussionAction}
+          />
+        )}
+        {tab === "workflows" && isAdmin && (
+          <ProjectWorkflowsPanel key={selected.id} projectId={selected.id} projectSlug={selected.slug} />
+        )}
+      </div>
     </div>
   );
 }

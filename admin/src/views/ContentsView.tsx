@@ -5,6 +5,7 @@ import { useResource } from "@shared/hooks/useResource";
 import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { useToast } from "@shared/ui/Toast";
 import { Tabs } from "@shared/ui/Tabs";
+import { Dialog } from "@shared/ui/Dialog";
 import { useSaveShortcut } from "../hooks/useSaveShortcut";
 import { supportsPreview } from "./contents/helpers";
 import { useEditorSession } from "./contents/useEditorSession";
@@ -24,9 +25,10 @@ const PANES: { key: Pane; label: string }[] = [
 ];
 
 /**
- * 内容视图：左内容树 + 中编辑器（含版本历史与全站清单）+ 右实时预览。
- * 窄屏（<=860px）用选项卡在三块之间切换；编辑会话的守卫与代际语义
- * 全部集中在 useEditorSession。
+ * 内容视图：零页面滚动的满高工作区。
+ * 宽屏三栏（树 / 编辑 / 预览），<=1100px 预览收进 Dialog，
+ * <=860px 用选项卡在三块之间切换；全站清单与版本历史走 Dialog 内滚。
+ * 编辑会话的守卫与代际语义全部集中在 useEditorSession。
  */
 export function ContentsView({
   initialPageId,
@@ -40,8 +42,13 @@ export function ContentsView({
   const list = useResource(() => api.contentSummaries().then((result) => result.items));
   const session = useEditorSession(list.refresh);
   const narrow = useMediaQuery("(max-width: 860px)");
+  const medium = useMediaQuery("(max-width: 1100px)");
   const [pane, setPane] = useState<Pane>("edit");
   const [previewOn, setPreviewOn] = useState(true);
+  // 中屏预览走 Dialog；清单 / 历史在所有宽度都走 Dialog。
+  const [previewDialog, setPreviewDialog] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   // 预览滚动同步需要 CodeMirror 的滚动容器，视图实例在编辑器与预览之间流转。
   const [editorView, setEditorView] = useState<EditorView | null>(null);
 
@@ -66,6 +73,13 @@ export function ContentsView({
 
   const items = list.data ?? [];
   const previewSupported = supportsPreview(session.format);
+  // 只有宽屏才让预览占第三栏；中屏 Dialog、窄屏选项卡。
+  const previewColumn = !medium && previewOn && previewSupported;
+
+  // 格式切到不支持预览时收起中屏预览 Dialog，避免按钮状态与窗口不一致。
+  useEffect(() => {
+    if (!previewSupported) setPreviewDialog(false);
+  }, [previewSupported]);
 
   function editFromTree(item: ContentSummary) {
     void session.edit(item);
@@ -81,74 +95,127 @@ export function ContentsView({
       onRetry={list.retry}
       activeId={session.contentId}
       onEdit={editFromTree}
+      onOpenList={() => setListOpen(true)}
     />
   );
 
   const editor = (
-    <div className="k-stack">
-      <EditorPane
-        slug={session.slug}
-        format={session.format}
-        body={session.body}
-        head={session.head}
-        published={session.published}
-        message={session.message}
-        contentLoading={session.contentLoading}
-        busy={session.busy}
-        dirty={session.dirty}
-        previewSupported={previewSupported}
-        previewOn={previewOn}
-        showPreviewToggle={!narrow}
-        onSlugChange={session.setSlug}
-        onFormatChange={session.changeFormat}
-        onBodyChange={session.setBody}
-        onHeadChange={session.setHead}
-        onPublishedChange={session.setPublished}
-        onMessageChange={session.setMessage}
-        onPreviewToggle={() => setPreviewOn((value) => !value)}
-        onReset={() => void session.resetEditor()}
-        onSave={() => void session.save()}
-        onViewReady={setEditorView}
-      />
-      <HistoryPane
-        contentId={session.contentId}
-        refreshKey={session.historyKey}
-        beforeRevert={session.discardOk}
-        onReverted={session.handleReverted}
-      />
-      <ListPane
-        items={items}
-        loading={list.loading}
-        error={list.error}
-        onRetry={list.retry}
-        onEdit={(item) => void session.edit(item)}
-        onRemove={(id, label) => void session.remove(id, label)}
-      />
-    </div>
+    <EditorPane
+      slug={session.slug}
+      format={session.format}
+      body={session.body}
+      head={session.head}
+      published={session.published}
+      message={session.message}
+      contentLoading={session.contentLoading}
+      busy={session.busy}
+      dirty={session.dirty}
+      previewSupported={previewSupported}
+      previewOn={medium ? previewDialog : previewOn}
+      showPreviewToggle={!narrow}
+      onSlugChange={session.setSlug}
+      onFormatChange={session.changeFormat}
+      onBodyChange={session.setBody}
+      onHeadChange={session.setHead}
+      onPublishedChange={session.setPublished}
+      onMessageChange={session.setMessage}
+      onPreviewToggle={() =>
+        medium ? setPreviewDialog((value) => !value) : setPreviewOn((value) => !value)
+      }
+      onOpenHistory={() => setHistoryOpen(true)}
+      onReset={() => void session.resetEditor()}
+      onSave={() => void session.save()}
+      onViewReady={setEditorView}
+    />
   );
 
   const preview = (
-    <PreviewPane body={session.body} format={session.format} editorView={editorView} />
+    <PreviewPane
+      body={session.body}
+      format={session.format}
+      editorView={editorView}
+      onClose={previewColumn ? () => setPreviewOn(false) : undefined}
+    />
+  );
+
+  // Dialog 关闭时子面板不挂载：请求与在途动作随卸载被代际守卫作废。
+  const dialogs = (
+    <>
+      <Dialog open={listOpen} onClose={() => setListOpen(false)} label="全部内容" wide>
+        <div className="kc-dialog-fill">
+          <ListPane
+            items={items}
+            loading={list.loading}
+            error={list.error}
+            onRetry={list.retry}
+            onEdit={(item) => {
+              setListOpen(false);
+              editFromTree(item);
+            }}
+            onRemove={(id, label) => void session.remove(id, label)}
+            onClose={() => setListOpen(false)}
+          />
+        </div>
+      </Dialog>
+      <Dialog open={historyOpen} onClose={() => setHistoryOpen(false)} label="版本历史" wide>
+        <div className="kc-dialog-fill">
+          <HistoryPane
+            contentId={session.contentId}
+            refreshKey={session.historyKey}
+            beforeRevert={session.discardOk}
+            onReverted={session.handleReverted}
+            onClose={() => setHistoryOpen(false)}
+          />
+        </div>
+      </Dialog>
+      {medium && !narrow && (
+        <Dialog
+          open={previewDialog && previewSupported}
+          onClose={() => setPreviewDialog(false)}
+          label="实时预览"
+          wide
+        >
+          <div className="kc-dialog-fill">
+            <PreviewPane
+              body={session.body}
+              format={session.format}
+              editorView={editorView}
+              onClose={() => setPreviewDialog(false)}
+            />
+          </div>
+        </Dialog>
+      )}
+    </>
   );
 
   if (narrow) {
     return (
-      <div className="k-stack">
-        <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
-        <div role="tabpanel" aria-label={PANES.find((item) => item.key === pane)?.label}>
+      <div className="k-view">
+        <div className="k-view-bar">
+          <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
+        </div>
+        <div
+          role="tabpanel"
+          className="k-panes"
+          aria-label={PANES.find((item) => item.key === pane)?.label}
+        >
           {pane === "tree" && tree}
           {pane === "edit" && editor}
           {pane === "preview" && preview}
         </div>
+        {dialogs}
       </div>
     );
   }
 
   return (
-    <div className={previewOn && previewSupported ? "kc-layout kc-with-preview" : "kc-layout"}>
-      <div className="kc-tree-col">{tree}</div>
-      {editor}
-      {previewOn && previewSupported && <div className="kc-preview-col">{preview}</div>}
+    <div className="k-view">
+      <div className={previewColumn ? "k-split-3" : "k-split-3 kc-cols-2"}>
+        {tree}
+        {editor}
+        {previewColumn && preview}
+      </div>
+      {dialogs}
     </div>
   );
 }

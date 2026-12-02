@@ -6,7 +6,7 @@ import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { Button, Checkbox, Field, Input, Select } from "@shared/ui/controls";
-import { Badge, Card, Section } from "@shared/ui/surfaces";
+import { Badge } from "@shared/ui/surfaces";
 
 const SERVICES = [
   ["all", "全部服务"],
@@ -140,64 +140,57 @@ export function LogsView() {
   ];
 
   return (
-    <div className="k-stack">
-      <Section title="筛选">
-        <Card>
-          <form className="k-row" onSubmit={submit}>
-            <Field label="日志来源">
-              <Select value={service} onChange={(event) => setService(event.target.value)}>
-                {SERVICES.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-              </Select>
-            </Field>
-            <Field label="级别">
-              <Select value={level} onChange={(event) => setLevel(event.target.value)}>
-                {LEVELS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-              </Select>
-            </Field>
-            <Field label="时间范围">
-              <Select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
-                <option value={1}>最近 1 小时</option>
-                <option value={24}>最近 24 小时</option>
-                <option value={168}>最近 7 天</option>
-              </Select>
-            </Field>
-            <div className="k-grow" style={{ minWidth: 180 }}>
-              <Field label="关键词">
-                <Input
-                  value={keyword}
-                  maxLength={100}
-                  onChange={(event) => setKeyword(event.target.value)}
-                  placeholder="服务名、请求 ID 或日志内容"
-                />
-              </Field>
-            </div>
-            <Button variant="primary" type="submit" disabled={loading}>
-              {loading ? "查询中…" : "查询"}
-            </Button>
-          </form>
-          <div className="k-spread">
-            <div className="k-row">
-              <Checkbox
-                label="每 15 秒刷新"
-                checked={autoRefresh}
-                onChange={(event) => setAutoRefresh(event.target.checked)}
-              />
-              <span className="k-small k-faint">
-                {result ? `${result.items.length} 条 · 最多显示 500 条` : "正在加载…"}
-              </span>
-            </div>
-            <div className="k-row-tight">
-              <Button size="sm" onClick={() => logs.refresh()} disabled={loading}>刷新</Button>
-              <Button size="sm" onClick={exportLogs} disabled={!result || result.items.length === 0}>
-                导出筛选结果
-              </Button>
-            </div>
-          </div>
-          {result?.retention_hint && (
-            <p className="k-xs k-faint">保留策略：{result.retention_hint}</p>
-          )}
-        </Card>
-      </Section>
+    <div className="k-view">
+      <form className="k-view-bar" onSubmit={submit}>
+        <Field label="日志来源">
+          <Select value={service} onChange={(event) => setService(event.target.value)}>
+            {SERVICES.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </Select>
+        </Field>
+        <Field label="级别">
+          <Select value={level} onChange={(event) => setLevel(event.target.value)}>
+            {LEVELS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </Select>
+        </Field>
+        <Field label="时间范围">
+          <Select value={hours} onChange={(event) => setHours(Number(event.target.value))}>
+            <option value={1}>最近 1 小时</option>
+            <option value={24}>最近 24 小时</option>
+            <option value={168}>最近 7 天</option>
+          </Select>
+        </Field>
+        <div className="k-grow" style={{ minWidth: 180 }}>
+          <Field label="关键词">
+            <Input
+              value={keyword}
+              maxLength={100}
+              onChange={(event) => setKeyword(event.target.value)}
+              placeholder="服务名、请求 ID 或日志内容"
+            />
+          </Field>
+        </div>
+        <Button variant="primary" type="submit" disabled={loading}>
+          {loading ? "查询中…" : "查询"}
+        </Button>
+      </form>
+      <div className="k-view-bar">
+        <Checkbox
+          label="每 15 秒刷新"
+          checked={autoRefresh}
+          onChange={(event) => setAutoRefresh(event.target.checked)}
+        />
+        <span className="k-small k-faint">
+          {result ? `${result.items.length} 条 · 最多显示 500 条` : "正在加载…"}
+        </span>
+        {result?.retention_hint && (
+          <span className="k-xs k-faint">保留策略：{result.retention_hint}</span>
+        )}
+        <span className="k-grow" />
+        <Button size="sm" onClick={() => logs.refresh()} disabled={loading}>刷新</Button>
+        <Button size="sm" onClick={exportLogs} disabled={!result || result.items.length === 0}>
+          导出筛选结果
+        </Button>
+      </div>
       {logs.error && <ErrorState message={logs.error} onRetry={logs.retry} />}
       <DataTable
         columns={columns}

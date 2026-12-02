@@ -8,16 +8,18 @@ import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { Button, Field, Input, Textarea } from "@shared/ui/controls";
 import { Badge, Card, Section } from "@shared/ui/surfaces";
+import { Dialog } from "@shared/ui/Dialog";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "从未使用";
 }
 
-/** SSH 公钥管理：独立视图与个人资料页共用。 */
-export function SshKeysView() {
+/** SSH 公钥管理：独立视图满高表内滚；embedded 时随个人资料页的滚动列排版。 */
+export function SshKeysView({ embedded = false }: { embedded?: boolean }) {
   const keys = useResource<GitSshKey[]>(() => api.sshKeys().then((result) => result.items));
   const [name, setName] = useState("");
   const [publicKey, setPublicKey] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
   const toast = useToast();
   const { busy, run } = useBusy();
   const confirm = useConfirm();
@@ -30,6 +32,7 @@ export function SshKeysView() {
         await api.createSshKey(name.trim(), publicKey.trim());
         setName("");
         setPublicKey("");
+        setAddOpen(false);
         toast("公钥已添加，可以用 SSH 推送或拉取仓库", "ok");
         keys.refresh();
       } catch (e) {
@@ -103,46 +106,77 @@ export function SshKeysView() {
     },
   ];
 
+  const hint = (
+    <p className="k-small k-muted">
+      用于 <code>git clone {sshCloneTemplate()}</code>。私钥只留在你的电脑，服务端只保存公钥和指纹。
+    </p>
+  );
+  const addForm = (
+    <form className="k-stack" onSubmit={(e) => void add(e)}>
+      <Field label="名称">
+        <Input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="例如 MacBook 或 工作电脑"
+          required
+          maxLength={100}
+        />
+      </Field>
+      <Field label="OpenSSH 公钥" hint={<>只接受一行 OpenSSH 公钥，不要粘贴 <code>id_ed25519</code> 私钥。</>}>
+        <Textarea
+          value={publicKey}
+          onChange={(e) => setPublicKey(e.target.value)}
+          placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... 你的备注"
+          rows={4}
+          required
+        />
+      </Field>
+      <div className="k-row">
+        <Button variant="primary" type="submit" disabled={busy || !name.trim() || !publicKey.trim()}>
+          {busy ? "添加中…" : "添加公钥"}
+        </Button>
+      </div>
+    </form>
+  );
+  const table = (
+    <DataTable
+      columns={columns}
+      rows={items}
+      rowKey={(k) => k.id}
+      loading={keys.loading}
+      empty="还没有登记公钥。"
+    />
+  );
+
+  if (embedded) {
+    return (
+      <Section title="SSH 公钥" extra={<Badge>{items.length}</Badge>}>
+        {keys.error && <ErrorState message={keys.error} onRetry={keys.retry} />}
+        <Card>
+          {hint}
+          {addForm}
+        </Card>
+        {table}
+      </Section>
+    );
+  }
+
   return (
-    <Section title="SSH 公钥" extra={<Badge>{items.length}</Badge>}>
+    <div className="k-view">
+      <div className="k-view-bar">
+        <h2 style={{ fontSize: "var(--k-font-lg)" }}>SSH 公钥</h2>
+        <Badge>{items.length}</Badge>
+        <span className="k-grow" />
+        <Button variant="primary" onClick={() => setAddOpen(true)}>添加公钥</Button>
+      </div>
+      <div className="k-view-bar">{hint}</div>
       {keys.error && <ErrorState message={keys.error} onRetry={keys.retry} />}
-      <Card>
-        <p className="k-small k-muted">
-          用于 <code>git clone {sshCloneTemplate()}</code>。私钥只留在你的电脑，服务端只保存公钥和指纹。
-        </p>
-        <form className="k-stack" onSubmit={(e) => void add(e)}>
-          <Field label="名称">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="例如 MacBook 或 工作电脑"
-              required
-              maxLength={100}
-            />
-          </Field>
-          <Field label="OpenSSH 公钥" hint={<>只接受一行 OpenSSH 公钥，不要粘贴 <code>id_ed25519</code> 私钥。</>}>
-            <Textarea
-              value={publicKey}
-              onChange={(e) => setPublicKey(e.target.value)}
-              placeholder="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... 你的备注"
-              rows={4}
-              required
-            />
-          </Field>
-          <div className="k-row">
-            <Button variant="primary" type="submit" disabled={busy || !name.trim() || !publicKey.trim()}>
-              {busy ? "添加中…" : "添加公钥"}
-            </Button>
-          </div>
-        </form>
-      </Card>
-      <DataTable
-        columns={columns}
-        rows={items}
-        rowKey={(k) => k.id}
-        loading={keys.loading}
-        empty="还没有登记公钥。"
-      />
-    </Section>
+      {table}
+      <Dialog open={addOpen} onClose={() => setAddOpen(false)} label="添加 SSH 公钥" wide>
+        <h3 className="k-dialog-title">添加 SSH 公钥</h3>
+        {hint}
+        {addForm}
+      </Dialog>
+    </div>
   );
 }

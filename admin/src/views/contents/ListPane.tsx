@@ -1,5 +1,5 @@
 import { editorPath, type ContentSummary } from "../../api";
-import { Badge, Card, Section } from "@shared/ui/surfaces";
+import { Badge } from "@shared/ui/surfaces";
 import { Button } from "@shared/ui/controls";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { ErrorState } from "@shared/ui/States";
@@ -12,10 +12,11 @@ type Props = {
   onRetry: () => void;
   onEdit: (item: ContentSummary) => void;
   onRemove: (id: string, label: string) => void;
+  onClose: () => void;
 };
 
-/** 编辑区下方的全站内容清单：编辑 / 删除入口；主页不可删除。 */
-export function ListPane({ items, loading, error, onRetry, onEdit, onRemove }: Props) {
+/** 全站内容清单（Dialog 内满高 pane）：DataTable 内滚 + sticky 表头；主页不可删除。 */
+export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onClose }: Props) {
   const columns: Column<ContentSummary>[] = [
     {
       key: "path",
@@ -57,29 +58,31 @@ export function ListPane({ items, loading, error, onRetry, onEdit, onRemove }: P
   ];
 
   return (
-    <Card>
-      <Section
-        title={`全部内容（${items.length}）`}
-        extra={
-          error && items.length > 0 ? (
+    <section className="k-pane kc-fill">
+      <div className="k-pane-bar k-spread">
+        <strong>全部内容（{items.length}）</strong>
+        <div className="k-row-tight">
+          {error && items.length > 0 && (
             <Button size="sm" onClick={onRetry}>
               刷新
             </Button>
-          ) : undefined
-        }
-      >
-        {error && items.length === 0 ? (
-          <ErrorState message={error} onRetry={onRetry} />
-        ) : (
-          <DataTable
-            columns={columns}
-            rows={items}
-            rowKey={(item) => item.id}
-            loading={loading}
-            empty="还没有内容：在上方编辑器填写路径与正文即可创建第一篇。"
-          />
-        )}
-      </Section>
-    </Card>
+          )}
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            关闭
+          </Button>
+        </div>
+      </div>
+      {error && items.length === 0 ? (
+        <ErrorState message={error} onRetry={onRetry} />
+      ) : (
+        <DataTable
+          columns={columns}
+          rows={items}
+          rowKey={(item) => item.id}
+          loading={loading}
+          empty="还没有内容：在编辑器填写路径与正文即可创建第一篇。"
+        />
+      )}
+    </section>
   );
 }

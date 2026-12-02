@@ -1,25 +1,32 @@
-/* 内容视图专用布局（kc- 前缀，基于 k- 设计系统 token）。 */
+/* 内容视图专用布局（kc- 前缀，基于 k- 设计系统 token）。
+   零页面滚动：视图满高（k-view / k-split-3），滚动只发生在面板内部。 */
 
-.kc-layout {
-  display: grid;
-  grid-template-columns: 252px minmax(0, 1fr);
-  gap: var(--k-space-4);
-  align-items: start;
+/* 三栏 pane 的满高卡片外观（k-pane 提供 flex column + min-height:0）。 */
+.kc-pane-card {
+  background: var(--k-surface);
+  border: 1px solid var(--k-border);
+  border-radius: var(--k-r-md);
+  padding: var(--k-space-3);
+  box-shadow: var(--k-shadow-1);
 }
-.kc-layout.kc-with-preview {
-  grid-template-columns: 252px minmax(0, 1fr) minmax(300px, 400px);
+/* 在 flex 父容器（tabpanel / Dialog 填充层）里占满剩余高度。 */
+.kc-fill { flex: 1; min-height: 0; }
+
+/* 宽屏预览关闭时退回两栏（树 + 编辑）。 */
+.k-split-3.kc-cols-2 {
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
 }
-.kc-tree-col {
-  position: sticky;
-  top: var(--k-space-4);
-  max-height: calc(100dvh - var(--k-space-6));
-  overflow: auto;
-  min-width: 0;
+
+/* Dialog 内的定高填充层：面板内滚，不产生页面级滚动。 */
+.kc-dialog-fill {
+  height: min(76dvh, 760px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-.kc-preview-col {
-  position: sticky;
-  top: var(--k-space-4);
-  min-width: 0;
+.k-dialog:has(> .kc-dialog-fill) {
+  width: min(920px, 100%);
+  overflow: hidden;
 }
 
 /* 内容树 */
@@ -50,14 +57,19 @@
   border-radius: 2px;
 }
 
-/* 吸顶保存条：贴在编辑器卡片顶部，滚动时始终可见。 */
+/* 编辑 pane 中部：hint / head 折叠不伸缩，编辑器占满剩余高度；
+   head 展开过高时整段在 pane 内滚动。 */
+.kc-edit-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-2);
+}
+.kc-edit-body > details { flex: none; }
+
+/* 保存条：固定在编辑 pane 底部（flex 布局，不再 sticky），任何滚动位置可见。 */
 .kc-savebar {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  background: var(--k-surface);
-  padding: var(--k-space-2) 0;
-  border-bottom: 1px solid var(--k-border);
+  border-top: 1px solid var(--k-border);
+  padding-top: var(--k-space-2);
 }
 
 /* CodeEditor 内部仍引用旧变量名；在容器作用域映射到新 token。 */
@@ -68,10 +80,16 @@
   --accent: var(--k-accent);
   --muted: var(--k-muted);
   --border: var(--k-border);
+  flex: 1;
+  min-height: 240px;
   border: 1px solid var(--k-border);
   border-radius: var(--k-r-sm);
   overflow: hidden;
 }
+/* CodeMirror 撑满容器：滚动发生在 .cm-scroller 内部（覆盖组件主题的 58vh 上限）。 */
+.kc-editor .code-editor { height: 100%; }
+.kc-editor .cm-editor { height: 100%; }
+.kc-editor .cm-editor .cm-scroller { max-height: none; }
 
 .kc-head summary,
 .kc-hint summary {
@@ -85,15 +103,24 @@
   margin-bottom: var(--k-space-2);
 }
 
+/* 预览：iframe 撑满 pane 剩余高度，内容滚动发生在 iframe 内部。 */
+.kc-preview-body { overflow: hidden; }
 .kc-preview-frame {
   display: block;
   width: 100%;
-  height: calc(100dvh - 220px);
-  min-height: 420px;
+  height: 100%;
   border: 1px solid var(--k-border);
   border-radius: var(--k-r-sm);
   background: #fff;
 }
+
+/* 版本历史（Dialog 内）：列表表格内滚，diff / 快照 / blame 超出时 pane 内滚。 */
+.kc-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-space-2);
+}
+.kc-history-body > .k-stack { flex: none; }
 
 /* 版本历史：diff / 快照 / blame */
 .kc-pre {
@@ -114,19 +141,3 @@
 .kc-diff-del { color: var(--k-danger); }
 .kc-diff-hunk { color: var(--k-accent); font-weight: 600; }
 .kc-diff-head { color: var(--k-faint); }
-
-@media (max-width: 860px) {
-  .kc-layout,
-  .kc-layout.kc-with-preview {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .kc-tree-col,
-  .kc-preview-col {
-    position: static;
-    max-height: none;
-  }
-  .kc-preview-frame {
-    height: 68dvh;
-    min-height: 320px;
-  }
-}

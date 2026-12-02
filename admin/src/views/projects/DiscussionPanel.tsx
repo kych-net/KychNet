@@ -199,9 +199,10 @@ export function DiscussionPanel({
   const closed = detail?.closed_at != null;
 
   return (
-    <div className="k-stack">
-      <div className="k-spread">
+    <div className="k-pane">
+      <div className="k-view-bar">
         <strong>讨论</strong>
+        <span className="k-grow" />
         <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
           + 新建讨论
         </Button>

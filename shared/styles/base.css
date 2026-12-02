@@ -29,7 +29,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
 .k-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 应用壳：侧栏 + 主区；窄屏侧栏收为底部 tab bar。 */
-.k-shell { display: grid; grid-template-columns: var(--k-sidebar-w) minmax(0, 1fr); min-height: 100dvh; }
+.k-shell { display: grid; grid-template-columns: var(--k-sidebar-w) minmax(0, 1fr); height: 100dvh; overflow: hidden; }
 .k-sidebar {
   position: sticky; top: 0; height: 100dvh;
   display: flex; flex-direction: column; gap: var(--k-space-2);
@@ -37,7 +37,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
   background: var(--k-surface);
   border-right: 1px solid var(--k-border);
 }
-.k-main { min-width: 0; padding: var(--k-space-5) var(--k-space-5) 96px; }
+.k-main { min-width: 0; min-height: 0; height: 100%; overflow: auto; padding: var(--k-space-4) var(--k-space-5); }
+.k-main-fill { overflow: hidden; display: flex; flex-direction: column; padding: var(--k-space-4) var(--k-space-5); }
 .k-page-head { display: grid; gap: var(--k-space-1); margin-bottom: var(--k-space-5); }
 .k-page-head h1 { font-size: var(--k-font-2xl); }
 .k-page-head p { color: var(--k-muted); font-size: var(--k-font-sm); }
@@ -55,5 +56,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
     z-index: 40;
   }
   .k-sidebar .k-sidebar-brand, .k-sidebar .k-sidebar-foot { display: none; }
-  .k-main { padding: var(--k-space-4) var(--k-space-3) 96px; }
+  .k-main { padding: var(--k-space-3) var(--k-space-3) 72px; }
+  .k-main-fill { padding: var(--k-space-3) var(--k-space-3) 72px; }
 }

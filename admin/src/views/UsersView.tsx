@@ -6,7 +6,7 @@ import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { Button } from "@shared/ui/controls";
-import { Badge, Section } from "@shared/ui/surfaces";
+import { Badge } from "@shared/ui/surfaces";
 
 export function UsersView() {
   const users = useResource<User[]>(() => api.users().then((result) => result.items));
@@ -68,17 +68,19 @@ export function UsersView() {
   ];
 
   return (
-    <div className="k-stack">
+    <div className="k-view">
+      <div className="k-view-bar">
+        <h2 style={{ fontSize: "var(--k-font-lg)" }}>账号列表</h2>
+        <Badge>{(users.data ?? []).length}</Badge>
+      </div>
       {users.error && <ErrorState message={users.error} onRetry={users.retry} />}
-      <Section title="账号列表">
-        <DataTable
-          columns={columns}
-          rows={users.data ?? []}
-          rowKey={(u) => u.id}
-          loading={users.loading}
-          empty="还没有其他用户。用户注册后会出现在这里，可在此启用或禁用账号。"
-        />
-      </Section>
+      <DataTable
+        columns={columns}
+        rows={users.data ?? []}
+        rowKey={(u) => u.id}
+        loading={users.loading}
+        empty="还没有其他用户。用户注册后会出现在这里，可在此启用或禁用账号。"
+      />
     </div>
   );
 }

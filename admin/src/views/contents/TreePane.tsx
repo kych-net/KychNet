@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { editorPath, sourcePath, type ContentSummary } from "../../api";
-import { Badge, Card, EmptyState, Skeleton } from "@shared/ui/surfaces";
+import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
 import { ErrorState } from "@shared/ui/States";
-import { Input } from "@shared/ui/controls";
+import { Button, Input } from "@shared/ui/controls";
 
 type FileNode = { name: string; content: ContentSummary };
 type Node = { dirs: Record<string, Node>; files: FileNode[] };
@@ -120,10 +120,12 @@ type Props = {
   onRetry: () => void;
   activeId: string | null;
   onEdit: (item: ContentSummary) => void;
+  /** 打开全站清单 Dialog（DataTable 内滚）。 */
+  onOpenList: () => void;
 };
 
-/** 左栏内容树：搜索过滤 + 目录折叠 + 当前编辑高亮；加载/失败/空三态。 */
-export function TreePane({ items, loading, error, onRetry, activeId, onEdit }: Props) {
+/** 左栏内容树 pane：搜索行固定 + 树列表内滚；加载/失败/空三态。 */
+export function TreePane({ items, loading, error, onRetry, activeId, onEdit, onOpenList }: Props) {
   const [rawQuery, setRawQuery] = useState("");
   const query = rawQuery.trim().toLowerCase();
   const searching = query.length > 0;
@@ -136,58 +138,69 @@ export function TreePane({ items, loading, error, onRetry, activeId, onEdit }: P
   const ctx: TreeCtx = { query, searching, activeId, onEdit };
 
   return (
-    <Card>
-      <div className="k-spread">
-        <strong>内容树</strong>
-        <Badge>{items.length}</Badge>
+    <section className="k-pane kc-pane-card kc-fill">
+      <div className="k-pane-bar k-spread">
+        <span className="k-row-tight">
+          <strong>内容树</strong>
+          <Badge>{items.length}</Badge>
+        </span>
+        <Button size="sm" variant="ghost" onClick={onOpenList}>
+          清单
+        </Button>
       </div>
-      <Input
-        type="search"
-        value={rawQuery}
-        placeholder="搜索文件名或路径…"
-        aria-label="搜索内容树"
-        onChange={(event) => setRawQuery(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            setRawQuery("");
-          }
-        }}
-      />
-      {loading && items.length === 0 ? (
-        <Skeleton rows={6} />
-      ) : error && items.length === 0 ? (
-        <ErrorState message={error} onRetry={onRetry} />
-      ) : items.length === 0 ? (
-        <EmptyState title="暂无内容" hint="在编辑器里填写路径与正文，保存后出现在这里。" />
-      ) : (
-        <>
-          {searching && (
-            <p className="k-xs k-faint" role="status">
-              {matchCount > 0 ? `找到 ${matchCount} 项` : "没有匹配的内容"}
-            </p>
-          )}
-          {searching && matchCount === 0 ? (
-            <p className="k-small k-muted">换个关键词试试，例如目录名或 index.md。</p>
-          ) : (
-            <ul className="kc-tree">
-              {Object.keys(root.dirs)
-                .sort()
-                .filter((name) => !searching || subtreeMatches(root.dirs[name], query))
-                .map((name) => (
-                  <DirNode key={name} name={name} node={root.dirs[name]} ctx={ctx} />
-                ))}
-              {root.files
-                .slice()
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .filter((file) => !searching || fileMatches(file, query))
-                .map((file) => (
-                  <FileItem key={file.content.id} file={file} ctx={ctx} />
-                ))}
-            </ul>
-          )}
-        </>
-      )}
-    </Card>
+      <div className="k-pane-bar">
+        <div className="k-grow">
+          <Input
+            type="search"
+            value={rawQuery}
+            placeholder="搜索文件名或路径…"
+            aria-label="搜索内容树"
+            onChange={(event) => setRawQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setRawQuery("");
+              }
+            }}
+          />
+        </div>
+      </div>
+      <div className="k-scroll k-scroll-y">
+        {loading && items.length === 0 ? (
+          <Skeleton rows={6} />
+        ) : error && items.length === 0 ? (
+          <ErrorState message={error} onRetry={onRetry} />
+        ) : items.length === 0 ? (
+          <EmptyState title="暂无内容" hint="在编辑器里填写路径与正文，保存后出现在这里。" />
+        ) : (
+          <>
+            {searching && (
+              <p className="k-xs k-faint" role="status">
+                {matchCount > 0 ? `找到 ${matchCount} 项` : "没有匹配的内容"}
+              </p>
+            )}
+            {searching && matchCount === 0 ? (
+              <p className="k-small k-muted">换个关键词试试，例如目录名或 index.md。</p>
+            ) : (
+              <ul className="kc-tree">
+                {Object.keys(root.dirs)
+                  .sort()
+                  .filter((name) => !searching || subtreeMatches(root.dirs[name], query))
+                  .map((name) => (
+                    <DirNode key={name} name={name} node={root.dirs[name]} ctx={ctx} />
+                  ))}
+                {root.files
+                  .slice()
+                  .sort((a, b) => a.name.localeCompare(b.name))
+                  .filter((file) => !searching || fileMatches(file, query))
+                  .map((file) => (
+                    <FileItem key={file.content.id} file={file} ctx={ctx} />
+                  ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </section>
   );
 }

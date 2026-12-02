@@ -4,8 +4,8 @@ import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
 import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { normalizeChange, type LocalChange } from "@shared/lib/drafts";
-import { Button, Select } from "@shared/ui/controls";
-import { Badge, Card, EmptyState, Skeleton } from "@shared/ui/surfaces";
+import { Button, Input, Select } from "@shared/ui/controls";
+import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
 import { EDITOR_FONT_SIZES, useEditorFontSize } from "../../hooks/useEditorFontSize";
 import { useSaveShortcut } from "../../hooks/useSaveShortcut";
 import { useCommitProject } from "./CommitPanel";
@@ -59,12 +59,13 @@ function joinPath(dir: string, name: string): string {
   return dir ? `${dir}/${clean}` : clean;
 }
 
-/** 文件页：目录树 Card＋编辑器 Card＋吸底提交条；窄屏单列堆叠。 */
+/** 文件页：k-split 左树内滚＋右编辑内滚；提交条固定在编辑 pane 底部。 */
 export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLock }) {
   const confirm = useConfirm();
   const promptText = usePrompt();
   const toast = useToast();
-  const narrow = useMediaQuery("(max-width: 960px)");
+  // 与 k-split 的单列断点一致：窄屏不并排 SVG 预览。
+  const narrow = useMediaQuery("(max-width: 860px)");
   const { commitProject } = useCommitProject(ws, commitBusy);
   const { file, draftPath, content, changes } = ws;
   const pendingCount = Object.keys(changes).length;
@@ -196,198 +197,187 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
   const isSvg = currentFormat === "svg";
   const showPreview = isSvg && ws.svgPreviewOn && !narrow;
 
-  const treeCard = (
-    <Card>
-      <div className="k-spread">
-        <strong>目录</strong>
-        <Button size="sm" onClick={() => void newFile()}>
-          新建文件
-        </Button>
-      </div>
-      <div className="k-row-tight" style={{ flexWrap: "wrap" }}>
-        <Button size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, "")}>
-          根目录
-        </Button>
-        {crumbs.map((crumb, index) => {
-          const path = crumbs.slice(0, index + 1).join("/");
-          return (
-            <Button key={path} size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, path)}>
-              / {crumb}
-            </Button>
-          );
-        })}
-      </div>
-      {ws.treeLoading && ws.items.length === 0 ? (
-        <Skeleton rows={5} />
-      ) : (
-        <div className="k-stack" style={{ gap: 2 }}>
-          {ws.items.map((item) => (
-            <button
-              key={item.path}
-              type="button"
-              className={`k-nav-item${file?.path === item.path ? " k-nav-item-active" : ""}`}
-              onClick={() =>
-                item.is_dir ? void ws.loadTree(ws.project, ws.branch, item.path) : void ws.openFile(item.path)
-              }
-            >
-              <span aria-hidden="true">{item.is_dir ? "▸" : "·"}</span>
-              <span className="k-truncate">{item.name}</span>
-              {!item.is_dir && (
-                <small className="k-faint k-xs" style={{ marginLeft: "auto" }}>
-                  {item.size} B
-                </small>
-              )}
-            </button>
-          ))}
-          {ws.items.length === 0 && <p className="k-muted k-small">空目录</p>}
-        </div>
-      )}
-    </Card>
-  );
-
-  const editorCard = (
-    <Card>
-      {draftPath ? (
-        <>
-          <div className="k-spread">
-            <span className="k-row-tight" style={{ minWidth: 0 }}>
-              <code className="k-small k-truncate">{draftPath}</code>
-              {Object.prototype.hasOwnProperty.call(changes, draftPath) && (
-                <Badge tone="warn">待提交</Badge>
-              )}
-            </span>
-            <span className="k-row-tight k-xs k-muted">
-              {currentFormat} · {content.length} 字符
-              <Select
-                value={fontSize}
-                onChange={(event) => changeFontSize(Number(event.target.value))}
-                aria-label="编辑器字号"
-                title="编辑器字号"
-                style={{ width: "auto", padding: "2px 6px", fontSize: "var(--k-font-sm)" }}
-              >
-                {EDITOR_FONT_SIZES.map((size) => (
-                  <option key={size} value={size}>{size}px</option>
-                ))}
-              </Select>
-              {isSvg && (
-                <Button size="sm" variant="ghost" onClick={() => ws.setSvgPreviewOn((value) => !value)}>
-                  {ws.svgPreviewOn ? "隐藏预览" : "预览"}
-                </Button>
-              )}
-            </span>
-          </div>
-          <div
-            style={
-              showPreview
-                ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "var(--k-space-3)" }
-                : undefined
-            }
-          >
-            <div style={{ minWidth: 0 }}>
-              <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
-            </div>
-            {isSvg && ws.svgPreviewOn && (
-              <div style={{ minWidth: 0 }}>
-                <div className="k-xs k-muted" style={{ marginBottom: 4 }}>
-                  SVG 预览
-                </div>
-                <iframe
-                  title="SVG 预览"
-                  sandbox=""
-                  srcDoc={svgPreviewDocument(content)}
-                  style={{
-                    width: "100%",
-                    height: 420,
-                    border: "1px solid var(--k-border)",
-                    borderRadius: "var(--k-r-md)",
-                    background: "#fff",
-                  }}
-                />
-              </div>
-            )}
-          </div>
-          <div className="k-row">
-            {file && (
-              <>
-                <Button size="sm" onClick={() => void renameFile()}>
-                  重命名
-                </Button>
-                <Button size="sm" onClick={() => void removeFile()}>
-                  标记删除
-                </Button>
-              </>
-            )}
-            <Button size="sm" variant="ghost" onClick={ws.closeEditor}>
-              关闭
-            </Button>
-            <span className="k-muted k-small">修改会存入本机草稿，在「更改」页或下方提交条统一提交。</span>
-          </div>
-        </>
-      ) : (
-        <EmptyState
-          title="选择一个文件"
-          hint="从目录树打开文件，或新建一个文件开始编辑。"
-          action={
-            <Button size="sm" onClick={() => void newFile()}>
-              新建文件
-            </Button>
-          }
-        />
-      )}
-    </Card>
-  );
-
   return (
-    <div className="k-stack">
-      {narrow ? (
-        <>
-          {treeCard}
-          {editorCard}
-        </>
-      ) : (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "minmax(220px, 280px) minmax(0, 1fr)",
-            gap: "var(--k-space-4)",
-            alignItems: "start",
-          }}
-        >
-          {treeCard}
-          {editorCard}
+    <div className="k-split">
+      {/* 左树：导航固定，文件列表内滚。 */}
+      <div className="k-pane">
+        <div className="k-pane-bar">
+          <strong>目录</strong>
+          <span className="k-grow" />
+          <Button size="sm" onClick={() => void newFile()}>
+            新建文件
+          </Button>
         </div>
-      )}
-      {/* 吸底提交条：dirty Badge＋提交按钮，滚动编辑长文件时始终可见。 */}
-      <div style={{ position: "sticky", bottom: "var(--k-space-3)", zIndex: 5 }}>
-        <Card>
-          <div className="k-spread">
-            <span className="k-row-tight">
-              {pendingCount > 0 ? (
-                <Badge tone="warn">{pendingCount} 个文件待提交</Badge>
-              ) : (
-                <Badge>没有待提交的更改</Badge>
-              )}
-              <span className="k-muted k-small">
-                提交到 <code>{ws.branch}</code>
-              </span>
-            </span>
-            <span className="k-row-tight">
-              {pendingCount > 0 && (
-                <Button size="sm" variant="ghost" onClick={() => ws.gotoTab("changes")}>
-                  更改明细
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => void commitProject()}
-                disabled={commitBusy.busy || pendingCount === 0}
-              >
-                {commitBusy.busy ? "提交中…" : `提交 ${pendingCount > 0 ? `${pendingCount} 个文件` : ""}`}
+        <div className="k-pane-bar">
+          <Button size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, "")}>
+            根目录
+          </Button>
+          {crumbs.map((crumb, index) => {
+            const path = crumbs.slice(0, index + 1).join("/");
+            return (
+              <Button key={path} size="sm" variant="ghost" onClick={() => void ws.loadTree(ws.project, ws.branch, path)}>
+                / {crumb}
               </Button>
-            </span>
+            );
+          })}
+        </div>
+        <div className="k-scroll k-scroll-y">
+          {ws.treeLoading && ws.items.length === 0 ? (
+            <Skeleton rows={5} />
+          ) : (
+            <div className="k-stack" style={{ gap: 2 }}>
+              {ws.items.map((item) => (
+                <button
+                  key={item.path}
+                  type="button"
+                  className={`k-nav-item${file?.path === item.path ? " k-nav-item-active" : ""}`}
+                  onClick={() =>
+                    item.is_dir ? void ws.loadTree(ws.project, ws.branch, item.path) : void ws.openFile(item.path)
+                  }
+                >
+                  <span aria-hidden="true">{item.is_dir ? "▸" : "·"}</span>
+                  <span className="k-truncate">{item.name}</span>
+                  {!item.is_dir && (
+                    <small className="k-faint k-xs" style={{ marginLeft: "auto" }}>
+                      {item.size} B
+                    </small>
+                  )}
+                </button>
+              ))}
+              {ws.items.length === 0 && <p className="k-muted k-small">空目录</p>}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 右编辑：文件路径 / 操作固定顶部，编辑区内滚，提交条固定底部。 */}
+      <div className="k-pane">
+        {draftPath ? (
+          <>
+            <div className="k-pane-bar">
+              <span className="k-row-tight" style={{ minWidth: 0 }}>
+                <code className="k-small k-truncate">{draftPath}</code>
+                {Object.prototype.hasOwnProperty.call(changes, draftPath) && (
+                  <Badge tone="warn">待提交</Badge>
+                )}
+              </span>
+              <span className="k-grow" />
+              <span className="k-row-tight k-xs k-muted">
+                {currentFormat} · {content.length} 字符
+                <Select
+                  value={fontSize}
+                  onChange={(event) => changeFontSize(Number(event.target.value))}
+                  aria-label="编辑器字号"
+                  title="编辑器字号"
+                  style={{ width: "auto", padding: "2px 6px", fontSize: "var(--k-font-sm)" }}
+                >
+                  {EDITOR_FONT_SIZES.map((size) => (
+                    <option key={size} value={size}>{size}px</option>
+                  ))}
+                </Select>
+                {isSvg && (
+                  <Button size="sm" variant="ghost" onClick={() => ws.setSvgPreviewOn((value) => !value)}>
+                    {ws.svgPreviewOn ? "隐藏预览" : "预览"}
+                  </Button>
+                )}
+                {file && (
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => void renameFile()}>
+                      重命名
+                    </Button>
+                    <Button size="sm" variant="ghost" className="k-danger-text" onClick={() => void removeFile()}>
+                      标记删除
+                    </Button>
+                  </>
+                )}
+                <Button size="sm" variant="ghost" onClick={ws.closeEditor}>
+                  关闭
+                </Button>
+              </span>
+            </div>
+            <div className="k-scroll">
+              {showPreview ? (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
+                    gap: "var(--k-space-3)",
+                    height: "100%",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
+                  </div>
+                  <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+                    <div className="k-xs k-muted">SVG 预览</div>
+                    <iframe
+                      title="SVG 预览"
+                      sandbox=""
+                      srcDoc={svgPreviewDocument(content)}
+                      style={{
+                        flex: 1,
+                        minHeight: 320,
+                        width: "100%",
+                        border: "1px solid var(--k-border)",
+                        borderRadius: "var(--k-r-md)",
+                        background: "#fff",
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="k-scroll">
+            <EmptyState
+              title="选择一个文件"
+              hint="从目录树打开文件，或新建一个文件开始编辑。"
+              action={
+                <Button size="sm" onClick={() => void newFile()}>
+                  新建文件
+                </Button>
+              }
+            />
           </div>
-        </Card>
+        )}
+        {/* 固定 pane 底部的提交条：dirty Badge＋提交信息＋提交按钮，滚动长文件时始终可见。 */}
+        <div
+          className="k-pane-bar"
+          style={{ borderTop: "1px solid var(--k-border)", paddingTop: "var(--k-space-2)" }}
+        >
+          {pendingCount > 0 ? (
+            <Badge tone="warn">{pendingCount} 个文件待提交</Badge>
+          ) : (
+            <Badge>没有待提交的更改</Badge>
+          )}
+          <span className="k-muted k-small">
+            提交到 <code>{ws.branch}</code>
+          </span>
+          <Input
+            value={ws.commitMessage}
+            onChange={(e) => ws.setCommitMessage(e.target.value)}
+            placeholder="提交信息（可选，留空自动生成）"
+            aria-label="提交信息"
+            title="修改会存入本机草稿，在「更改」页或这里统一提交。"
+            style={{ flex: 1, minWidth: 140 }}
+          />
+          {pendingCount > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => ws.gotoTab("changes")}>
+              更改明细
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void commitProject()}
+            disabled={commitBusy.busy || pendingCount === 0}
+          >
+            {commitBusy.busy ? "提交中…" : `提交 ${pendingCount > 0 ? `${pendingCount} 个文件` : ""}`}
+          </Button>
+        </div>
       </div>
     </div>
   );

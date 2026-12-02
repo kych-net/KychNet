@@ -3,7 +3,7 @@ import { api, type Content, type ContentRevision } from "../../api";
 import { useResource } from "@shared/hooks/useResource";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
-import { Badge, Card, EmptyState, Section, Skeleton } from "@shared/ui/surfaces";
+import { Badge, EmptyState, Skeleton } from "@shared/ui/surfaces";
 import { Button, Select } from "@shared/ui/controls";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { ErrorState } from "@shared/ui/States";
@@ -22,16 +22,17 @@ type Props = {
   /** 回滚会覆盖编辑器内容：父组件在此确认是否有未保存改动，返回 false 则中止。 */
   beforeRevert: () => Promise<boolean>;
   onReverted: (item: Content) => void;
+  onClose: () => void;
 };
 
 const EMPTY: { items: ContentRevision[]; current_seq: number } = { items: [], current_seq: 0 };
 
 /**
- * 版本历史面板：log / diff / show / blame / revert / 快照复制与下载。
+ * 版本历史面板（Dialog 内满高 pane）：log / diff / show / blame / revert / 快照复制与下载。
  * 列表用 useResource（自带代际守卫）；动作另用 actionGen + AbortController，
  * 切换内容或卸载时旧响应（含错误）一律丢弃。
  */
-export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted }: Props) {
+export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted, onClose }: Props) {
   const toast = useToast();
   const confirm = useConfirm();
   const res = useResource(
@@ -272,75 +273,81 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted }:
   ));
 
   return (
-    <Card>
-      <Section
-        title={<span className="k-row-tight">版本历史 <Badge>{items.length}</Badge></span>}
-        extra={
-          contentId ? (
-            <div className="k-row-tight">
-              {mode.kind !== "list" && (
-                <Button size="sm" variant="ghost" onClick={() => setMode({ kind: "list" })}>
-                  返回列表
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" disabled={actionBusy} onClick={res.refresh}>
-                刷新
+    <section className="k-pane kc-fill">
+      <div className="k-pane-bar k-spread">
+        <span className="k-row-tight">
+          <strong>版本历史</strong>
+          <Badge>{items.length}</Badge>
+        </span>
+        <div className="k-row-tight">
+          {contentId && mode.kind !== "list" && (
+            <Button size="sm" variant="ghost" onClick={() => setMode({ kind: "list" })}>
+              返回列表
+            </Button>
+          )}
+          {contentId && (
+            <Button size="sm" variant="ghost" disabled={actionBusy} onClick={res.refresh}>
+              刷新
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            关闭
+          </Button>
+        </div>
+      </div>
+      {!contentId ? (
+        <EmptyState title="先选择或新建一篇内容" hint="版本历史按内容记录，保存后在这里查看与回滚。" />
+      ) : res.loading && !res.data ? (
+        <Skeleton rows={4} />
+      ) : res.error && !res.data ? (
+        <ErrorState message={res.error} onRetry={res.retry} />
+      ) : (
+        <>
+          <div className="k-pane-bar">
+            <span className="k-small k-muted">对比</span>
+            <Select
+              aria-label="基准版本"
+              style={{ width: 110 }}
+              value={base}
+              onChange={(event) => setBase(event.target.value ? Number(event.target.value) : "")}
+            >
+              {versionOptions}
+            </Select>
+            <span aria-hidden="true" className="k-faint">→</span>
+            <Select
+              aria-label="目标版本"
+              style={{ width: 110 }}
+              value={target}
+              onChange={(event) => setTarget(event.target.value ? Number(event.target.value) : "")}
+            >
+              {versionOptions}
+            </Select>
+            <Button
+              size="sm"
+              disabled={actionBusy || base === "" || target === "" || base === target}
+              onClick={() => void runDiff(Number(base), Number(target))}
+            >
+              对比
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={actionBusy || base === "" || target === ""}
+              onClick={() => {
+                setBase(target);
+                setTarget(base);
+              }}
+            >
+              交换
+            </Button>
+            {currentSeq !== null && latestSeq !== undefined && currentSeq !== latestSeq && (
+              <Button size="sm" variant="ghost" disabled={actionBusy} onClick={() => void runDiff(currentSeq, latestSeq)}>
+                当前 → 最新
               </Button>
-            </div>
-          ) : undefined
-        }
-      >
-        {!contentId ? (
-          <EmptyState title="先选择或新建一篇内容" hint="版本历史按内容记录，保存后在这里查看与回滚。" />
-        ) : res.loading && !res.data ? (
-          <Skeleton rows={4} />
-        ) : res.error && !res.data ? (
-          <ErrorState message={res.error} onRetry={res.retry} />
-        ) : (
-          <div className="k-stack">
-            <div className="k-row">
-              <span className="k-small k-muted">对比</span>
-              <Select
-                aria-label="基准版本"
-                style={{ width: 110 }}
-                value={base}
-                onChange={(event) => setBase(event.target.value ? Number(event.target.value) : "")}
-              >
-                {versionOptions}
-              </Select>
-              <span aria-hidden="true" className="k-faint">→</span>
-              <Select
-                aria-label="目标版本"
-                style={{ width: 110 }}
-                value={target}
-                onChange={(event) => setTarget(event.target.value ? Number(event.target.value) : "")}
-              >
-                {versionOptions}
-              </Select>
-              <Button
-                size="sm"
-                disabled={actionBusy || base === "" || target === "" || base === target}
-                onClick={() => void runDiff(Number(base), Number(target))}
-              >
-                对比
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={actionBusy || base === "" || target === ""}
-                onClick={() => {
-                  setBase(target);
-                  setTarget(base);
-                }}
-              >
-                交换
-              </Button>
-              {currentSeq !== null && latestSeq !== undefined && currentSeq !== latestSeq && (
-                <Button size="sm" variant="ghost" disabled={actionBusy} onClick={() => void runDiff(currentSeq, latestSeq)}>
-                  当前 → 最新
-                </Button>
-              )}
-            </div>
+            )}
+          </div>
+
+          <div className="k-scroll k-scroll-y kc-history-body">
             {actionBusy && busyLabel && (
               <p className="k-small k-muted" role="status">{busyLabel}</p>
             )}
@@ -382,8 +389,8 @@ export function HistoryPane({ contentId, refreshKey, beforeRevert, onReverted }:
             )}
             {mode.kind === "blame" && blame && <BlameView blame={blame} seq={mode.seq} />}
           </div>
-        )}
-      </Section>
-    </Card>
+        </>
+      )}
+    </section>
   );
 }

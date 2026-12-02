@@ -3,8 +3,8 @@ import { api } from "../../api";
 import { draftKey, removeChanges, changeStats, type LocalChange } from "@shared/lib/drafts";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
-import { Button, Field, Textarea } from "@shared/ui/controls";
-import { Badge, Card, EmptyState } from "@shared/ui/surfaces";
+import { Button, Input } from "@shared/ui/controls";
+import { Badge, EmptyState } from "@shared/ui/surfaces";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { CHANGE_KIND_LABEL, CHANGE_KIND_TONE, type BusyLock, type Workspace } from "./common";
@@ -141,54 +141,54 @@ export function CommitPanel({ ws, commitBusy }: { ws: Workspace; commitBusy: Bus
   ];
 
   return (
-    <div className="k-stack">
-      <Card>
-        <div className="k-spread">
-          <strong>待提交的更改</strong>
-          <span className="k-row-tight">
-            {stats.added > 0 && <Badge tone="ok">新增 {stats.added}</Badge>}
-            {stats.modified > 0 && <Badge tone="warn">修改 {stats.modified}</Badge>}
-            {stats.deleted > 0 && <Badge tone="danger">删除 {stats.deleted}</Badge>}
-            {rows.length === 0 && <Badge>0</Badge>}
-          </span>
-        </div>
-        <DataTable
-          columns={columns}
-          rows={rows}
-          rowKey={(row) => row.path}
-          empty={
-            <EmptyState
-              title="没有待提交的更改"
-              hint="在「文件」页编辑、删除或重命名后会出现在这里。"
-            />
-          }
-        />
-      </Card>
-      <Card>
-        <Field label="提交信息" hint="可选，留空自动生成。">
-          <Textarea
-            value={ws.commitMessage}
-            onChange={(e) => ws.setCommitMessage(e.target.value)}
-            rows={3}
-            placeholder="提交说明（可选，留空自动生成）"
+    <div className="k-pane">
+      <div className="k-pane-bar">
+        <strong>待提交的更改</strong>
+        <span className="k-row-tight">
+          {stats.added > 0 && <Badge tone="ok">新增 {stats.added}</Badge>}
+          {stats.modified > 0 && <Badge tone="warn">修改 {stats.modified}</Badge>}
+          {stats.deleted > 0 && <Badge tone="danger">删除 {stats.deleted}</Badge>}
+          {rows.length === 0 && <Badge>0</Badge>}
+        </span>
+      </div>
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.path}
+        empty={
+          <EmptyState
+            title="没有待提交的更改"
+            hint="在「文件」页编辑、删除或重命名后会出现在这里。"
           />
-        </Field>
-        {commitError && <ErrorState message={commitError} />}
-        <div className="k-row">
-          <Button
-            variant="primary"
-            onClick={() => void commitProject()}
-            disabled={commitBusy.busy || rows.length === 0}
-          >
-            {commitBusy.busy
-              ? "提交中…"
-              : `提交 ${rows.length > 0 ? `${rows.length} 个文件` : "项目更改"}`}
-          </Button>
-          <span className="k-muted k-small">
-            提交到分支 <code>{ws.branch}</code>，成功后只清掉本次提交路径的本机草稿。
-          </span>
-        </div>
-      </Card>
+        }
+      />
+      {commitError && <ErrorState message={commitError} />}
+      {/* 固定底部提交条：提交信息＋提交按钮＋待提交计数。 */}
+      <div
+        className="k-pane-bar"
+        style={{ borderTop: "1px solid var(--k-border)", paddingTop: "var(--k-space-2)" }}
+      >
+        <Badge tone={rows.length > 0 ? "warn" : "neutral"}>{rows.length} 个文件待提交</Badge>
+        <Input
+          value={ws.commitMessage}
+          onChange={(e) => ws.setCommitMessage(e.target.value)}
+          placeholder="提交说明（可选，留空自动生成）"
+          aria-label="提交信息"
+          style={{ flex: 1, minWidth: 160 }}
+        />
+        <span className="k-muted k-small">
+          提交到 <code>{ws.branch}</code>，成功后只清掉本次提交路径的本机草稿。
+        </span>
+        <Button
+          variant="primary"
+          onClick={() => void commitProject()}
+          disabled={commitBusy.busy || rows.length === 0}
+        >
+          {commitBusy.busy
+            ? "提交中…"
+            : `提交 ${rows.length > 0 ? `${rows.length} 个文件` : "项目更改"}`}
+        </Button>
+      </div>
     </div>
   );
 }

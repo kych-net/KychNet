@@ -6,7 +6,7 @@ import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
 import { DataTable, type Column } from "@shared/ui/DataTable";
 import { Button, Field, Input } from "@shared/ui/controls";
-import { Badge, Card, Section } from "@shared/ui/surfaces";
+import { Badge } from "@shared/ui/surfaces";
 
 function fmt(value: string | null): string {
   return value ? new Date(value).toLocaleString() : "从未";
@@ -84,44 +84,39 @@ export function RunnersView() {
   ];
 
   return (
-    <div className="k-stack">
+    <div className="k-view">
+      <form className="k-view-bar" onSubmit={(e) => void registerRunner(e)}>
+        <h2 style={{ fontSize: "var(--k-font-lg)" }}>执行器</h2>
+        <Field label="名称">
+          <Input
+            value={runnerName}
+            onChange={(e) => setRunnerName(e.target.value)}
+            required
+            placeholder="runner-1"
+          />
+        </Field>
+        <Button variant="primary" type="submit" disabled={busy}>
+          {busy ? "生成中…" : "生成注册码"}
+        </Button>
+        <span className="k-small k-muted">
+          执行器由全站共享，用于运行各项目的工作流；项目内的定义与记录请在「项目 → 工作流」中查看。
+        </span>
+      </form>
+      {code && (
+        <div className="k-view-bar">
+          <Badge tone="accent">只显示一次</Badge>
+          <code className="k-mono" style={{ overflowWrap: "anywhere" }}>{code}</code>
+          <Button size="sm" onClick={() => void copyCode()}>复制</Button>
+        </div>
+      )}
       {runners.error && <ErrorState message={runners.error} onRetry={runners.retry} />}
-      <Section title="注册执行器">
-        <Card>
-          <p className="k-small k-muted">
-            执行器由全站共享，用于运行各项目的工作流；项目内的定义与记录请在「项目 → 工作流」中查看。
-          </p>
-          <form className="k-row" onSubmit={(e) => void registerRunner(e)}>
-            <Field label="名称">
-              <Input
-                value={runnerName}
-                onChange={(e) => setRunnerName(e.target.value)}
-                required
-                placeholder="runner-1"
-              />
-            </Field>
-            <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? "生成中…" : "生成注册码"}
-            </Button>
-          </form>
-          {code && (
-            <div className="k-row">
-              <Badge tone="accent">只显示一次</Badge>
-              <code className="k-mono" style={{ overflowWrap: "anywhere" }}>{code}</code>
-              <Button size="sm" onClick={() => void copyCode()}>复制</Button>
-            </div>
-          )}
-        </Card>
-      </Section>
-      <Section title="执行器列表">
-        <DataTable
-          columns={columns}
-          rows={runners.data ?? []}
-          rowKey={(r) => r.id}
-          loading={runners.loading}
-          empty="还没有执行器。在上方填写名称并生成注册码，交给 kychrunner 注册后即可运行工作流。"
-        />
-      </Section>
+      <DataTable
+        columns={columns}
+        rows={runners.data ?? []}
+        rowKey={(r) => r.id}
+        loading={runners.loading}
+        empty="还没有执行器。在上方填写名称并生成注册码，交给 kychrunner 注册后即可运行工作流。"
+      />
     </div>
   );
 }

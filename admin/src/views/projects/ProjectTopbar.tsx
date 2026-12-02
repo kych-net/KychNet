@@ -2,8 +2,8 @@ import { useState, type Dispatch, type MutableRefObject, type SetStateAction } f
 import { api, gitUrl, sshGitUrl, type Project } from "../../api";
 import { useConfirm, usePrompt } from "@shared/ui/ConfirmProvider";
 import { useToast } from "@shared/ui/Toast";
-import { Button, Field, Select } from "@shared/ui/controls";
-import { Badge, Card } from "@shared/ui/surfaces";
+import { Button, Select } from "@shared/ui/controls";
+import { Badge } from "@shared/ui/surfaces";
 import { Menu } from "@shared/ui/Menu";
 import type { BusyLock, Workspace } from "./common";
 
@@ -172,7 +172,7 @@ export function useProjectActions({
   return { editProject, copyCloneUrl, archiveProject, unarchiveProject, hideProject, deleteProject };
 }
 
-/** 工作区顶栏 Card：项目名 / 分支 Select / 隐藏与归档 Badge / 操作 Menu。 */
+/** 工作区顶栏（固定 k-view-bar）：项目名 / 分支 Select / 隐藏与归档 Badge / 操作 Menu。 */
 export function ProjectTopbar({
   ws,
   actions,
@@ -193,90 +193,79 @@ export function ProjectTopbar({
   }
 
   return (
-    <Card>
-      <div className="k-spread">
-        <div className="k-row-tight" style={{ minWidth: 0, flexWrap: "wrap" }}>
-          <Button size="sm" variant="ghost" onClick={onBack}>
-            ← 项目列表
-          </Button>
-          <h2 className="k-truncate" title={selected.slug}>
-            {selected.slug}
-          </h2>
-          {selected.hidden && <Badge tone="warn">已隐藏</Badge>}
-          {selected.archived_at && <Badge tone="danger">已归档</Badge>}
-        </div>
-        <div style={{ position: "relative" }}>
-          <Button
-            size="sm"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            disabled={busy.busy}
-            onClick={() => setMenuOpen((value) => !value)}
-          >
-            {busy.busy ? "处理中…" : "操作 ▾"}
-          </Button>
-          <Menu open={menuOpen} onClose={() => setMenuOpen(false)} label="项目操作">
-            <button type="button" role="menuitem" onClick={() => run(actions.editProject)}>
-              编辑信息
-            </button>
-            <button type="button" role="menuitem" onClick={() => run(() => actions.copyCloneUrl("https"))}>
-              复制 HTTPS 地址
-            </button>
-            <button type="button" role="menuitem" onClick={() => run(() => actions.copyCloneUrl("ssh"))}>
-              复制 SSH 地址
-            </button>
-            <button type="button" role="menuitem" onClick={() => run(() => actions.hideProject(!selected.hidden))}>
-              {selected.hidden ? "取消隐藏" : "隐藏项目"}
-            </button>
-            {selected.archived_at ? (
-              <>
-                <button type="button" role="menuitem" onClick={() => run(actions.unarchiveProject)}>
-                  取消归档
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="k-danger-text"
-                  onClick={() => run(actions.deleteProject)}
-                >
-                  永久删除…
-                </button>
-              </>
-            ) : (
-              <button type="button" role="menuitem" onClick={() => run(actions.archiveProject)}>
-                归档项目…
+    <div className="k-view-bar">
+      <Button size="sm" variant="ghost" onClick={onBack}>
+        ← 项目列表
+      </Button>
+      <h2 className="k-truncate" title={selected.description || selected.slug}>
+        {selected.slug}
+      </h2>
+      {selected.hidden && <Badge tone="warn">已隐藏</Badge>}
+      {selected.archived_at && <Badge tone="danger">已归档</Badge>}
+      <Select
+        key={`topbar-branch-${ws.branchSelectKey}`}
+        value={ws.branch}
+        onChange={(e) => void ws.switchBranch(e.target.value)}
+        aria-label="分支"
+        title="切换分支"
+        style={{ width: "auto", minWidth: 140 }}
+      >
+        {ws.branches.map((name) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </Select>
+      <span
+        className="k-grow k-xs k-muted k-mono k-truncate"
+        title={`${gitUrl(selected.slug)}\n${sshGitUrl(selected.slug)}`}
+      >
+        <code>{gitUrl(selected.slug)}</code>
+      </span>
+      <div style={{ position: "relative" }}>
+        <Button
+          size="sm"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          disabled={busy.busy}
+          onClick={() => setMenuOpen((value) => !value)}
+        >
+          {busy.busy ? "处理中…" : "操作 ▾"}
+        </Button>
+        <Menu open={menuOpen} onClose={() => setMenuOpen(false)} label="项目操作">
+          <button type="button" role="menuitem" onClick={() => run(actions.editProject)}>
+            编辑信息
+          </button>
+          <button type="button" role="menuitem" onClick={() => run(() => actions.copyCloneUrl("https"))}>
+            复制 HTTPS 地址
+          </button>
+          <button type="button" role="menuitem" onClick={() => run(() => actions.copyCloneUrl("ssh"))}>
+            复制 SSH 地址
+          </button>
+          <button type="button" role="menuitem" onClick={() => run(() => actions.hideProject(!selected.hidden))}>
+            {selected.hidden ? "取消隐藏" : "隐藏项目"}
+          </button>
+          {selected.archived_at ? (
+            <>
+              <button type="button" role="menuitem" onClick={() => run(actions.unarchiveProject)}>
+                取消归档
               </button>
-            )}
-          </Menu>
-        </div>
+              <button
+                type="button"
+                role="menuitem"
+                className="k-danger-text"
+                onClick={() => run(actions.deleteProject)}
+              >
+                永久删除…
+              </button>
+            </>
+          ) : (
+            <button type="button" role="menuitem" onClick={() => run(actions.archiveProject)}>
+              归档项目…
+            </button>
+          )}
+        </Menu>
       </div>
-      {selected.description && (
-        <p className="k-muted k-small" title={selected.description}>
-          {selected.description}
-        </p>
-      )}
-      <div className="k-row" style={{ alignItems: "flex-end" }}>
-        <Field label="分支">
-          <Select
-            key={`topbar-branch-${ws.branchSelectKey}`}
-            value={ws.branch}
-            onChange={(e) => void ws.switchBranch(e.target.value)}
-            style={{ width: "auto", minWidth: 140 }}
-          >
-            {ws.branches.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <div className="k-grow k-xs k-muted k-mono k-truncate" title={gitUrl(selected.slug)}>
-          <code>{gitUrl(selected.slug)}</code>
-        </div>
-        <span className="k-xs k-faint k-mono k-truncate" title={sshGitUrl(selected.slug)}>
-          <code>{sshGitUrl(selected.slug)}</code>
-        </span>
-      </div>
-    </Card>
+    </div>
   );
 }

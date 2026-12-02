@@ -2,18 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { marked } from "marked";
 import { api, type ContentFormat } from "../../api";
-import { Badge, Card, EmptyState } from "@shared/ui/surfaces";
+import { Badge, EmptyState } from "@shared/ui/surfaces";
 import { ErrorState } from "@shared/ui/States";
+import { Button } from "@shared/ui/controls";
 import { formatLabel, normalizeHeading, previewDocument, stripPreviewHeader, supportsPreview } from "./helpers";
 
 type Props = {
   body: string;
   format: ContentFormat;
   editorView: EditorView | null;
+  /** 预览作为第三栏 / Dialog 时提供关闭入口；窄屏选项卡不需要。 */
+  onClose?: () => void;
 };
 
-/** 右栏实时预览：防抖渲染 + 编辑器→预览滚动同步。只在需要时挂载。 */
-export function PreviewPane({ body, format, editorView }: Props) {
+/** 右栏实时预览 pane：防抖渲染 + 编辑器→预览滚动同步。只在需要时挂载。 */
+export function PreviewPane({ body, format, editorView, onClose }: Props) {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -199,31 +202,46 @@ export function PreviewPane({ body, format, editorView }: Props) {
 
   if (!previewSupported) {
     return (
-      <Card>
+      <section className="k-pane kc-pane-card kc-fill">
+        <div className="k-pane-bar k-spread">
+          <strong>预览</strong>
+          {onClose && (
+            <Button size="sm" variant="ghost" onClick={onClose}>关闭</Button>
+          )}
+        </div>
         <EmptyState
           title="该格式暂不支持实时预览"
           hint="Markdown、HTML、Wikidot、SVG 可实时预览；Typst / CSS 请保存后查看正式页面。"
         />
-      </Card>
+      </section>
     );
   }
   return (
-    <Card>
-      <div className="k-spread">
-        <strong>预览</strong>
-        {previewLoading ? <Badge tone="accent">渲染中…</Badge> : <Badge>{formatLabel(format)}</Badge>}
+    <section className="k-pane kc-pane-card kc-fill">
+      <div className="k-pane-bar k-spread">
+        <span className="k-row-tight">
+          <strong>预览</strong>
+          {previewLoading ? <Badge tone="accent">渲染中…</Badge> : <Badge>{formatLabel(format)}</Badge>}
+        </span>
+        {onClose && (
+          <Button size="sm" variant="ghost" onClick={onClose}>关闭</Button>
+        )}
       </div>
       {previewError ? (
-        <ErrorState message={previewError} />
+        <div className="k-scroll k-scroll-y">
+          <ErrorState message={previewError} />
+        </div>
       ) : (
-        <iframe
-          ref={frameRef}
-          className="kc-preview-frame"
-          title="内容预览"
-          sandbox="allow-same-origin"
-          srcDoc={previewDocument(previewHtml)}
-        />
+        <div className="k-scroll kc-preview-body">
+          <iframe
+            ref={frameRef}
+            className="kc-preview-frame"
+            title="内容预览"
+            sandbox="allow-same-origin"
+            srcDoc={previewDocument(previewHtml)}
+          />
+        </div>
       )}
-    </Card>
+    </section>
   );
 }

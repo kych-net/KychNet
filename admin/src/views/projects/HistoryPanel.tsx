@@ -175,7 +175,7 @@ export function HistoryPanel({
     commits.length > 0 && commits.length === offset && commits.length % COMMIT_PAGE === 0;
 
   return (
-    <div className="k-stack">
+    <div className="k-pane">
       {listError && <ErrorState message={listError} onRetry={() => void loadCommits()} />}
       <DataTable
         columns={columns}
@@ -185,8 +185,14 @@ export function HistoryPanel({
         empty="暂无提交。"
         onRowClick={(row) => void openCommit(row.oid)}
       />
+      {/* 加载更多固定在底部：滚到列表末端即可继续翻页。 */}
       {hasMore && (
-        <div className="k-row">
+        <div
+          className="k-pane-bar"
+          style={{ borderTop: "1px solid var(--k-border)", paddingTop: "var(--k-space-2)" }}
+        >
+          <span className="k-muted k-small">已加载 {commits.length} 条提交</span>
+          <span className="k-grow" />
           <Button
             onClick={() => void loadMoreBusy.run(() => loadCommits(true))}
             disabled={loadMoreBusy.busy}

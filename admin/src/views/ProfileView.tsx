@@ -6,6 +6,7 @@ import { SshKeysView } from "./SshKeysView";
 import { useBusy } from "@shared/hooks/useBusy";
 import { useConfirm } from "@shared/ui/ConfirmProvider";
 import { useNavigationGuard } from "@shared/hooks/useLeaveGuard";
+import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { useResource } from "@shared/hooks/useResource";
 import { useToast } from "@shared/ui/Toast";
 import { ErrorState } from "@shared/ui/States";
@@ -27,6 +28,7 @@ export function ProfileView({ user, onUserChange }: Props) {
   const passkeyBusy = useBusy();
   const totpBusy = useBusy();
   const avatarBusy = useBusy();
+  const narrow = useMediaQuery("(max-width: 860px)");
   const [avatarUrlInput, setAvatarUrlInput] = useState(user.avatar_url ?? "");
   const [avatarFailed, setAvatarFailed] = useState(false);
 
@@ -203,8 +205,8 @@ export function ProfileView({ user, onUserChange }: Props) {
     },
   ];
 
-  return (
-    <div className="k-stack">
+  const accountPane = (
+    <>
       <Section title="头像与账号">
         <Card>
           <div className="k-row">
@@ -285,7 +287,11 @@ export function ProfileView({ user, onUserChange }: Props) {
           )}
         </Card>
       </Section>
+    </>
+  );
 
+  const accessPane = (
+    <>
       <Section title="Git 访问令牌">
         {tokensRes.error && <ErrorState message={tokensRes.error} onRetry={tokensRes.retry} />}
         <Card>
@@ -321,7 +327,29 @@ export function ProfileView({ user, onUserChange }: Props) {
         />
       </Section>
 
-      <SshKeysView />
+      <SshKeysView embedded />
+    </>
+  );
+
+  return (
+    <div className="k-view">
+      {narrow ? (
+        <div className="k-scroll">
+          <div className="k-stack">
+            {accountPane}
+            {accessPane}
+          </div>
+        </div>
+      ) : (
+        <div className="k-split">
+          <div className="k-pane k-scroll-y">
+            <div className="k-stack">{accountPane}</div>
+          </div>
+          <div className="k-pane k-scroll-y">
+            <div className="k-stack">{accessPane}</div>
+          </div>
+        </div>
+      )}
 
       <StepUpDialog
         open={stepUpOpen}

@@ -131,46 +131,47 @@ export function ProjectWorkflowsPanel({ projectId, projectSlug }: Props) {
   ];
 
   return (
-    <div className="k-stack">
-      <Card>
-        <div className="k-spread">
-          <span className="k-muted k-small">
-            项目 <strong>{projectSlug}</strong> 的工作流目录：
-            <code>{workflowDir || "—"}</code>
-          </span>
-          <span className="k-row-tight">
-            <Button size="sm" onClick={() => void dispatch()} disabled={!projectId || actionBusy.busy}>
-              手动触发一次
-            </Button>
-            <Button size="sm" onClick={() => workflows.refresh()} disabled={!projectId}>
-              刷新
-            </Button>
-          </span>
+    <div className="k-pane">
+      <div className="k-view-bar">
+        <span className="k-muted k-small">
+          项目 <strong>{projectSlug}</strong> 的工作流目录：
+          <code>{workflowDir || "—"}</code>
+        </span>
+        <span className="k-grow" />
+        <Button size="sm" onClick={() => void dispatch()} disabled={!projectId || actionBusy.busy}>
+          手动触发一次
+        </Button>
+        <Button size="sm" onClick={() => workflows.refresh()} disabled={!projectId}>
+          刷新
+        </Button>
+      </div>
+      {workflows.error && (
+        <ErrorState message={workflows.error} onRetry={workflows.retry} />
+      )}
+      <div className="k-scroll k-scroll-y">
+        <div className="k-stack">
+          <Card>
+            <strong>工作流定义</strong>
+            <DataTable
+              columns={itemColumns}
+              rows={items}
+              rowKey={(row) => row.path}
+              loading={workflows.loading}
+              empty="默认分支下没有找到 YAML 工作流。"
+            />
+          </Card>
+          <Card>
+            <strong>最近运行</strong>
+            <DataTable
+              columns={runColumns}
+              rows={runs}
+              rowKey={(row) => row.id}
+              loading={workflows.loading}
+              empty="暂无运行记录。"
+            />
+          </Card>
         </div>
-        {workflows.error && (
-          <ErrorState message={workflows.error} onRetry={workflows.retry} />
-        )}
-      </Card>
-      <Card>
-        <strong>工作流定义</strong>
-        <DataTable
-          columns={itemColumns}
-          rows={items}
-          rowKey={(row) => row.path}
-          loading={workflows.loading}
-          empty="默认分支下没有找到 YAML 工作流。"
-        />
-      </Card>
-      <Card>
-        <strong>最近运行</strong>
-        <DataTable
-          columns={runColumns}
-          rows={runs}
-          rowKey={(row) => row.id}
-          loading={workflows.loading}
-          empty="暂无运行记录。"
-        />
-      </Card>
+      </div>
     </div>
   );
 }
