@@ -27,9 +27,9 @@
   --k-shadow-2: 0 4px 14px rgba(40, 30, 20, 0.10);
   --k-shadow-3: 0 12px 40px rgba(30, 24, 18, 0.16);
   --k-spectrum: linear-gradient(90deg, #6366f1, #6d5ce7 48%, #f59e0b);
-  --k-r-sm: 6px;
-  --k-r-md: 10px;
-  --k-r-lg: 14px;
+  --k-r-sm: 8px;
+  --k-r-md: 14px;
+  --k-r-lg: 18px;
   --k-r-full: 999px;
   --k-space-1: 4px;
   --k-space-2: 8px;
@@ -37,15 +37,16 @@
   --k-space-4: 16px;
   --k-space-5: 24px;
   --k-space-6: 32px;
-  --k-font-xs: 11px;
-  --k-font-sm: 12px;
-  --k-font-md: 13px;
-  --k-font-lg: 15px;
-  --k-font-xl: 18px;
-  --k-font-2xl: 22px;
+  --k-font-xs: 12px;
+  --k-font-sm: 13px;
+  --k-font-md: 14px;
+  --k-font-lg: 16px;
+  --k-font-xl: 19px;
+  --k-font-2xl: 24px;
   --k-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --k-font-serif: "LXGW WenKai Screen", "LXGW WenKai", "Kaiti SC", "STKaiti", serif;
   --k-font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --k-sidebar-w: 216px;
+  --k-sidebar-w: 232px;
   --k-topbar-h: 52px;
   color-scheme: light;
 }
