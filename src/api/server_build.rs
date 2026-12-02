@@ -752,18 +752,13 @@ impl ServerBuildCtl {
         }
 
         let frontends = if scope.frontends() {
-            self.append_log("\n[2/4] 安装依赖并编译管理端\n").await;
+            self.append_log("\n[2/3] 安装依赖并编译管理端（含编辑器能力）\n").await;
             let admin = self
                 .build_frontend(source_dir, "admin", deadline, created)
                 .await?;
-            self.append_log("\n[3/4] 安装依赖并编译编辑器\n").await;
-            let editor = self
-                .build_frontend(source_dir, "editor", deadline, created)
-                .await?;
-            vec![admin, editor]
+            vec![admin]
         } else {
-            self.append_log("\n[2/4] 跳过管理端（仅后端构建）\n").await;
-            self.append_log("\n[3/4] 跳过编辑器（仅后端构建）\n").await;
+            self.append_log("\n[2/3] 跳过管理端（仅后端构建）\n").await;
             previous
                 .as_ref()
                 .map(|item| item.frontends.clone())

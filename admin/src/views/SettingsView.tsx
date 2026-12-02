@@ -272,7 +272,7 @@ export function SettingsView() {
 
   const pendingDeployment = serverBuild?.deployment?.state === "queued" && serverBuild.deployment.id !== resolvedDeploymentId ? serverBuild.deployment : null;
   const scopeText = serverBuild?.request
-    ? serverBuild.request.sha256 ? (serverBuild.request.frontends.length > 0 ? "后端 + 管理端/编辑器" : "仅后端") : "仅前端（不替换后端程序）"
+    ? serverBuild.request.sha256 ? (serverBuild.request.frontends.length > 0 ? "后端 + 管理端" : "仅后端") : "仅前端（不替换后端程序）"
     : "未知（刷新后核对）";
   const queued = serverBuild?.deployment?.state === "queued";
   const deployBlocked = deployBusy.busy || !!serverBuild?.running || queued;

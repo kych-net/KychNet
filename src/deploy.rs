@@ -82,13 +82,14 @@ fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
     if frontends.is_empty() {
         return Ok(());
     }
-    if frontends.len() != 2 {
-        bail!("前端部署必须恰好包含 admin 和 editor");
+    // 管理端与编辑器已统一为单一 web app：前端产物只有 admin。
+    if frontends.len() != 1 {
+        bail!("前端部署必须恰好包含 admin");
     }
     let mut names = HashSet::new();
     for frontend in frontends {
-        if !matches!(frontend.name.as_str(), "admin" | "editor") {
-            bail!("前端名称只允许 admin 或 editor");
+        if frontend.name != "admin" {
+            bail!("前端名称只允许 admin");
         }
         if !names.insert(frontend.name.as_str()) {
             bail!("前端名称不能重复");
@@ -102,9 +103,6 @@ fn validate_frontends(frontends: &[DeployFrontend]) -> Result<()> {
         if !valid_sha256(&frontend.sha256) {
             bail!("前端产物 SHA-256 不合法");
         }
-    }
-    if names.len() != 2 {
-        bail!("前端部署必须恰好包含 admin 和 editor");
     }
     Ok(())
 }
@@ -751,10 +749,9 @@ fn frontend_recovery_action(
     binary_recovery: Option<RecoveryAction>,
 ) -> bool {
     if phase == Some(RecoveryPhase::Verified) {
-        return states.len() != 2
+        return states.len() != 1
             || !states.iter().all(|state| {
-                matches!(state.name.as_str(), "admin" | "editor")
-                    && state.state == FrontendRecoveryState::Published
+                state.name == "admin" && state.state == FrontendRecoveryState::Published
             });
     }
     if phase.is_none() {
@@ -1205,8 +1202,8 @@ fn finish_installed_deployment(
                     state: DeploymentState::Succeeded,
                     message: match (request.has_backend(), request.frontends.is_empty()) {
                         (true, true) => "新二进制已安装，服务已通过健康检查".to_string(),
-                        (true, false) => "后端、admin 和 editor 已发布，服务已通过健康检查".to_string(),
-                        (false, _) => "admin 和 editor 已发布，未重启后端服务".to_string(),
+                        (true, false) => "后端与管理端已发布，服务已通过健康检查".to_string(),
+                        (false, _) => "管理端已发布，未重启后端服务".to_string(),
                     },
                     finished_at: Some(chrono::Utc::now().timestamp()),
                 },
@@ -2364,14 +2361,14 @@ mod tests {
         request.filename = String::new();
         request.size = 0;
         request.sha256 = String::new();
-        request.frontends = vec![frontend("admin"), frontend("editor")];
+        request.frontends = vec![frontend("admin")];
         assert!(request.validate().is_ok());
         assert!(!request.has_backend());
         // 既无后端也无前端：拒绝。
         request.frontends.clear();
         assert!(request.validate().is_err());
         // 仅前端请求不能携带后端字段。
-        request.frontends = vec![frontend("admin"), frontend("editor")];
+        request.frontends = vec![frontend("admin")];
         request.size = 4;
         assert!(request.validate().is_err());
     }
@@ -2524,16 +2521,14 @@ mod tests {
         assert!(old.frontends.is_empty());
         old.validate().unwrap();
 
-        value.frontends = vec![frontend("admin"), frontend("editor")];
+        value.frontends = vec![frontend("admin")];
         value.validate().unwrap();
-        value.frontends.pop();
-        assert!(value.validate().is_err());
         value.frontends = vec![frontend("admin"), frontend("admin")];
         assert!(value.validate().is_err());
-        value.frontends = vec![frontend("admin"), frontend("other")];
+        value.frontends = vec![frontend("other")];
         assert!(value.validate().is_err());
-        value.frontends = vec![frontend("admin"), frontend("editor")];
-        value.frontends[0].filename = "kych-editor-../x.tar.gz".to_string();
+        value.frontends = vec![frontend("admin")];
+        value.frontends[0].filename = "kych-admin-../x.tar.gz".to_string();
         assert!(value.validate().is_err());
         value.frontends[0] = frontend("admin");
         value.frontends[0].size = MAX_FRONTEND_BYTES + 1;
