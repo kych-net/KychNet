@@ -228,7 +228,9 @@ impl ServerBuildCtl {
         }
         let pending = artifact
             .as_ref()
-            .and_then(|item| pending_request_for_artifact(item, &deploy_request_dir));
+            .and_then(|item| {
+                pending_request_for_artifact(item, &deploy_request_dir, &deploy_result_dir)
+            });
         let deployment = restore_deployment(
             &deploy_result_dir,
             pending.as_ref().map(|item| item.sha256.as_str()),
@@ -265,16 +267,6 @@ impl ServerBuildCtl {
         let artifact = self.artifact.lock().await.clone();
         let request = self.pending_deployment_request().await;
         let mut deployment = self.deployment.lock().await.clone();
-        // 以_pending 请求_的 id+摘要核对部署状态：产物元数据是合并后的全量，
-        // 仅前端请求的后端摘要为空，拿合并产物的后端 sha 比对会误清 queued。
-        if deployment.as_ref().is_some_and(|item| {
-            request
-                .as_ref()
-                .is_none_or(|req| req.id != item.id || req.sha256 != item.artifact_sha256)
-        }) {
-            *self.deployment.lock().await = None;
-            deployment = None;
-        }
         let completed = if deployment
             .as_ref()
             .is_some_and(|item| item.state == DeploymentState::Queued)
@@ -301,6 +293,17 @@ impl ServerBuildCtl {
         if let Some(result) = completed {
             self.record_deployment_result(result.clone()).await;
             deployment = Some(result);
+        }
+        // 先结算结果再清理：只清与当前 pending 请求不符的排队态；
+        // 终态保留供界面展示，已处理请求（文件被 root 归档）不再阻塞构建。
+        if deployment.as_ref().is_some_and(|item| {
+            item.state == DeploymentState::Queued
+                && request
+                    .as_ref()
+                    .is_none_or(|req| req.id != item.id || req.sha256 != item.artifact_sha256)
+        }) {
+            *self.deployment.lock().await = None;
+            deployment = None;
         }
         let log = log_text(&self.log.lock().await);
         ServerBuildStatus {
@@ -419,7 +422,11 @@ impl ServerBuildCtl {
 
     async fn pending_deployment_request(&self) -> Option<DeploymentRequest> {
         let artifact = self.artifact.lock().await.clone();
-        pending_request_for_artifact(artifact.as_ref()?, &self.deploy_request_dir)
+        pending_request_for_artifact(
+            artifact.as_ref()?,
+            &self.deploy_request_dir,
+            &self.deploy_result_dir,
+        )
     }
 
     async fn record_deployment_result(&self, result: DeploymentResult) {
@@ -1733,9 +1740,17 @@ async fn persist_artifact(out_dir: &Path, artifact: &ServerArtifact) -> Result<(
 fn pending_request_for_artifact(
     artifact: &ServerArtifact,
     request_dir: &Path,
+    result_dir: &Path,
 ) -> Option<DeploymentRequest> {
     if let Some(id) = artifact.deployment_request_id.as_deref() {
         if Uuid::parse_str(id).is_err() {
+            return None;
+        }
+        // 三态：请求文件在=待处理；文件不在但有结果文件=root 已处理；
+        // 文件不在且无结果=丢失的意图，交给恢复流程重提，不能当已处理。
+        if !request_dir.join(request_filename(id)).is_file()
+            && result_dir.join(result_filename(id)).is_file()
+        {
             return None;
         }
         return Some(DeploymentRequest {
@@ -2018,6 +2033,37 @@ pub(crate) async fn download_server_build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processed_request_is_not_pending() {
+        let root = std::env::temp_dir().join(format!("kychnet-pending-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let artifact = ServerArtifact {
+            filename: String::new(),
+            version: String::new(),
+            target: String::new(),
+            size: 0,
+            sha256: String::new(),
+            built_at: 1,
+            branch: None,
+            repository: None,
+            commit: None,
+            dirty: None,
+            build_duration_secs: None,
+            total_duration_secs: None,
+            frontends: Vec::new(),
+            deployment_request_id: Some(id.clone()),
+        };
+        // 请求文件与结果文件都不在：丢失的意图，仍算待处理（恢复流程重提）。
+        assert!(pending_request_for_artifact(&artifact, &root, &root).is_some());
+        // 有结果文件=root 已处理：不算待处理，构建不被阻塞。
+        std::fs::write(root.join(result_filename(&id)), b"{}").unwrap();
+        assert!(pending_request_for_artifact(&artifact, &root, &root).is_none());
+        std::fs::write(root.join(request_filename(&id)), b"{}").unwrap();
+        assert!(pending_request_for_artifact(&artifact, &root, &root).is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn log_tail_respects_utf8_boundaries() {
