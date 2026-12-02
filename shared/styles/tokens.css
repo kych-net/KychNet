@@ -1,30 +1,32 @@
-/* KychNet 设计系统 v2 —— 完全重构版 token。
-   语义色 + 尺度 scale；旧晨昏变量不再作为来源。 */
+/* KychNet 设计系统 v3 —— 与内容端主题同步（晨昏/雾雨/彩虹 × 深浅）。
+   语义 token 名不变，组件层零改动；皮肤由 data-skin/data-theme 驱动。 */
 :root,
 [data-theme="light"] {
-  --k-bg: #f4f5f7;
+  /* 晨昏 · 浅：暖纸底 + 破晓琥珀 */
+  --k-bg: #faf8f5;
   --k-surface: #ffffff;
-  --k-surface-2: #eceef1;
-  --k-surface-3: #e2e5e9;
-  --k-border: #d8dce2;
-  --k-border-strong: #b9c0c9;
-  --k-text: #171a1f;
-  --k-muted: #5b6470;
-  --k-faint: #8a93a0;
-  --k-accent: #2f6fed;
-  --k-accent-strong: #1d55c4;
-  --k-accent-soft: #e8f0fe;
+  --k-surface-2: #f6f3ee;
+  --k-surface-3: #efe9df;
+  --k-border: #e9e3da;
+  --k-border-strong: #dcd4c8;
+  --k-text: #26221e;
+  --k-muted: #7c756c;
+  --k-faint: #a49c91;
+  --k-accent: #b45309;
+  --k-accent-strong: #92400e;
+  --k-accent-soft: #fbf1e3;
   --k-accent-contrast: #ffffff;
-  --k-danger: #c2372e;
-  --k-danger-soft: #fdecea;
-  --k-ok: #177245;
-  --k-ok-soft: #e6f4ec;
+  --k-danger: #b4361f;
+  --k-danger-soft: #fdf1ed;
+  --k-ok: #256b33;
+  --k-ok-soft: #eaf5e9;
   --k-warn: #9a6b00;
   --k-warn-soft: #fdf3d7;
-  --k-ring: rgba(47, 111, 237, 0.35);
-  --k-shadow-1: 0 1px 2px rgba(16, 20, 26, 0.06), 0 1px 6px rgba(16, 20, 26, 0.05);
-  --k-shadow-2: 0 4px 14px rgba(16, 20, 26, 0.10);
-  --k-shadow-3: 0 12px 40px rgba(16, 20, 26, 0.18);
+  --k-ring: rgba(180, 83, 9, 0.28);
+  --k-shadow-1: 0 1px 2px rgba(40, 30, 20, 0.05), 0 1px 6px rgba(40, 30, 20, 0.04);
+  --k-shadow-2: 0 4px 14px rgba(40, 30, 20, 0.10);
+  --k-shadow-3: 0 12px 40px rgba(30, 24, 18, 0.16);
+  --k-spectrum: linear-gradient(90deg, #6366f1, #6d5ce7 48%, #f59e0b);
   --k-r-sm: 6px;
   --k-r-md: 10px;
   --k-r-lg: 14px;
@@ -48,28 +50,86 @@
   color-scheme: light;
 }
 [data-theme="dark"] {
-  --k-bg: #101216;
-  --k-surface: #181b21;
-  --k-surface-2: #20242b;
-  --k-surface-3: #2a2f37;
-  --k-border: #2e343d;
-  --k-border-strong: #414a56;
-  --k-text: #e8eaee;
-  --k-muted: #9aa3af;
-  --k-faint: #6b7480;
-  --k-accent: #6ea0ff;
-  --k-accent-strong: #8fb6ff;
-  --k-accent-soft: #1c2739;
-  --k-accent-contrast: #0d1420;
+  /* 晨昏 · 深：夜靛底 + 琥珀金 */
+  --k-bg: #10131c;
+  --k-surface: #171c27;
+  --k-surface-2: #1c2230;
+  --k-surface-3: #232a3a;
+  --k-border: #2a3140;
+  --k-border-strong: #384156;
+  --k-text: #e9e7e2;
+  --k-muted: #9a9aa6;
+  --k-faint: #6f7480;
+  --k-accent: #f0b057;
+  --k-accent-strong: #f7c982;
+  --k-accent-soft: #2a2216;
+  --k-accent-contrast: #1a1204;
+  --k-danger: #f5a08c;
+  --k-danger-soft: #321a16;
+  --k-ok: #8ee6a8;
+  --k-ok-soft: #15271c;
+  --k-warn: #f0b057;
+  --k-warn-soft: #332a14;
+  --k-ring: rgba(240, 176, 87, 0.35);
+  --k-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --k-shadow-2: 0 4px 14px rgba(0, 0, 0, 0.38);
+  --k-shadow-3: 0 12px 40px rgba(0, 0, 0, 0.5);
+  --k-spectrum: linear-gradient(90deg, #818cf8, #a78bfa 48%, #fbbf24);
+  color-scheme: dark;
+}
+[data-skin="wuyu"] {
+  /* 雾雨 · 固定深：雨云灰青 + 青碧 */
+  --k-bg: #232a2f;
+  --k-surface: #2b343b;
+  --k-surface-2: #313c44;
+  --k-surface-3: #3a464e;
+  --k-border: #3a4750;
+  --k-border-strong: #4a5a64;
+  --k-text: #d9e2e4;
+  --k-muted: #8ba0a6;
+  --k-faint: #64787e;
+  --k-accent: #8fc7cc;
+  --k-accent-strong: #aad8dc;
+  --k-accent-soft: #24343a;
+  --k-accent-contrast: #14262a;
   --k-danger: #f08a80;
   --k-danger-soft: #3a201d;
   --k-ok: #7fd6a4;
   --k-ok-soft: #16281f;
   --k-warn: #e5c07b;
   --k-warn-soft: #332a14;
-  --k-ring: rgba(110, 160, 255, 0.4);
-  --k-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --k-shadow-2: 0 4px 14px rgba(0, 0, 0, 0.45);
-  --k-shadow-3: 0 12px 40px rgba(0, 0, 0, 0.6);
+  --k-ring: rgba(143, 199, 204, 0.35);
+  --k-shadow-1: 0 1px 2px rgba(8, 14, 16, 0.35);
+  --k-shadow-2: 0 4px 14px rgba(8, 14, 16, 0.45);
+  --k-shadow-3: 0 12px 40px rgba(8, 14, 16, 0.55);
+  --k-spectrum: linear-gradient(90deg, #6b8ba4, #7fa3b8 48%, #9fd0d4);
   color-scheme: dark;
+}
+[data-skin="caihong"] {
+  /* 彩虹 · 固定浅：雨后晴空 + 光谱点缀 */
+  --k-bg: #f2f8fb;
+  --k-surface: #ffffff;
+  --k-surface-2: #eaf2f7;
+  --k-surface-3: #dfe9f0;
+  --k-border: #d7e3ec;
+  --k-border-strong: #bcd0de;
+  --k-text: #24303c;
+  --k-muted: #5c6b7a;
+  --k-faint: #8a97a3;
+  --k-accent: #4a5fd0;
+  --k-accent-strong: #3a4cb0;
+  --k-accent-soft: #e8ecfb;
+  --k-accent-contrast: #ffffff;
+  --k-danger: #c2372e;
+  --k-danger-soft: #fdecea;
+  --k-ok: #177245;
+  --k-ok-soft: #e6f4ec;
+  --k-warn: #9a6b00;
+  --k-warn-soft: #fdf3d7;
+  --k-ring: rgba(74, 95, 208, 0.3);
+  --k-shadow-1: 0 1px 2px rgba(36, 48, 60, 0.06), 0 1px 6px rgba(36, 48, 60, 0.05);
+  --k-shadow-2: 0 4px 14px rgba(36, 48, 60, 0.10);
+  --k-shadow-3: 0 12px 40px rgba(36, 48, 60, 0.18);
+  --k-spectrum: linear-gradient(90deg, #ff5d5d, #ff9f40, #ffd93d, #58d68d, #4cc9f0, #5b6ee1, #b06ee1);
+  color-scheme: light;
 }

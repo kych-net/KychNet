@@ -26,6 +26,7 @@ type Props = {
   siteUrl: string;
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
+  skin?: string | null;
   onUserChange: (user: User) => void;
   onLogout: () => void;
 };
@@ -55,7 +56,7 @@ type DeepLink = {
   file?: string;
 };
 
-export function Shell({ user, site, siteUrl, theme, onThemeChange, onUserChange, onLogout }: Props) {
+export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserChange, onLogout }: Props) {
   // 必须在 useRoute 读取 pathname 之前消费深链：读一次参数并 replaceState 清掉，
   // 旧编辑器式链接（/管理/?project=…）按参数直达对应视图路径。
   // ref 保证 StrictMode 双渲染 / 双挂载下只消费一次。
@@ -136,7 +137,7 @@ export function Shell({ user, site, siteUrl, theme, onThemeChange, onUserChange,
       ...views,
       {
         id: "theme",
-        label: theme === "dark" ? "切换到浅色" : "切换到深色",
+        label: skin ? "返回晨昏主题" : theme === "dark" ? "切换到浅色" : "切换到深色",
         hint: "主题",
         run: () => onThemeChange(theme === "dark" ? "light" : "dark"),
       },
@@ -177,7 +178,7 @@ export function Shell({ user, site, siteUrl, theme, onThemeChange, onUserChange,
             命令面板 ⌘K
           </Button>
           <Button variant="ghost" size="sm" onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")}>
-            {theme === "dark" ? "浅色模式" : "深色模式"}
+            {skin ? "返回晨昏主题" : theme === "dark" ? "浅色模式" : "深色模式"}
           </Button>
           <div style={{ position: "relative" }}>
             <button

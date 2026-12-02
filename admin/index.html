@@ -3,11 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- 主题须在首屏绘制前落到 <html>，否则深色模式用户会先看到一帧白底。 -->
+    <!-- 主题须在首屏绘制前落到 <html>：与内容端共用 kych-net-theme / kych-net-skin。 -->
     <script>
       (function () {
         var root = document.documentElement;
         try {
+          var skin = localStorage.getItem("kych-net-skin");
+          if (skin === "wuyu" || skin === "caihong") {
+            root.setAttribute("data-skin", skin);
+            root.setAttribute("data-theme", skin === "caihong" ? "light" : "dark");
+            return;
+          }
+          root.removeAttribute("data-skin");
           var saved = localStorage.getItem("kych-net-theme");
           var dark = saved === "light" || saved === "dark"
             ? saved === "dark"

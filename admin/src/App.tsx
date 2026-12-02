@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, ApiError, SiteSettings, User } from "./api";
 import { AuthPage } from "./pages/AuthPage";
-import { applyTheme, readTheme, Theme } from "./theme";
+import { applySkin, applyTheme, readSkin, readTheme, Theme } from "./theme";
 import { ConfirmProvider } from "@shared/ui/ConfirmProvider";
 import { NavigationGuardProvider } from "@shared/hooks/useLeaveGuard";
 import { ToastProvider } from "@shared/ui/Toast";
@@ -49,10 +49,23 @@ function AppContent() {
   const [siteUrl, setSiteUrl] = useState("");
   const [site, setSite] = useState<SiteSettings>(defaultSite);
   const [theme, setTheme] = useState<Theme>(() => readTheme());
+  const [skin, setSkin] = useState<string | null>(() => readSkin());
 
+  // 皮肤优先：额外主题固定深浅；晨昏才跟随 theme。
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    if (skin) applySkin(skin);
+    else applyTheme(theme);
+  }, [theme, skin]);
+
+  // 内容端在别的标签切主题/皮肤时即时跟随。
+  useEffect(() => {
+    const onStorage = () => {
+      setSkin(readSkin());
+      setTheme(readTheme());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   // 标题跟随站点设置，不再硬编码品牌名；PWA 加到主屏后的名称同源。
   useEffect(() => {
@@ -148,7 +161,8 @@ function AppContent() {
         site={site}
         siteUrl={siteUrl}
         theme={theme}
-        onThemeChange={setTheme}
+        onThemeChange={(next) => { setSkin(null); setTheme(next); }}
+        skin={skin}
         onUserChange={setUser}
         onLogout={() => setUser(null)}
       />
