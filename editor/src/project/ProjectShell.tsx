@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@admin/api";
-import { useMediaQuery } from "../hooks";
+import { useMediaQuery } from "@shared/hooks/useMediaQuery";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 import { useConfirm } from "../confirm";
 import type { ChangeMap, LocalChange } from "./drafts";
 import { draftKey, flushPersist, loadChanges, normalizeChange, persistChanges } from "./drafts";
@@ -45,7 +47,12 @@ export function ProjectShell({
   const [refName, setRefName] = useState(initialRef || project.default_branch);
   const refNameRef = useRef(refName);
   refNameRef.current = refName;
-  const [refs, setRefs] = useState<ProjectRefs | null>(null);
+  // 引用概览三态交给 useResource（内建代际守卫）：慢响应回来时代际已变则丢弃。
+  const refsRes = useResource<ProjectRefs>(
+    () => api.projectRefs(project.id, refName),
+    [project.id, refName],
+  );
+  const refs = refsRes.data;
   const [tab, setTab] = useState<Tab>(() => {
     const value = new URLSearchParams(window.location.search).get("tab");
     return TABS.some((item) => item.key === value) ? (value as Tab) : "files";
@@ -62,10 +69,7 @@ export function ProjectShell({
   const [newOpen, setNewOpen] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [dir, setDir] = useState("");
-  const [refsStatus, setRefsStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [refsError, setRefsError] = useState("");
   const openEpoch = useRef(0);
-  const refsEpoch = useRef(0);
   const { confirm, confirmNode } = useConfirm();
 
   const isBranch = refs?.branches.includes(refName) ?? refName === project.default_branch;
@@ -87,39 +91,23 @@ export function ProjectShell({
     [project.id, refName],
   );
 
-  const loadRefs = useCallback(
-    async (token: number) => {
-      setRefsStatus((current) => (current === "error" ? "loading" : current));
-      setRefsError("");
-      try {
-        const res = await api.projectRefs(project.id, refName);
-        if (refsEpoch.current !== token) return;
-        setRefs(res);
-        setRefsStatus("ready");
-      } catch (e) {
-        if (refsEpoch.current !== token) return;
-        // 引用加载失败不能当成「空项目」：保留错误态，界面给出重试入口。
-        setRefsError(errText(e));
-        setRefsStatus("error");
-        setError(errText(e));
-      }
-    },
-    [project.id, refName],
-  );
-
-  // ref 变化时：换一桶本地草稿、重新取引用概览。
+  // 引用加载失败不能当成「空项目」：错误态由 refsRes 呈现并给重试入口，
+  // 同时保留顶部横幅提示（与旧实现一致）。
   useEffect(() => {
-    const token = ++refsEpoch.current;
+    if (refsRes.error) setError(refsRes.error);
+  }, [refsRes.error]);
+
+  // ref 变化时换一桶本地草稿；引用概览由 useResource 按 deps 自动重取。
+  useEffect(() => {
     const loaded = loadChanges(draftKey(project.id, refName));
     changesRef.current = loaded;
     setChanges(loaded);
-    void loadRefs(token);
-  }, [refName, project.id, loadRefs]);
+  }, [refName, project.id]);
 
   const refresh = useCallback(async () => {
     setRefreshKey((value) => value + 1);
     setError("");
-    await loadRefs(++refsEpoch.current);
+    refsRes.refresh();
     if (openPath) {
       const token = ++openEpoch.current;
       try {
@@ -136,7 +124,7 @@ export function ProjectShell({
         // 文件可能在提交里被删掉，保留编辑器里的当前内容。
       }
     }
-  }, [loadRefs, openPath, project.id, refName]);
+  }, [refsRes.refresh, openPath, project.id, refName]);
 
   // 深链同步到地址栏，方便把某个分支 / 文件直接发给别人。
   useEffect(() => {
@@ -328,7 +316,7 @@ export function ProjectShell({
         }
         setError(`目标路径已有未提交改动：${to}；服务端文件已移动，源路径改动仍保留在本地，请先处理冲突`);
         notify("文件已移动，但本地草稿存在路径冲突");
-        if (refNameRef.current === refName) await loadRefs(++refsEpoch.current);
+        if (refNameRef.current === refName) refsRes.refresh();
         return;
       }
       if (existing) next[to] = { ...existing, path: to, baseOid: result.item.oid };
@@ -354,9 +342,9 @@ export function ProjectShell({
         setRefreshKey((value) => value + 1);
       }
       notify(existing ? "文件已移动，未提交改动已保留" : "文件已移动");
-      await loadRefs(++refsEpoch.current);
+      refsRes.refresh();
     },
-    [openPath, openFile, project.id, refName, applyChanges, notify, loadRefs],
+    [openPath, openFile, project.id, refName, applyChanges, notify, refsRes.refresh],
   );
 
   const deleteFile = useCallback(
@@ -473,11 +461,11 @@ export function ProjectShell({
                 </div>
               )}
               {readOnly && <div className="pv-readonly">当前引用只读；切到分支即可编辑。</div>}
-              {refsStatus === "error" && (
-                <div className="pv-error-state" role="alert">
-                  <p>加载引用失败：{refsError || "请求出错"}</p>
-                  <button type="button" className="pv-btn" onClick={() => void refresh()}>重试</button>
-                </div>
+              {refsRes.error && (
+                <ErrorState
+                  message={`加载引用失败：${refsRes.error}`}
+                  onRetry={() => void refresh()}
+                />
               )}
               <FileTree
                 projectId={project.id}
@@ -533,17 +521,15 @@ export function ProjectShell({
           />
         )}
 
-        {!refs && tab !== "files" && refsStatus === "loading" && (
+        {!refs && tab !== "files" && refsRes.loading && (
           <div className="pv-loading">加载引用…</div>
         )}
 
-        {!refs && tab !== "files" && refsStatus === "error" && (
-          <div className="pv-error-state" role="alert">
-            <p>加载引用失败：{refsError || "请求出错"}</p>
-            <button type="button" className="pv-btn pv-btn-accent" onClick={() => void refresh()} disabled={busy}>
-              重试
-            </button>
-          </div>
+        {!refs && tab !== "files" && refsRes.error && (
+          <ErrorState
+            message={`加载引用失败：${refsRes.error}`}
+            onRetry={() => void refresh()}
+          />
         )}
 
         {refs && tab === "history" && (

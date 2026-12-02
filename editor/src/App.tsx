@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type Content, type ContentFormat, type Project, type User } from "@admin/api";
 import type { PageLink } from "@admin/components/editorCompletions";
+import { useResource } from "@shared/hooks/useResource";
+import { CommandPalette, type Command } from "@shared/ui/CommandPalette";
 import { PagePicker } from "./PagePicker";
 import { ProjectPicker } from "./project/ProjectPicker";
 import { Modal } from "./Modal";
 import { useVisualViewport } from "./hooks";
-import { errText } from "./project/types";
 
 // 编辑器与项目工作区（CodeMirror 核心较重）都按需加载，页面选择器先轻量呈现。
 const EditorShell = lazy(() =>
@@ -20,7 +21,8 @@ type Mode = "pages" | "projects";
 
 function initialTheme(): "light" | "dark" {
   try {
-    const saved = localStorage.getItem("kychnet-editor-theme");
+    // 与管理端 / 内容站共用同一个主题键；旧编辑器键只作一次性迁移来源。
+    const saved = localStorage.getItem("kych-net-theme") ?? localStorage.getItem("kychnet-editor-theme");
     if (saved === "light" || saved === "dark") return saved;
   } catch {
     // 存储被禁用时仍可使用默认主题。
@@ -50,27 +52,37 @@ export function App() {
   const [authAttempt, setAuthAttempt] = useState(0);
   const [mode, setMode] = useState<Mode>(initialMode);
 
-  const [pages, setPages] = useState<Content[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [pagesError, setPagesError] = useState("");
   const [active, setActive] = useState<Content | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   // 编辑器实例由「打开动作」决定，而不是页面 id：自动保存把新建页变成有 id
   // 的页面时不能重建组件，否则输入内容 / undo / 光标都会丢。
   const [editorKey, setEditorKey] = useState(0);
 
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(true);
-  const [projectsError, setProjectsError] = useState("");
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [projectRef, setProjectRef] = useState<string | undefined>(undefined);
   const [projectFile, setProjectFile] = useState<string | undefined>(undefined);
   const deepLinkOpened = useRef(false);
 
+  // 列表三态交给 useResource（内建代际守卫）。未登录时保持加载态：
+  // 挂起的 Promise 不会 resolve，登录完成后 deps 变化再真正拉取，
+  // 避免登录前闪现「空列表」。失败与「没有内容」必须区分，否则用户会
+  // 以为内容被清空了。
+  const pagesRes = useResource<Content[]>(
+    () => (user ? api.contents().then((res) => res.items) : new Promise<Content[]>(() => {})),
+    [user?.id],
+  );
+  const projectsRes = useResource<Project[]>(
+    () => (user ? api.projects().then((res) => res.items) : new Promise<Project[]>(() => {})),
+    [user?.id],
+  );
+  const pages = pagesRes.data ?? [];
+  const projects = projectsRes.data ?? [];
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
-      localStorage.setItem("kychnet-editor-theme", theme);
+      localStorage.setItem("kych-net-theme", theme);
+      localStorage.removeItem("kychnet-editor-theme");
     } catch {
       // 主题偏好写入失败不影响编辑器使用。
     }
@@ -95,45 +107,10 @@ export function App() {
     return () => controller.abort();
   }, [authAttempt]);
 
-  const loadPages = useCallback(async () => {
-    setLoading(true);
-    setPagesError("");
-    try {
-      const res = await api.contents();
-      setPages(res.items);
-    } catch (error) {
-      // 失败与「没有页面」必须区分：否则用户会以为内容被清空了。
-      setPages([]);
-      setPagesError(errText(error));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const loadProjects = useCallback(async () => {
-    setProjectsLoading(true);
-    setProjectsError("");
-    try {
-      const res = await api.projects();
-      setProjects(res.items);
-    } catch (error) {
-      setProjects([]);
-      setProjectsError(errText(error));
-    } finally {
-      setProjectsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!user) return;
-    void loadPages();
-    void loadProjects();
-  }, [user, loadPages, loadProjects]);
-
   // 深链 ?page=<id> 直达某页；?project=<id> 直达项目工作区。
   // 只在首次拿到列表时处理一次：保存后列表刷新不能把用户踢回别的页面。
   useEffect(() => {
-    if (!user || loading || deepLinkOpened.current) return;
+    if (!user || pagesRes.loading || deepLinkOpened.current) return;
     const params = new URLSearchParams(window.location.search);
     const id = params.get("page");
     if (!id) {
@@ -146,7 +123,7 @@ export function App() {
       setActive(found);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loading, pages]);
+  }, [user, pagesRes.loading, pagesRes.data]);
 
   useEffect(() => {
     if (!user) return;
@@ -180,19 +157,20 @@ export function App() {
   const onSaved = useCallback((item: Content) => {
     // 只同步数据，不动 editorKey：组件保持同一个实例。
     setActive(item);
-    setPages((prev) => {
-      const idx = prev.findIndex((p) => p.id === item.id);
+    pagesRes.setData((prev) => {
+      const list = prev ?? [];
+      const idx = list.findIndex((p) => p.id === item.id);
       if (idx >= 0) {
-        const next = [...prev];
+        const next = [...list];
         next[idx] = item;
         return next;
       }
-      return [item, ...prev];
+      return [item, ...list];
     });
     const url = new URL(window.location.href);
     url.searchParams.set("page", item.id);
     window.history.replaceState(null, "", url);
-  }, []);
+  }, [pagesRes.setData]);
 
   const onBack = useCallback(() => {
     setActive(null);
@@ -200,8 +178,8 @@ export function App() {
     const url = new URL(window.location.href);
     url.searchParams.delete("page");
     window.history.replaceState(null, "", url);
-    void loadPages();
-  }, [loadPages]);
+    pagesRes.refresh();
+  }, [pagesRes.refresh]);
 
   const createNew = useCallback((slug: string, format: ContentFormat) => {
     setActive({
@@ -224,6 +202,19 @@ export function App() {
     setEditorKey((value) => value + 1);
   }, []);
 
+  // Ctrl+K 命令面板：模式切换/新建/主题/管理端。
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const switchMode = useCallback((next: Mode) => {
     setMode(next);
     setActive(null);
@@ -237,6 +228,45 @@ export function App() {
     else url.searchParams.delete("tab");
     window.history.replaceState(null, "", url);
   }, []);
+
+  const commands = useMemo<Command[]>(
+    () => [
+      {
+        id: "mode-pages",
+        label: "内容编辑",
+        hint: "切换模式",
+        run: () => switchMode("pages"),
+      },
+      {
+        id: "mode-projects",
+        label: "项目工作区",
+        hint: "切换模式",
+        run: () => switchMode("projects"),
+      },
+      {
+        id: "new-page",
+        label: "新建页面",
+        hint: "内容",
+        run: () => {
+          switchMode("pages");
+          setNewOpen(true);
+        },
+      },
+      {
+        id: "theme",
+        label: theme === "dark" ? "切换到浅色" : "切换到深色",
+        hint: "主题",
+        run: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+      },
+      {
+        id: "admin",
+        label: "前往管理端",
+        hint: "/管理/",
+        run: () => window.open("/管理/", "_blank", "noreferrer"),
+      },
+    ],
+    [switchMode, theme],
+  );
 
   const openProject = useCallback(async (id: string) => {
     try {
@@ -263,16 +293,16 @@ export function App() {
     for (const key of ["project", "ref", "file", "tab"]) url.searchParams.delete(key);
     url.searchParams.set("tab", "projects");
     window.history.replaceState(null, "", url);
-    void loadProjects();
-  }, [loadProjects]);
+    projectsRes.refresh();
+  }, [projectsRes.refresh]);
 
   const createProject = useCallback(
     async (slug: string, description: string) => {
       const res = await api.createProject({ slug, description });
-      await loadProjects();
+      projectsRes.refresh();
       await openProject(res.item.id);
     },
-    [loadProjects, openProject],
+    [projectsRes.refresh, openProject],
   );
 
   const importProject = useCallback(
@@ -283,10 +313,10 @@ export function App() {
         description,
         branch: branch || undefined,
       });
-      await loadProjects();
+      projectsRes.refresh();
       await openProject(res.item.id);
     },
-    [loadProjects, openProject],
+    [projectsRes.refresh, openProject],
   );
 
   return (
@@ -315,9 +345,9 @@ export function App() {
       {user && !active && !activeProject && mode === "pages" && (
         <PagePicker
           pages={pages}
-          loading={loading}
-          error={pagesError}
-          onRetry={() => void loadPages()}
+          loading={pagesRes.loading}
+          error={pagesRes.error}
+          onRetry={pagesRes.retry}
           mode={mode}
           onMode={switchMode}
           onOpen={(id) => {
@@ -331,9 +361,9 @@ export function App() {
       {user && !active && !activeProject && mode === "projects" && (
         <ProjectPicker
           projects={projects}
-          loading={projectsLoading}
-          error={projectsError}
-          onRetry={() => void loadProjects()}
+          loading={projectsRes.loading}
+          error={projectsRes.error}
+          onRetry={projectsRes.retry}
           onMode={switchMode}
           onOpen={(id) => void openProject(id)}
           onCreate={createProject}
@@ -373,6 +403,11 @@ export function App() {
       {newOpen && (
         <NewPageModal onCreate={createNew} onClose={() => setNewOpen(false)} />
       )}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        commands={commands}
+      />
     </div>
   );
 }

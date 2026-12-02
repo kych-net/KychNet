@@ -3,11 +3,12 @@ import type { EditorView } from "@codemirror/view";
 import { CodeEditor } from "@admin/components/CodeEditor";
 import type { PageLink } from "@admin/components/editorCompletions";
 import { api, type Content, type ContentFormat } from "@admin/api";
+import { useMediaQuery } from "@shared/hooks/useMediaQuery";
 import { Toolbar } from "./Toolbar";
 import { Preview } from "./Preview";
 import { Modal } from "./Modal";
 import { useConfirm } from "./confirm";
-import { MAX_DRAFT_BYTES, useAutosave, useMediaQuery, type SaveStatus } from "./hooks";
+import { MAX_DRAFT_BYTES, useAutosave, type SaveStatus } from "./hooks";
 
 const FORMATS: ContentFormat[] = ["markdown", "html", "typst", "wikidot", "css", "svg"];
 const STATUS_TEXT: Record<SaveStatus, string> = {
@@ -366,15 +367,10 @@ export function EditorShell({
             <span className={`fmt-badge fmt-${format}`}>{format}</span>
             {!published && <span className="draft-tag">草稿</span>}
           </button>
-          <span className={`status-pill st-${status}`} role="status" aria-live="polite">
-            <span className="dot" aria-hidden="true" />
-            {STATUS_TEXT[status]}
-          </span>
           <div className="topbar-actions">
             <button type="button" className="icon-btn" onClick={() => setPreviewOn((v) => !v)} aria-pressed={previewOn} title="预览" aria-label="预览">👁</button>
             <button type="button" className="icon-btn" onClick={() => setFocus(true)} title="专注模式" aria-label="专注模式">⛶</button>
             <button type="button" className="icon-btn" onClick={onToggleTheme} title={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"} aria-label={theme === "dark" ? "切换为浅色主题" : "切换为深色主题"}>◐</button>
-            <button type="button" className="btn btn-accent save-btn" onClick={() => void flush()} disabled={status === "saving"}>保存</button>
           </div>
         </header>
       )}
@@ -427,6 +423,20 @@ export function EditorShell({
           />
         </div>
         {split && <Preview ref={previewFrameRef} format={format} body={body} active={previewOn} />}
+      </div>
+
+      {/* 常驻保存条：任何宽度 / 专注模式下都可见，不藏进设置弹窗或顶栏。 */}
+      <div className="save-bar" role="group" aria-label="保存">
+        {dirty && <span className="draft-tag save-bar-dirty">未保存</span>}
+        <span className={`status-pill st-${status}`} role="status" aria-live="polite">
+          <span className="dot" aria-hidden="true" />
+          {STATUS_TEXT[status]}
+        </span>
+        <label className="save-bar-publish">
+          <input type="checkbox" checked={published} onChange={(e) => setPublished(e.target.checked)} />
+          发布
+        </label>
+        <button type="button" className="btn btn-accent save-btn" onClick={() => void flush()} disabled={status === "saving"}>保存</button>
       </div>
 
       <Toolbar format={format} view={view} />

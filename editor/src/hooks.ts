@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "./project/types";
 
+// 媒体查询统一走共享原语层；这里 re-export 保持既有 import 路径可用。
+export { useMediaQuery, usePolling } from "@shared/hooks/useMediaQuery";
+
 // 可视视口：移动端软键盘弹出时 visualViewport 收缩，据此把编辑区与工具栏
 // 顶到键盘上方，避免遮挡。不支持 visualViewport 的环境退化为 innerHeight。
 export function useVisualViewport() {
@@ -25,20 +28,6 @@ export function useVisualViewport() {
     };
   }, []);
   return vp;
-}
-
-export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() =>
-    typeof window !== "undefined" ? window.matchMedia(query).matches : false,
-  );
-  useEffect(() => {
-    const mql = window.matchMedia(query);
-    const onChange = () => setMatches(mql.matches);
-    onChange();
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, [query]);
-  return matches;
 }
 
 export type SaveStatus = "idle" | "dirty" | "saving" | "saved" | "error";

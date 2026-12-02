@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@admin/api";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 import { ServerDiffView } from "./DiffView";
 import { useBusy } from "../useBusy";
 import type { PrDetail, ProjectRefs, PullRequest } from "./types";
@@ -25,7 +27,12 @@ export function PrsView({
   onChanged: () => void;
   onNotify: (message: string) => void;
 }) {
-  const [prs, setPrs] = useState<PullRequest[]>([]);
+  // 列表三态交给 useResource（内建代际守卫）；refreshKey 变化即重取。
+  const prsRes = useResource<PullRequest[]>(
+    () => api.prs(projectId).then((res) => res.items),
+    [projectId, refreshKey],
+  );
+  const prs = prsRes.data ?? [];
   const [detail, setDetail] = useState<PrDetail | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -35,26 +42,14 @@ export function PrsView({
   const [target, setTarget] = useState(refs.default_branch);
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
-  const epoch = useRef(0);
   // 详情请求单独计数：慢响应不能覆盖用户后点的 PR。
   const detailEpoch = useRef(0);
   const { busy, error: actionError, run: runAction } = useBusy();
 
-  const load = useCallback(async (token: number) => {
-    try {
-      const res = await api.prs(projectId);
-      if (epoch.current !== token) return;
-      setPrs(res.items);
-    } catch (e) {
-      if (epoch.current === token) setError(errText(e));
-    }
-  }, [projectId]);
-
   useEffect(() => {
-    const token = ++epoch.current;
+    // 列表换了（刷新）：作废所有在途详情请求。
     detailEpoch.current += 1;
-    void load(token);
-  }, [load, refreshKey]);
+  }, [projectId, refreshKey]);
 
   const open = async (number: number) => {
     if (selected === number) {
@@ -80,9 +75,8 @@ export function PrsView({
     const ok = await runAction(async () => {
       await action();
       onNotify(success);
+      // onChanged 会推进父组件 refreshKey，列表由 useResource 自动重取。
       onChanged();
-      const token = ++epoch.current;
-      await load(token);
       if (selected !== null) {
         const detailToken = ++detailEpoch.current;
         const res = await api.prDetail(projectId, selected);
@@ -112,6 +106,8 @@ export function PrsView({
         <button type="button" className="pv-btn pv-btn-accent" onClick={() => setCreating((v) => !v)}>＋ 新建</button>
       </div>
       {(error || actionError) && <p className="pv-error" role="alert">{error || actionError}</p>}
+      {/* 失败与「还没有拉取请求」必须区分：加载失败给重试入口。 */}
+      {prsRes.error && <ErrorState message={prsRes.error} onRetry={prsRes.retry} />}
 
       {creating && (
         <section className="pv-card">
@@ -130,7 +126,8 @@ export function PrsView({
         </section>
       )}
 
-      {prs.length === 0 && !creating && <p className="pv-hint">还没有拉取请求。</p>}
+      {prsRes.loading && prs.length === 0 && !prsRes.error && <p className="pv-hint">加载中…</p>}
+      {prs.length === 0 && !creating && !prsRes.loading && !prsRes.error && <p className="pv-hint">还没有拉取请求。</p>}
 
       {prs.map((pr) => (
         <section className="pv-card pv-pr-item" key={pr.id}>

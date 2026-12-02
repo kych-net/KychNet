@@ -98,6 +98,38 @@ export function ChangesView({
 
       {readOnly && <div className="pv-readonly">当前 ref 不是分支，无法提交。请切换到分支。</div>}
 
+      {/* 提交条常驻面板顶部（sticky）：列表再长，提交按钮也始终可见。 */}
+      <div className="pv-commit-box">
+        <label className="pv-field">
+          <span>提交说明</span>
+          <textarea
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="描述这次改动…"
+            rows={2}
+            maxLength={MESSAGE_MAX}
+            aria-describedby="pv-commit-message-count"
+            disabled={readOnly || busy}
+          />
+        </label>
+        <p className="pv-hint pv-char-count" id="pv-commit-message-count">
+          {message.length}/{MESSAGE_MAX} 字
+        </p>
+        {/* 校验/请求错误紧贴提交按钮显示：列表很长时用户不会错过。 */}
+        {(error || busyError) && (
+          <p className="pv-error pv-commit-error" role="alert">{error || busyError}</p>
+        )}
+        <div className="pv-inline-actions">
+          <button type="button" className="pv-btn pv-btn-accent" onClick={() => void commit()} disabled={readOnly || busy || chosen.length === 0}>
+            {busy ? "提交中…" : `提交 ${chosen.length} 个变更`}
+          </button>
+          <button type="button" className="pv-btn" onClick={() => void discard()} disabled={busy}>
+            放弃{chosen.length ? "所选" : "全部"}草稿
+          </button>
+        </div>
+        <p className="pv-hint">提交会一次性生成一个新的 commit，并触发默认分支的站点构建。</p>
+      </div>
+
       <div className="pv-change-list">
         {paths.map((path) => {
           const change = changes[path];
@@ -129,37 +161,6 @@ export function ChangesView({
             </section>
           );
         })}
-      </div>
-
-      <div className="pv-commit-box">
-        <label className="pv-field">
-          <span>提交说明</span>
-          <textarea
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="描述这次改动…"
-            rows={2}
-            maxLength={MESSAGE_MAX}
-            aria-describedby="pv-commit-message-count"
-            disabled={readOnly || busy}
-          />
-        </label>
-        <p className="pv-hint pv-char-count" id="pv-commit-message-count">
-          {message.length}/{MESSAGE_MAX} 字
-        </p>
-        {/* 校验/请求错误紧贴提交按钮显示：列表很长时用户不会错过。 */}
-        {(error || busyError) && (
-          <p className="pv-error pv-commit-error" role="alert">{error || busyError}</p>
-        )}
-        <div className="pv-inline-actions">
-          <button type="button" className="pv-btn pv-btn-accent" onClick={() => void commit()} disabled={readOnly || busy || chosen.length === 0}>
-            {busy ? "提交中…" : `提交 ${chosen.length} 个变更`}
-          </button>
-          <button type="button" className="pv-btn" onClick={() => void discard()} disabled={busy}>
-            放弃{chosen.length ? "所选" : "全部"}草稿
-          </button>
-        </div>
-        <p className="pv-hint">提交会一次性生成一个新的 commit，并触发默认分支的站点构建。</p>
       </div>
 
       {confirmNode}

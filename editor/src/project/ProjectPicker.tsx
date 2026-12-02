@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ErrorState } from "@shared/ui/States";
 import type { Project } from "./types";
 import { errText, formatTime } from "./types";
 
@@ -106,12 +107,7 @@ export function ProjectPicker({
       <div className="picker-list">
         {loading && <div className="picker-empty">加载中…</div>}
         {!loading && error && (
-          <div className="picker-error" role="alert">
-            <p>加载项目失败：{error}</p>
-            {onRetry && (
-              <button type="button" className="btn" onClick={onRetry}>重试</button>
-            )}
-          </div>
+          <ErrorState message={`加载项目失败：${error}`} onRetry={onRetry} />
         )}
         {!loading && !error && filtered.length === 0 && <div className="picker-empty">没有匹配的项目</div>}
         {!loading && !error && filtered.map((project) => (

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@admin/api";
+import { useResource } from "@shared/hooks/useResource";
+import { ErrorState } from "@shared/ui/States";
 import { ServerDiffView } from "./DiffView";
 import { useConfirm } from "../confirm";
 import { useBusy } from "../useBusy";
@@ -7,6 +9,8 @@ import type { CommitDetail, CommitSummary } from "./types";
 import { copyText, errText, firstLine, formatTime, shortOid } from "./types";
 
 const PAGE = 50;
+
+type CommitPage = { items: CommitSummary[]; hasMore: boolean; offset: number };
 
 export function HistoryView({
   projectId,
@@ -25,50 +29,54 @@ export function HistoryView({
   onChanged: () => void;
   onNotify: (message: string) => void;
 }) {
-  const [commits, setCommits] = useState<CommitSummary[]>([]);
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [branchName, setBranchName] = useState("");
-  const epoch = useRef(0);
   // 详情请求单独计数：慢响应不能覆盖用户后点的提交。
   const detailEpoch = useRef(0);
-  const { busy: acting, error: actionError, run } = useBusy();
+  const { busy: acting, error: actionError, setError, run } = useBusy();
   const { confirm, confirmNode } = useConfirm();
 
-  const load = useCallback(
-    async (start: number, token: number) => {
-      setBusy(true);
-      setError("");
-      try {
-        const res = await api.commits(projectId, refName, PAGE, start);
-        if (epoch.current !== token) return;
-        setCommits((prev) => (start === 0 ? res.items : [...prev, ...res.items]));
-        setHasMore(res.items.length === PAGE);
-        setOffset(start + res.items.length);
-      } catch (e) {
-        if (epoch.current === token) setError(errText(e));
-      } finally {
-        if (epoch.current === token) setBusy(false);
-      }
-    },
-    [projectId, refName],
-  );
+  // 分页请求描述：start=0 且 reset 时替换列表，否则追加「加载更多」结果。
+  // 分支 / 刷新（listKey 变化）时在渲染期同步重置，保证 useResource 的
+  // effect 触发时 fetcher 读到的是重置后的请求。
+  const request = useRef({ start: 0, reset: true });
+  const [loadKey, setLoadKey] = useState(0);
+  const listKey = `${projectId}|${refName}|${refreshKey}`;
+  const lastListKey = useRef(listKey);
+  if (lastListKey.current !== listKey) {
+    lastListKey.current = listKey;
+    request.current = { start: 0, reset: true };
+  }
+  const pageData = useRef<CommitPage | null>(null);
+  const commitsRes = useResource<CommitPage>(async () => {
+    const { start, reset } = request.current;
+    const res = await api.commits(projectId, refName, PAGE, start);
+    const prev = reset ? [] : (pageData.current?.items ?? []);
+    return {
+      items: [...prev, ...res.items],
+      hasMore: res.items.length === PAGE,
+      offset: start + res.items.length,
+    };
+  }, [projectId, refName, refreshKey, loadKey]);
+  pageData.current = commitsRes.data;
+  const commits = commitsRes.data?.items ?? [];
+  const hasMore = commitsRes.data?.hasMore ?? false;
+  const offset = commitsRes.data?.offset ?? 0;
+  const busy = commitsRes.loading;
+
+  const reload = () => {
+    request.current = { start: 0, reset: true };
+    setLoadKey((value) => value + 1);
+  };
 
   useEffect(() => {
-    const token = ++epoch.current;
     // 列表换了（分支 / 刷新）：作废所有在途详情请求。
     detailEpoch.current += 1;
-    setCommits([]);
     setDetail(null);
     setSelected(null);
-    setOffset(0);
-    void load(0, token);
-  }, [load, refreshKey]);
+  }, [projectId, refName, refreshKey]);
 
   const select = async (oid: string) => {
     if (selected === oid) {
@@ -115,7 +123,7 @@ export function HistoryView({
       setMessage("");
       onNotify("已生成还原提交");
       onChanged();
-      void load(0, ++epoch.current);
+      reload();
     });
   };
 
@@ -129,7 +137,7 @@ export function HistoryView({
     });
   };
 
-  const shownError = error || actionError;
+  const shownError = actionError;
 
   return (
     <div className="pv-history">
@@ -138,9 +146,11 @@ export function HistoryView({
           <h2>提交历史</h2>
           <p className="pv-hint"><code className="pv-path">{refName}</code> · 点击提交查看差异</p>
         </div>
-        <button type="button" className="pv-btn pv-btn-ghost" onClick={() => void load(0, ++epoch.current)} disabled={busy}>刷新</button>
+        <button type="button" className="pv-btn pv-btn-ghost" onClick={reload} disabled={busy}>刷新</button>
       </div>
       {shownError && <p className="pv-error" role="alert">{shownError}</p>}
+      {/* 失败与「暂无提交」必须区分：加载失败给重试入口，而不是空态文案。 */}
+      {commitsRes.error && <ErrorState message={commitsRes.error} onRetry={commitsRes.retry} />}
 
       <div className="pv-commit-list">
         {commits.map((commit) => (
@@ -176,9 +186,20 @@ export function HistoryView({
         ))}
       </div>
 
-      {commits.length === 0 && !busy && !shownError && <p className="pv-hint">暂无提交。</p>}
+      {busy && commits.length === 0 && !commitsRes.error && <p className="pv-hint">加载中…</p>}
+      {commits.length === 0 && !busy && !commitsRes.error && !shownError && <p className="pv-hint">暂无提交。</p>}
       {hasMore && (
-        <button type="button" className="pv-btn pv-btn-block" onClick={() => void load(offset, epoch.current)} disabled={busy}>加载更多</button>
+        <button
+          type="button"
+          className="pv-btn pv-btn-block"
+          onClick={() => {
+            request.current = { start: offset, reset: false };
+            setLoadKey((value) => value + 1);
+          }}
+          disabled={busy}
+        >
+          加载更多
+        </button>
       )}
 
       {confirmNode}
