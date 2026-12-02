@@ -123,10 +123,14 @@ export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserC
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const navViews: View[] = ["contents", "projects", ...(user.is_admin ? adminViews : []), "profile"];
+  const navGroups: Array<{ label: string; items: View[] }> = [
+    { label: "工作区", items: ["contents", "projects"] },
+    ...(user.is_admin ? [{ label: "管理", items: adminViews }] : []),
+    { label: "账户", items: ["profile"] as View[] },
+  ];
 
   const commands = useMemo<Command[]>(() => {
-    const views: Command[] = navViews.map((v) => ({
+    const views: Command[] = navGroups.flatMap((group) => group.items).map((v) => ({
       id: `view-${v}`,
       label: viewMeta[v].title,
       hint: "切换视图",
@@ -159,18 +163,25 @@ export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserC
           )}
           <strong className="k-truncate">{site.site_name || "KychNet"}</strong>
         </div>
-        <nav className="k-nav" aria-label="主导航">
-          {navViews.map((v) => (
-            <button
-              key={v}
-              type="button"
-              className={effective === v ? "k-nav-item k-nav-item-active" : "k-nav-item"}
-              aria-current={effective === v ? "page" : undefined}
-              onClick={() => void navigate(v)}
-            >
-              <span>{viewMeta[v].title}</span>
-              {dirty && effective === v && <Badge tone="warn">未保存</Badge>}
-            </button>
+        <nav aria-label="主导航">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              <div className="k-nav-group" aria-hidden="true">{group.label}</div>
+              <div className="k-nav">
+                {group.items.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={effective === v ? "k-nav-item k-nav-item-active" : "k-nav-item"}
+                    aria-current={effective === v ? "page" : undefined}
+                    onClick={() => void navigate(v)}
+                  >
+                    <span>{viewMeta[v].title}</span>
+                    {dirty && effective === v && <Badge tone="warn">未保存</Badge>}
+                  </button>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
         <div className="k-sidebar-foot">
@@ -202,6 +213,7 @@ export function Shell({ user, site, siteUrl, theme, skin, onThemeChange, onUserC
               )}
               <button
                 role="menuitem"
+                className="k-menu-danger"
                 onClick={async () => {
                   if (!(await canLeave())) return;
                   await api.logout().catch(() => undefined);

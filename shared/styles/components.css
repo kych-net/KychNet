@@ -251,3 +251,50 @@
   .k-palette-list { max-height: 52dvh; }
   .k-toasts { right: var(--k-space-3); left: var(--k-space-3); width: auto; bottom: calc(72px + env(safe-area-inset-bottom)); }
 }
+
+/* ---------- 视觉精修 · 第二轮 ---------- */
+.k-page-head h1 { position: relative; padding-left: 14px; }
+.k-page-head h1::before {
+  content: ""; position: absolute; left: 0; top: 6%; bottom: 6%; width: 4px;
+  border-radius: 4px; background: var(--k-spectrum);
+}
+.k-section-head h2 { position: relative; padding-left: 13px; }
+.k-section-head h2::before {
+  content: ""; position: absolute; left: 0; top: 18%; width: 4px; height: 64%;
+  border-radius: 3px; background: var(--k-spectrum); opacity: 0.75;
+}
+.k-nav-group {
+  font-size: var(--k-font-xs); color: var(--k-faint); letter-spacing: 0.08em;
+  padding: var(--k-space-3) var(--k-space-2) 2px; text-transform: uppercase;
+}
+.k-nav-group + .k-nav { margin-top: calc(-1 * var(--k-space-2)); }
+.k-btn-primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--k-shadow-2); }
+.k-btn-primary:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+.k-badge { border: 1px solid transparent; }
+.k-badge-warn, .k-badge-danger { border-color: currentColor; }
+.k-table tbody tr { transition: background 0.12s ease; }
+.k-table tbody tr:hover td { background: color-mix(in srgb, var(--k-accent-soft) 45%, transparent); }
+.k-table td code, .k-table td .k-mono { font-size: var(--k-font-sm); color: var(--k-muted); }
+.k-table td { font-variant-numeric: tabular-nums; }
+.k-dialog-title { position: relative; padding-left: 13px; }
+.k-dialog-title::before {
+  content: ""; position: absolute; left: 0; top: 15%; width: 4px; height: 70%;
+  border-radius: 3px; background: var(--k-spectrum); opacity: 0.75;
+}
+.unsaved-badge, .k-badge-warn { animation: k-pulse 2.2s ease infinite; }
+@keyframes k-pulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--k-warn) 18%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .k-badge-warn { animation: none; } }
+.k-palette-recent { padding: 4px 8px 0; font-size: var(--k-font-xs); color: var(--k-faint); letter-spacing: 0.06em; }
+.k-menu [role="menuitem"].k-menu-danger { color: var(--k-danger); }
+.k-menu [role="menuitem"].k-menu-danger:hover { background: var(--k-danger-soft); color: var(--k-danger); }
+
+/* 移动端底部栏：当前项光谱下划线＋sheet 顶部把手 */
+@media (max-width: 860px) {
+  .k-nav-item-active::before { top: auto; bottom: 3px; left: 18%; right: 18%; height: 3px; width: auto; }
+  .k-nav-item::before { content: none; }
+  .k-nav-item-active::before { content: ""; }
+  .k-dialog::after {
+    content: ""; position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+    width: 36px; height: 4px; border-radius: 4px; background: var(--k-border-strong);
+  }
+}
