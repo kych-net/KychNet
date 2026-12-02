@@ -231,7 +231,7 @@ impl ServerBuildCtl {
             .and_then(|item| pending_request_for_artifact(item, &deploy_request_dir));
         let deployment = restore_deployment(
             &deploy_result_dir,
-            artifact.as_ref().map(|item| item.sha256.as_str()),
+            pending.as_ref().map(|item| item.sha256.as_str()),
             pending.as_ref().map(|item| item.id.as_str()),
         )
         .or_else(|| pending.as_ref().map(DeploymentResult::queued));
@@ -263,11 +263,14 @@ impl ServerBuildCtl {
 
     async fn status(&self) -> ServerBuildStatus {
         let artifact = self.artifact.lock().await.clone();
+        let request = self.pending_deployment_request().await;
         let mut deployment = self.deployment.lock().await.clone();
+        // 以_pending 请求_的 id+摘要核对部署状态：产物元数据是合并后的全量，
+        // 仅前端请求的后端摘要为空，拿合并产物的后端 sha 比对会误清 queued。
         if deployment.as_ref().is_some_and(|item| {
-            artifact
+            request
                 .as_ref()
-                .is_none_or(|value| value.sha256 != item.artifact_sha256)
+                .is_none_or(|req| req.id != item.id || req.sha256 != item.artifact_sha256)
         }) {
             *self.deployment.lock().await = None;
             deployment = None;
@@ -300,7 +303,6 @@ impl ServerBuildCtl {
             deployment = Some(result);
         }
         let log = log_text(&self.log.lock().await);
-        let request = self.pending_deployment_request().await;
         ServerBuildStatus {
             available: self.unavailable_reason.is_none(),
             unavailable_reason: self.unavailable_reason.clone(),
@@ -806,11 +808,13 @@ impl ServerBuildCtl {
             deployment_request_id: request.as_ref().map(|item| item.id.clone()),
         };
         let mut summary = format!("产物已就绪（{}）", scope.label());
-        if artifact.size > 0 {
+        if scope.backend() && artifact.size > 0 {
             summary.push_str(&format!("：后端 {} 字节", artifact.size));
         }
-        for frontend in &artifact.frontends {
-            summary.push_str(&format!(" · {} {} 字节", frontend.name, frontend.size));
+        if scope.frontends() {
+            for frontend in &artifact.frontends {
+                summary.push_str(&format!(" · {} {} 字节", frontend.name, frontend.size));
+            }
         }
         summary.push('\n');
         self.append_log(&summary).await;
