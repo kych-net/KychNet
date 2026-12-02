@@ -124,8 +124,8 @@ export function EditorPane({
         {headerExtra}
       </div>
 
-      {/* 编辑区自动填满剩余高度；hint / head 折叠默认，展开过高时独立内滚。 */}
-      <div className="ws-scroll" style={{ display: "flex", flexDirection: "column" }}>
+      {/* 编辑区自动填满剩余高度；规则与 head 展开时只在自身区域内滚动。 */}
+      <div className="editor-stack">
         <details className="cnt-hint">
           <summary>路径与格式规则</summary>
           <p className="hint">

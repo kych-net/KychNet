@@ -9,8 +9,9 @@ The admin is a fixed-viewport web app for operating the KychNet content site. It
 - The document root never scrolls. `html`, `body`, `#root`, and `.app` are fixed to the viewport.
 - Desktop uses a 56px global header, a 248px sidebar, and a 48px contextual header. The sidebar collapses to 72px and the preference persists locally.
 - At 860px and below, the sidebar becomes a touch drawer with a backdrop. The work area remains one fixed viewport.
-- Only necessary regions scroll: navigation lists, tables, long forms, code editors, previews, logs, and modal bodies.
+- Only the primary region of a pane scrolls. Navigation lists, tables, long forms, code editors, previews, logs, and modal bodies never gain a second nested scroller.
 - Content and project workspaces use the full remaining height. Toolbars and save/commit bars stay visible while the editor or list scrolls internally.
+- Settings section navigation becomes a native select on narrow screens, avoiding a horizontal tab scroller.
 
 ## Chenhun tokens
 

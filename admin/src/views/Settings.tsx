@@ -379,9 +379,9 @@ export function Settings() {
 
   // 表单分节仍包在 <form> 内、保存行随分节常驻；整站重建与构建部署直接渲染。
   const sectionBody = FORM_SECTIONS.includes(section) ? (
-    <form onSubmit={(e) => void save(e)} style={{ display: "grid", gap: 12 }}>
+    <form onSubmit={(e) => void save(e)} className="settings-form" style={{ display: "grid", gap: 12 }}>
       {sectionNode}
-      <div className="row">
+      <div className="row settings-save">
         <Btn variant="primary" type="submit" disabled={saving}>{saving ? "保存中…" : "保存设置"}</Btn>
         {settingsDirty && <Badge tone="warn">未保存</Badge>}
       </div>

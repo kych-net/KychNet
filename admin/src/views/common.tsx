@@ -161,14 +161,22 @@ export function SecNav<K extends string>(props: {
 }) {
   const { items, value, onChange, dirty } = props;
   return (
-    <nav className="sec-nav" aria-label="分节导航">
-      {items.map((s) => (
-        <button key={s.key} type="button" className={`sec-item ${value === s.key ? "on" : ""}`}
-          aria-current={value === s.key ? "true" : undefined} onClick={() => onChange(s.key)}>
-          <span>{s.label}</span>
-          {dirty && s.form && <Badge tone="warn" style={{ marginLeft: "auto" }}>未保存</Badge>}
-        </button>
-      ))}
-    </nav>
+    <>
+      <nav className="sec-nav" aria-label="分节导航">
+        {items.map((s) => (
+          <button key={s.key} type="button" className={`sec-item ${value === s.key ? "on" : ""}`}
+            aria-current={value === s.key ? "true" : undefined} onClick={() => onChange(s.key)}>
+            <span>{s.label}</span>
+            {dirty && s.form && value === s.key && <Badge tone="warn" style={{ marginLeft: "auto" }}>未保存</Badge>}
+          </button>
+        ))}
+      </nav>
+      <div className="sec-nav-mobile">
+        <select className="inp" aria-label="设置分节" value={value} onChange={(event) => onChange(event.target.value as K)}>
+          {items.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+        </select>
+        {dirty && items.find((s) => s.key === value)?.form && <Badge tone="warn">未保存</Badge>}
+      </div>
+    </>
   );
 }

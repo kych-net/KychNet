@@ -330,12 +330,7 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
             </div>
             {showPreview ? (
               <div
-                className="ws-scroll"
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                  gap: 12,
-                }}
+                className="editor-split"
               >
                 <div style={{ minWidth: 0, minHeight: 0, display: "grid" }}>
                   <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
@@ -358,13 +353,13 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
                 </div>
               </div>
             ) : (
-              <div className="ws-scroll" style={{ display: "grid" }}>
+              <div className="editor-surface">
                 <CodeEditor value={content} format={currentFormat ?? "markdown"} onChange={onEdit} fontSize={fontSize} />
               </div>
             )}
           </>
         ) : (
-          <div className="ws-scroll">
+          <div className="editor-empty">
             <EmptyState
               title="选择一个文件"
               hint="从目录树打开文件，或新建一个文件开始编辑。"
