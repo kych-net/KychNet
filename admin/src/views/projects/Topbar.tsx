@@ -193,6 +193,7 @@ export function ProjectWorkspaceHeader({
   }
 
   return (
+    <>
     <div className="ws-bar" style={{ flex: "none" }}>
       <h2
         style={{ fontSize: 17, margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
@@ -217,7 +218,7 @@ export function ProjectWorkspaceHeader({
         ))}
       </Sel>
       <span
-        className="hint"
+        className="hint ws-clone-url"
         style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 }}
         title={`${gitUrl(selected.slug)}\n${sshGitUrl(selected.slug)}`}
       >
@@ -267,7 +268,9 @@ export function ProjectWorkspaceHeader({
           )}
         </MenuPop>
       </div>
-      {tabs}
     </div>
+    {/* Tabs 独立成行：避免与项目名/分支/URL/操作菜单挤在一起导致换行、下划线断裂。 */}
+    {tabs}
+    </>
   );
 }

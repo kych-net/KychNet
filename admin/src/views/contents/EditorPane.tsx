@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { ContentFormat } from "../../lib/api";
 import { CodeEditor } from "../projects/CodeEditor";
 import { Badge, Btn, Ck, Inp, Sel, Txt } from "../../ui/primitives";
@@ -30,8 +29,6 @@ type Props = {
   onReset: () => void;
   onSave: () => void;
   onCursorLineChange: (line: number) => void;
-  /** 合入顶部元数据行右侧的扩展节点（窄屏时放内容树/编辑/预览选项卡）。 */
-  headerExtra?: ReactNode;
 };
 
 /**
@@ -63,7 +60,6 @@ export function EditorPane({
   onReset,
   onSave,
   onCursorLineChange,
-  headerExtra,
 }: Props) {
   const { fontSize, changeFontSize } = useEditorFontSize();
   return (
@@ -121,7 +117,6 @@ export function EditorPane({
             {previewOn ? "隐藏预览" : "实时预览"}
           </Btn>
         )}
-        {headerExtra}
       </div>
 
       {/* 编辑区自动填满剩余高度；规则与 head 展开时只在自身区域内滚动。 */}

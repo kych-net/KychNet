@@ -108,10 +108,6 @@ export function Contents({
       previewSupported={previewSupported}
       previewOn={medium ? previewDialog : previewOn}
       showPreviewToggle={!narrow}
-      // 窄屏编辑态：选项卡合入顶部元数据行右侧，不再独立占行。
-      headerExtra={
-        narrow ? <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" /> : undefined
-      }
       onSlugChange={session.setSlug}
       onFormatChange={session.changeFormat}
       onBodyChange={session.setBody}
@@ -184,11 +180,8 @@ export function Contents({
   if (narrow) {
     return (
       <div className="ws">
-        {/* 编辑态的选项卡已合入编辑区顶部行；树/预览态保留切换行，
-            否则切出去就回不到编辑器。 */}
-        {pane !== "edit" && (
-          <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
-        )}
+        {/* 选项卡始终独立成行：塞进编辑器元数据行会在窄屏挤成多行，反而更难用。 */}
+        <Tabs items={PANES} value={pane} onChange={setPane} label="内容视图" />
         <div className="ws-body" role="tabpanel" aria-label={PANES.find((item) => item.key === pane)?.label}>
           {pane === "tree" && tree}
           {pane === "edit" && editor}
