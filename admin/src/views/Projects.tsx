@@ -503,11 +503,6 @@ export function Projects({
           resource={projects}
           selectedId={selected?.id ?? null}
           onSelect={onSelect}
-          onBack={selected ? async () => {
-            if (!(await canLeave())) return;
-            clearProject();
-            publishLocation();
-          } : undefined}
           formBusy={locks.form}
         />
         {linkFeedback}
