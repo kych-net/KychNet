@@ -717,12 +717,12 @@ export const api = {
 
   contents: () => request<{ items: Content[] }>("/contents"),
   /// 摘要列表（分页）。列表页优先用这个，避免一次拉取全部正文。
-  contentSummaries: (limit = 100, offset = 0) =>
+  contentSummaries: (limit = 100, offset = 0, query = "") =>
     request<{ items: ContentSummary[]; total: number }>(
-      `/contents?summary=1&limit=${limit}&offset=${offset}`,
+      `/contents?summary=1&limit=${limit}&offset=${offset}&q=${encodeURIComponent(query)}`,
     ),
   /// 单条全文。
-  content: (id: string) => request<{ item: Content }>(`/contents/${id}`),
+  content: (id: string) => request<{ item: Content }>(`/contents/${encodeURIComponent(id)}`),
   saveContent: (payload: {
     id?: string;
     slug: string;

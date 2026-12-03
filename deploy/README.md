@@ -364,6 +364,34 @@ journalctl -u kych-net-deploy.service -n 50 --no-pager
 `--health-url`；`TimeoutStartSec` 还须大于部署超时加回滚预算（默认 180 + 160 秒，因此
 示例为 400 秒）。
 
+## 管理端字体验收
+
+GitHub Actions 和服务器都用 Node.js 22、pnpm 10 和 `pnpm install --frozen-lockfile`。
+Vite 构建时关于字体样式的提示属于预期。Nginx 在运行时从内容站发布目录提供同源
+`/fonts/lxgw-wenkai-screen/`，管理端产物只引用这个地址。
+
+字体缺失时，可在源站将 [霞鹜文楷 Screen Webfont 包](https://github.com/chawyehsu/lxgw-wenkai-webfont) 中的 CSS、它引用的 WOFF2 子集和 OFL 授权文件解包到发布目录。使用已固定版本的 npm 包。
+
+```bash
+(
+  set -e
+  font_tmp=$(mktemp -d)
+  cd "$font_tmp"
+  npm pack --ignore-scripts --registry=https://registry.npmjs.org/ lxgw-wenkai-screen-webfont@1.7.0
+  printf '%s  %s\n' 89640826257035cd9529bb308726c366d85343b71537279a616ba5f2d15e9f85 lxgw-wenkai-screen-webfont-1.7.0.tgz | sha256sum -c -
+  tar -xzf lxgw-wenkai-screen-webfont-1.7.0.tgz --wildcards --strip-components=1 \
+    package/OFL.txt package/lxgwwenkaiscreen.css 'package/files/lxgwwenkaiscreen-subset-*.woff2'
+  font_dir=/opt/kych-net/content/dist/fonts/lxgw-wenkai-screen
+  install -d -m 755 "$font_dir" "$font_dir/files"
+  install -m 644 OFL.txt lxgwwenkaiscreen.css "$font_dir/"
+  install -m 644 files/*.woff2 "$font_dir/files/"
+)
+```
+
+发布后在仓库根目录执行 `node deploy/check-fonts.mjs https://kych.net`，检查 CSS 的 HTTP
+状态和 MIME 类型，以及所有引用文件的 HTTP 状态与 WOFF 签名。再用浏览器阻止
+`*/fonts/*` 后刷新管理端，确认标题使用回退字体，路径、导航与保存按钮仍可正常操作。
+
 ## 自动安全更新
 
 在仓库根目录安装 `unattended-upgrades`，保留服务器原有配置的带时间戳备份，再安装本仓库模板：

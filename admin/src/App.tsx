@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, SiteSettings, User, ApiError } from "./lib/api";
 import { GuardProvider, useGuardCtx } from "./hooks/useGuard";
+import { useMediaQuery } from "./views/projects/hooks";
 import { useNav } from "./hooks/useNav";
 import { ToastProvider, ConfirmProvider, CmdK, type Cmd } from "./ui/primitives";
 import { Btn, Inp, Lbl, Skeleton, MenuPop, useConfirm } from "./ui/primitives";
@@ -32,17 +33,6 @@ const META: Record<View, { title: string; sub: string; group: "work" | "admin" |
 
 const ADMIN_VIEWS: View[] = ["runners", "invites", "users", "settings", "system", "logs"];
 const BASE = "/管理/";
-
-/** 深链初始选中：?page=<id> / ?project=<id>&ref=&file=。 */
-type DeepLink = {
-  pageId?: string;
-  projectId?: string;
-  ref?: string;
-  file?: string;
-};
-
-// StrictMode 会重复执行渲染期初始化；模块级缓存确保深链只被消费一次。
-let initialDeepLink: DeepLink | null = null;
 
 function readTheme(): "light" | "dark" {
   try { const s = localStorage.getItem("kych-net-theme"); if (s === "light" || s === "dark") return s; } catch {}
@@ -83,45 +73,84 @@ function AppInner() {
   const [avatarFailed, setAvatarFailed] = useState(false);
   const { canLeave, dirty } = useGuardCtx();
   const confirm = useConfirm();
-  // 深链参数必须在 useNav 读取 pathname 之前消费：读一次参数并 replaceState 清掉，
-  // 兼容带 project 参数的旧链接，并按参数直达对应视图路径。
-  const [deepLink, setDeepLink] = useState<DeepLink>(() => {
-    if (initialDeepLink) return initialDeepLink;
-    const params = new URLSearchParams(window.location.search);
-    const link: DeepLink = {
-      pageId: params.get("page") ?? undefined,
-      projectId: params.get("project") ?? undefined,
-      ref: params.get("ref") ?? undefined,
-      file: params.get("file") ?? undefined,
-    };
-    initialDeepLink = link;
-    if (link.pageId || link.projectId || link.ref || link.file) {
-      const url = new URL(window.location.href);
-      for (const key of ["page", "project", "ref", "file"]) url.searchParams.delete(key);
-      const target = link.projectId ? "projects" : link.pageId ? "contents" : null;
-      const pathname = target ? `${BASE}${target}` : url.pathname;
-      window.history.replaceState(window.history.state, "", `${pathname}${url.search}${url.hash}`);
-    }
-    return link;
-  });
-  // 视图消费掉初始选中后清空，切走再切回不会把用户踢回深链目标。
-  const consumePageLink = useCallback(() => {
-    setDeepLink((current) => ({ ...current, pageId: undefined }));
-  }, []);
-  const consumeProjectLink = useCallback(() => {
-    setDeepLink((current) => ({ ...current, projectId: undefined, ref: undefined, file: undefined }));
-  }, []);
-  const { route, navigate } = useNav(BASE, "contents", canLeave);
-  const view: View = (Object.keys(META) as View[]).includes(route as View) ? (route as View) : "contents";
+  const mobile = useMediaQuery("(max-width: 860px)");
+  const drawer = useRef<HTMLDivElement>(null);
+  const drawerToggle = useRef<HTMLButtonElement>(null);
+  const appbar = useRef<HTMLElement>(null);
+  const main = useRef<HTMLElement>(null);
+  const drawerActive = mobile && drawerOpen;
+  const { route, params, navigate: navigateTo, normalize, updateSelection } = useNav(BASE, "contents", canLeave);
+  const view: View = Object.prototype.hasOwnProperty.call(META, route) ? route as View : "contents";
   const eff: View = !user?.is_admin && ADMIN_VIEWS.includes(view) ? "contents" : view;
+  const navigate = useCallback(async (next: View) => {
+    if (await navigateTo(next)) {
+      setDrawerOpen(false);
+      setMenuOpen(false);
+    }
+  }, [navigateTo]);
 
-  // URL 与实际呈现的视图保持一致：非法路由回退 contents、非管理员访问管理视图
-  // 回退 contents 时，地址栏也要同步，避免刷新后再次落到无权/未知路由。
-  // 用 replaceState 而非 navigate：这只是修正地址，不产生历史记录、不触发离开守卫。
+  const setPage = useCallback((page?: string, replace?: boolean) => {
+    updateSelection("contents", { page }, replace);
+  }, [updateSelection]);
+
+  const setProjectLocation = useCallback((project?: string, ref?: string, file?: string, replace?: boolean) => {
+    updateSelection("projects", { project, ref, file }, replace);
+  }, [updateSelection]);
+
   useEffect(() => {
-    if (user === undefined || eff === route) return;
-    window.history.replaceState(window.history.state, "", `${BASE}${eff}`);
-  }, [eff, route, user]);
+    if (user && eff !== route) normalize(eff);
+  }, [eff, normalize, route, user]);
+
+  useEffect(() => {
+    const panel = drawer.current;
+    if (!panel) return;
+    panel.inert = mobile && !drawerActive;
+    if (appbar.current) appbar.current.inert = drawerActive;
+    if (main.current) main.current.inert = drawerActive;
+    if (!drawerActive) return;
+    (panel.querySelector<HTMLElement>('[aria-current="page"]') ?? panel).focus();
+    function onKey(event: KeyboardEvent) {
+      if (document.activeElement?.closest(".backdrop")) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setDrawerOpen(false);
+      } else if (event.key === "Tab") {
+        const buttons = Array.from(panel!.querySelectorAll<HTMLButtonElement>("button:not([disabled])"))
+          .filter(button => button.getClientRects().length > 0);
+        const position = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        if (position === -1 || (event.shiftKey ? position === 0 : position === buttons.length - 1)) {
+          event.preventDefault();
+          (event.shiftKey ? buttons[buttons.length - 1] : buttons[0])?.focus();
+        }
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (appbar.current) appbar.current.inert = false;
+      if (main.current) main.current.inert = false;
+      drawerToggle.current?.focus();
+    };
+  }, [drawerActive, mobile, user?.id]);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!mobile || !viewport) return;
+    const syncHeight = () => {
+      const value = viewport.scale === 1 ? `${Math.round(viewport.height)}px` : "";
+      document.documentElement.style.setProperty("--app-height", value);
+    };
+    syncHeight();
+    viewport.addEventListener("resize", syncHeight);
+    return () => {
+      viewport.removeEventListener("resize", syncHeight);
+      document.documentElement.style.removeProperty("--app-height");
+    };
+  }, [mobile]);
+
+  useEffect(() => {
+    if (!mobile) setDrawerOpen(false);
+  }, [mobile]);
 
   useEffect(() => {
     document.documentElement.dataset.skin = skin ?? "";
@@ -167,13 +196,13 @@ function AppInner() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setCmdOpen(o => !o); }
+      if (!drawerActive && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setCmdOpen(o => !o); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); setSidebarCollapsed(o => !o); }
-      if (e.key === "Escape") { setDrawerOpen(false); setThemeMenuOpen(false); setMenuOpen(false); }
+      if (e.key === "Escape") { setThemeMenuOpen(false); setMenuOpen(false); }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [drawerActive]);
 
   function persistSkin(next: string | null) {
     setSkin(next);
@@ -279,14 +308,14 @@ function AppInner() {
                 aria-current={eff === v ? "page" : undefined} onClick={() => void navigate(v)}>
                 <Icon name={META[v].icon} />
                 <span className="nav-label">{META[v].title}</span>
-                {dirty && eff === v && <span className="nav-dirty" aria-label="未保存" />}
+                {dirty && eff !== "contents" && eff === v && <span className="nav-dirty" aria-label="未保存" />}
               </button>
             ))}
           </div>
         ))}
       </nav>
       <div className="sidebar-foot">
-        <button type="button" className="sidebar utility-item" onClick={() => setCmdOpen(true)} title="命令面板 ⌘K">
+        <button type="button" className="sidebar utility-item" onClick={() => { setDrawerOpen(false); setCmdOpen(true); }} title="命令面板 ⌘K">
           <Icon name="search" /><span className="nav-label">命令面板</span><kbd>⌘K</kbd>
         </button>
         <button type="button" className="sidebar utility-item" onClick={() => setSidebarCollapsed(o => !o)} title="收起或展开侧栏 ⌘B">
@@ -302,9 +331,9 @@ function AppInner() {
   );
 
   return (
-    <div className={`app ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${drawerOpen ? "drawer-open" : ""}`}>
-      <header className="appbar">
-        <button type="button" className="icon-btn mobile-menu" aria-label="打开导航" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}>
+    <div className={`app ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${drawerActive ? "drawer-open" : ""}`}>
+      <header ref={appbar} className="appbar">
+        <button ref={drawerToggle} type="button" className="icon-btn mobile-menu" aria-label="打开导航" aria-controls="admin-drawer" aria-expanded={drawerActive} onClick={() => setDrawerOpen(true)}>
           <Icon name="panel" />
         </button>
         <button type="button" className="brand" onClick={() => void navigate("contents")} title={site?.site_name || "KychNet"}>
@@ -317,7 +346,7 @@ function AppInner() {
           <Icon name="search" size={17} /><span>搜索功能或命令…</span><kbd>⌘ K</kbd>
         </button>
         <div className="appbar-actions">
-          {dirty && <span className="save-state"><span />有未保存改动</span>}
+          {dirty && eff !== "contents" && <span className="save-state"><span />有未保存改动</span>}
           {siteUrl && <a className="icon-btn site-link" href={siteUrl} target="_blank" rel="noreferrer" aria-label="前往内容端" title="前往内容端"><Icon name="external" /></a>}
           <div className="popover-anchor">
             <button type="button" className="icon-btn" aria-label="选择主题" title="主题" aria-haspopup="menu" aria-expanded={themeMenuOpen} onClick={() => setThemeMenuOpen(o => !o)}>
@@ -339,11 +368,16 @@ function AppInner() {
         </div>
       </header>
 
-      <div className="sidebar-mount">{sidebar}</div>
-      {drawerOpen && <button type="button" className="drawer-backdrop" aria-label="关闭导航" onClick={() => setDrawerOpen(false)} />}
+      <div ref={drawer} id="admin-drawer" className="sidebar-mount" tabIndex={-1}
+        role={drawerActive ? "dialog" : undefined} aria-modal={drawerActive || undefined}
+        aria-label={drawerActive ? "导航" : undefined} aria-hidden={mobile && !drawerActive ? true : undefined}>
+        {drawerActive && <button type="button" className="drawer-close" onClick={() => setDrawerOpen(false)}>关闭导航</button>}
+        {sidebar}
+      </div>
+      {drawerActive && <div className="drawer-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />}
 
-      <main className="app-main">
-        <div className="contextbar">
+      <main ref={main} className="app-main">
+        {eff !== "contents" && <div className="contextbar">
           <div className="context-title">
             <Icon name={META[eff].icon} size={17} />
             <h1>{META[eff].title}</h1>
@@ -353,11 +387,11 @@ function AppInner() {
             {dirty && <span className="badge badge-warn">未保存</span>}
             <button type="button" className="context-search" onClick={() => setCmdOpen(true)} aria-label="搜索命令"><Icon name="search" size={16} /></button>
           </div>
-        </div>
+        </div>}
         <div className={`view-host ${eff === "contents" || eff === "projects" || eff === "settings" ? "view-full" : "view-scroll"}`}>
           <Suspense fallback={<div className="view-loading"><Skeleton rows={6} /></div>}>
-            {eff === "contents" && <Contents initialPageId={deepLink.pageId} onInitialConsumed={consumePageLink} />}
-            {eff === "projects" && <Projects isAdmin={!!user.is_admin} initialProjectId={deepLink.projectId} initialRef={deepLink.ref} initialFile={deepLink.file} onInitialConsumed={consumeProjectLink} />}
+            {eff === "contents" && <Contents userId={user.id} pageId={params.get("page") || undefined} onPageChange={setPage} />}
+            {eff === "projects" && <Projects isAdmin={!!user.is_admin} projectId={params.get("project") || undefined} refName={params.get("ref") || undefined} filePath={params.get("file") || undefined} onLocationChange={setProjectLocation} />}
             {eff === "runners" && user.is_admin && <Runners />}
             {eff === "invites" && user.is_admin && <Invites />}
             {eff === "users" && user.is_admin && <Users />}

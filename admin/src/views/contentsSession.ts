@@ -1,39 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { api, editorPath, sourcePath, type Content, type ContentFormat, type ContentSummary } from "../lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, editorPath, type Content, type ContentFormat } from "../lib/api";
 import { useConfirm, usePrompt, useToast } from "../ui/primitives";
 import { useGuardCtx } from "../hooks/useGuard";
-
-/* ============ 编辑器字号（k-editor-font 持久） ============ */
-export const EDITOR_FONT_SIZES: readonly number[] = [12, 13, 14, 16, 18];
-const FONT_KEY = "k-editor-font";
-const DEFAULT_FONT = 14;
-
-/**
- * 编辑器字号设置，localStorage 持久。
- * 内容编辑与项目文件编辑共用同一个键；存储不可用时静默降级为会话内设置。
- */
-export function useEditorFontSize(): { fontSize: number; changeFontSize: (value: number) => void } {
-  const [fontSize, setFontSize] = useState<number>(() => {
-    try {
-      const value = Number(localStorage.getItem(FONT_KEY));
-      return EDITOR_FONT_SIZES.includes(value) ? value : DEFAULT_FONT;
-    } catch {
-      return DEFAULT_FONT;
-    }
-  });
-
-  function changeFontSize(value: number) {
-    if (!EDITOR_FONT_SIZES.includes(value)) return;
-    setFontSize(value);
-    try {
-      localStorage.setItem(FONT_KEY, String(value));
-    } catch {
-      // 存储被禁用时不阻塞编辑，字号仅本次会话生效。
-    }
-  }
-
-  return { fontSize, changeFontSize };
-}
 
 /* ============ 本机草稿 ============ */
 const DRAFT_LIMIT = 512 * 1024;
@@ -46,470 +14,351 @@ function draftKey(userId: string | null, contentId: string | null): string | nul
   return userId ? `${DRAFT_PREFIX}${userId}:${contentId ?? "new"}` : null;
 }
 
+function versionedDraftKey(key: string): string {
+  return `kychnet-editor-draft-v1:${key.slice(DRAFT_PREFIX.length)}`;
+}
+
 function removeDraft(key: string | null): void {
   if (!key) return;
   try {
     localStorage.removeItem(key);
+    localStorage.removeItem(versionedDraftKey(key));
   } catch {
     // 忽略：草稿清理失败不影响主流程。
   }
 }
 
-/** 新建内容（无 id）的草稿是完整表单 JSON；已有内容只存正文。 */
-type NewDraft = { slug: string; format: ContentFormat; published: boolean; head: string; body: string };
+type Draft = { slug: string; format: ContentFormat; published: boolean; head: string; body: string };
+const EMPTY: Draft = { slug: "", format: "markdown", published: false, head: "", body: "" };
 
-function parseNewDraft(raw: string): NewDraft | { error: string } {
+function sameDraft(a: Draft, b: Draft) {
+  return a.slug === b.slug && a.format === b.format && a.published === b.published
+    && a.head === b.head && a.body === b.body;
+}
+
+function serialize(draft: Draft) {
+  const { slug, format, published, head, body } = draft;
+  return JSON.stringify({ version: 1, slug, format, published, head, body });
+}
+
+function readDraft(key: string | null, base: Draft, existing: boolean): Draft {
+  if (!key) return base;
+  let raw: string | null;
+  let versioned: boolean;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { error: "本机草稿格式无效，已清除" };
-    const item = parsed as Record<string, unknown>;
+    const current = localStorage.getItem(versionedDraftKey(key));
+    versioned = current !== null;
+    raw = current ?? localStorage.getItem(key);
+  } catch {
+    throw new Error("本机存储不可用，无法读取草稿");
+  }
+  if (raw === null) return base;
+  if (encoder.encode(raw).byteLength > DRAFT_LIMIT) throw new Error("本机草稿超过大小限制，未恢复");
+
+  if (existing && !versioned) return { ...base, body: raw };
+  try {
+    const item = JSON.parse(raw);
     if (
+      (versioned && item.version !== 1) ||
       typeof item.slug !== "string" ||
       typeof item.body !== "string" ||
       typeof item.published !== "boolean" ||
-      typeof item.format !== "string" ||
+      (versioned && typeof item.head !== "string") ||
       !FORMATS.includes(item.format)
-    ) {
-      return { error: "本机草稿格式无效，已清除" };
-    }
-    return {
-      slug: item.slug,
-      format: item.format as ContentFormat,
-      published: item.published,
-      head: typeof item.head === "string" ? item.head : "",
-      body: item.body,
-    };
+    ) throw new Error();
+    return { slug: item.slug, format: item.format, published: item.published, head: typeof item.head === "string" ? item.head : "", body: item.body };
   } catch {
-    return { error: "无法读取本机草稿" };
+    throw new Error("无法读取本机草稿，已保留存储中的原稿");
   }
 }
 
-/* ============ 编辑会话 ============ */
-
-/** 「已保存」基线快照：当前编辑器状态与之不同即视为有未保存改动。 */
-function snap(
-  id: string | null,
-  path: string,
-  fmt: ContentFormat,
-  text: string,
-  headText: string,
-  isPublished: boolean,
-): string {
-  return JSON.stringify([id, path, fmt, text, headText, isPublished]);
+function writeDraft(key: string | null, draft: Draft): string {
+  const value = serialize(draft);
+  if (encoder.encode(value).byteLength > DRAFT_LIMIT) return "本机草稿超过 512 KiB，未写入";
+  try {
+    if (!key) throw new Error();
+    localStorage.setItem(versionedDraftKey(key), value);
+    return "";
+  } catch {
+    return "本机存储空间不足或不可用，草稿未保存";
+  }
 }
 
-const EMPTY_SNAP = snap(null, "", "markdown", "", "", false);
+function contentDraft(item: Content): Draft {
+  return { slug: editorPath(item), format: item.format, published: item.published, head: item.head ?? "", body: item.body };
+}
 
-/**
- * 内容编辑会话：dirty 快照、离开守卫、editGeneration 代际防覆盖、
- * 保存/切换/新建/删除/回滚的完整流程，以及本机草稿的写入与恢复。
- * 反馈一律走 toast。
- */
-export function useContentSession(refreshList: () => void | Promise<void>) {
+export function useContentSession(
+  userId: string,
+  pageId: string | undefined,
+  onPageChange: (id?: string, replace?: boolean) => void,
+  refreshList: () => void | Promise<void>,
+) {
   const toast = useToast();
   const confirm = useConfirm();
   const promptText = usePrompt();
   const { setGuard, setDirty } = useGuardCtx();
 
   const [contentId, setContentId] = useState<string | null>(null);
-  const [slug, setSlug] = useState("");
-  const [format, setFormat] = useState<ContentFormat>("markdown");
-  const [body, setBody] = useState("");
-  // 页面自定义 <head>：只有会产出 HTML 的格式才显示这个编辑区。
-  const [head, setHead] = useState("");
-  const [published, setPublished] = useState(false);
+  const [draft, setDraft] = useState(EMPTY);
   const [message, setMessage] = useState("");
-  // 切换内容加载期：编辑器只读，避免「新路径 + 旧正文」窗口内的输入被覆盖。
-  const [contentLoading, setContentLoading] = useState(false);
-  // 保存/删除/回滚后让版本历史重新拉取（contentId 不变时也需要）。
+  const [contentLoading, setContentLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [draftError, setDraftError] = useState("");
   const [historyKey, setHistoryKey] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [dirty, setDirtyState] = useState(false);
-  const [userId, setUserId] = useState<string | null>(null);
-  const [draftError, setDraftError] = useState("");
 
-  // 切换内容 / 保存回写的代际号：慢响应回来时若已切走就丢弃。
-  const editGeneration = useRef(0);
-  // 实时跟踪最新正文与路径：保存响应回来时比对提交时快照，判断用户是否已继续输入。
-  // 渲染期同步，避免 effect 延迟带来的竞态窗口。
-  const bodyRef = useRef(body);
-  const slugRef = useRef(slug);
-  const contentIdRef = useRef<string | null>(null);
-  const userIdRef = useRef<string | null>(null);
-  bodyRef.current = body;
-  slugRef.current = slug;
-  contentIdRef.current = contentId;
-  userIdRef.current = userId;
-  const savedRef = useRef(EMPTY_SNAP);
-  const dirtyRef = useRef(false);
-  dirtyRef.current = dirty;
+  const saved = useRef(EMPTY);
+  const generation = useRef(0);
+  const mounted = useRef(false);
   const busyRef = useRef(false);
-  // 加载另一篇正文期间不参与 dirty 计算，否则会误报「未保存」。
-  const loadingRef = useRef(false);
-  const newDraftTried = useRef(false);
+  const latest = useRef(draft);
+  const messageRef = useRef(message);
+  const idRef = useRef(contentId);
+  const destination = useRef(pageId);
+  destination.current = pageId;
+  latest.current = draft;
+  messageRef.current = message;
+  idRef.current = contentId;
 
-  // 登录用户 id：本机草稿按用户分桶。
+  const dirty = !contentLoading && !loadError && !sameDraft(draft, saved.current);
+  const key = draftKey(userId, contentId);
+  const written = useRef<string | null>(null);
   useEffect(() => {
-    let cancelled = false;
-    api
-      .me()
-      .then((user) => {
-        if (!cancelled && user) setUserId(user.id);
-      })
-      .catch(() => {
-        // 拿不到用户时草稿功能静默禁用，不阻断编辑。
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (dirty) {
+      const error = writeDraft(key, draft);
+      if (!error) written.current = key;
+      setDraftError(error);
+    } else if (!contentLoading && !loadError && written.current === key && key) {
+      removeDraft(key);
+      written.current = null;
+      setDraftError("");
+    }
+  }, [contentLoading, dirty, draft, key, loadError]);
 
-  useEffect(() => {
-    if (loadingRef.current) return;
-    setDirtyState(snap(contentId, slug, format, body, head, published) !== savedRef.current);
-  }, [contentId, slug, format, body, head, published]);
+  const discardOk = useCallback(async () => {
+    if (sameDraft(latest.current, saved.current)) return true;
+    const key = draftKey(userId, idRef.current);
+    const error = writeDraft(key, latest.current);
+    setDraftError(error);
+    if (!error) written.current = key;
+    return confirm(
+      error
+        ? `${error}。离开后可能丢失最新改动。确定继续吗？`
+        : "当前内容有未保存的改动。继续后可以从本机草稿恢复这些改动。确定继续吗？",
+      { title: "未保存的改动", okLabel: error ? "仍然离开" : "保留草稿并继续", cancelLabel: "继续编辑" },
+    );
+  }, [confirm, userId]);
 
+  useEffect(() => setDirty(dirty), [dirty, setDirty]);
   useEffect(() => {
-    setDirty(dirty);
-  }, [dirty, setDirty]);
-
-  // 视图切换 / 路由离开守卫：dirty 时确认，改动以本机草稿形式保留。
-  useEffect(() => {
-    setGuard(async () => {
-      if (!dirtyRef.current) return true;
-      return confirm(
-        "当前内容有未保存的改动。离开后改动会保留为本机草稿，下次打开这一页可以恢复。确定离开吗？",
-        { title: "未保存的改动", okLabel: "保留草稿并离开", cancelLabel: "继续编辑" },
-      );
-    });
+    setGuard(discardOk);
     return () => setGuard(null);
-  }, [setGuard, confirm]);
+  }, [discardOk, setGuard]);
 
-  // 刷新/关闭标签页时，浏览器原生提示未保存改动。
   useEffect(() => {
     if (!dirty) return;
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      writeDraft(key, latest.current);
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [dirty]);
+  }, [dirty, key]);
 
-  // 首次进入空编辑器时恢复「新建」桶的本机草稿（只试一次）。
-  useEffect(() => {
-    if (!userId || newDraftTried.current) return;
-    newDraftTried.current = true;
-    if (contentIdRef.current !== null) return;
-    const key = draftKey(userId, null);
-    if (!key) return;
-    let raw: string | null = null;
+  const retry = useCallback(async (id = destination.current) => {
+    const request = ++generation.current;
+    setContentLoading(true);
+    setLoadError("");
+    setSaveError("");
+    setDraftError("");
+    written.current = null;
     try {
-      raw = localStorage.getItem(key);
-    } catch {
-      raw = null;
-    }
-    if (raw === null) return;
-    if (encoder.encode(raw).byteLength > DRAFT_LIMIT) {
-      toast("本机草稿超过大小限制，未恢复", "danger");
-      return;
-    }
-    const parsed = parseNewDraft(raw);
-    if ("error" in parsed) {
-      if (parsed.error.includes("无效")) removeDraft(key);
-      toast(parsed.error, "danger");
-      return;
-    }
-    setSlug(parsed.slug);
-    setFormat(parsed.format);
-    setPublished(parsed.published);
-    setHead(parsed.head);
-    setBody(parsed.body);
-    toast("已恢复上次未保存的本机草稿", "info");
-  }, [userId, toast]);
-
-  // 编辑中自动把未保存改动写进本机草稿（保存成功后清除）。
-  useEffect(() => {
-    if (!userId || !dirty) return;
-    const key = draftKey(userId, contentId);
-    if (!key) return;
-    const value = contentId ? body : JSON.stringify({ slug, format, published, head, body } satisfies NewDraft);
-    try {
-      if (encoder.encode(value).byteLength > DRAFT_LIMIT) {
-        setDraftError(`本机草稿超过 ${Math.round(DRAFT_LIMIT / 1024)} KiB，未写入`);
-        return;
+      const base = id ? contentDraft((await api.content(id)).item) : EMPTY;
+      if (generation.current !== request) return;
+      const storedKey = draftKey(userId, id ?? null);
+      let restored = base;
+      try {
+        restored = readDraft(storedKey, base, !!id);
+        if (restored !== base) {
+          if (sameDraft(restored, base)) removeDraft(storedKey);
+          else toast("已恢复上次未保存的本机草稿", "info");
+        }
+      } catch (error) {
+        setDraftError((error as Error).message);
       }
-      localStorage.setItem(key, value);
-      setDraftError("");
-    } catch {
-      setDraftError("本机存储空间不足或不可用，草稿未保存");
+      saved.current = base;
+      setContentId(id ?? null);
+      setDraft(restored);
+      setMessage("");
+    } catch (error) {
+      if (generation.current !== request) return;
+      saved.current = EMPTY;
+      setDraft(EMPTY);
+      setContentId(null);
+      setMessage("");
+      const status = error instanceof ApiError ? error.status : 0;
+      setLoadError(status === 404 ? "页面不存在或已被删除"
+        : status === 401 || status === 403 ? "没有权限打开此页面，请检查登录状态"
+        : status === 400 ? "内容链接中的 ID 无效"
+        : `加载内容失败：${(error as Error).message}`);
+    } finally {
+      if (generation.current === request) setContentLoading(false);
     }
-  }, [userId, dirty, contentId, body, slug, format, published, head]);
+  }, [toast, userId]);
 
-  // 草稿写不进去时提醒一次（成功清零后再次失败会再次提醒）。
+  const loadedBySave = useRef<string>();
   useEffect(() => {
-    if (draftError) toast(`${draftError}。请及时保存到服务器。`, "danger");
-  }, [draftError, toast]);
+    if (pageId && loadedBySave.current === pageId) {
+      loadedBySave.current = undefined;
+      return;
+    }
+    void retry(pageId);
+  }, [pageId, retry]);
 
-  /** 切换内容/新建/回滚前若脏则确认；确认语义是改动保留为本机草稿。 */
-  async function discardOk(): Promise<boolean> {
-    if (!dirtyRef.current) return true;
-    return confirm(
-      "当前内容有未保存的改动。继续后这些改动会保留为本机草稿，下次打开这一页可以恢复。确定继续吗？",
-      { title: "未保存的改动", okLabel: "保留草稿并继续", cancelLabel: "继续编辑" },
-    );
-  }
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      generation.current += 1;
+    };
+  }, []);
 
-  async function run(task: () => Promise<void>): Promise<void> {
-    if (busyRef.current) return;
+  async function save() {
+    if (busyRef.current || contentLoading || loadError || contentId !== (pageId ?? null)) return;
+    if (!draft.slug.trim()) {
+      setSaveError("请填写路径");
+      return;
+    }
+    const request = generation.current;
+    const submitted = draft;
+    const submittedValue = serialize(submitted);
     busyRef.current = true;
     setBusy(true);
+    setSaveError("");
     try {
-      await task();
+      const { item } = await api.saveContent({ ...submitted, id: contentId ?? undefined, message: message.trim() || undefined });
+      if (generation.current === request && destination.current === pageId) {
+        const base = contentDraft(item);
+        const current = latest.current;
+        const next = {
+          slug: current.slug === submitted.slug && current.format === submitted.format ? base.slug : current.slug,
+          format: current.format === submitted.format ? base.format : current.format,
+          body: current.body === submitted.body ? base.body : current.body,
+          published: current.published === submitted.published ? base.published : current.published,
+          head: current.head === submitted.head ? base.head : current.head,
+        };
+        saved.current = base;
+        const newKey = draftKey(userId, item.id);
+        const changed = !sameDraft(next, base);
+        const error = changed ? writeDraft(newKey, next) : "";
+        if (!changed) removeDraft(newKey);
+        if (key !== newKey && !error) removeDraft(key);
+        written.current = changed && !error ? newKey : null;
+        setDraftError(error);
+        setContentId(item.id);
+        setDraft(next);
+        if (messageRef.current === message) setMessage("");
+        if (item.id !== pageId) {
+          loadedBySave.current = item.id;
+          onPageChange(item.id, true);
+        }
+      } else {
+        // 离开后只清理与本次提交完全相同的草稿。
+        try {
+          if (key && localStorage.getItem(versionedDraftKey(key)) === submittedValue) removeDraft(key);
+        } catch {}
+      }
+      toast(item.published ? "内容已保存并发布" : "草稿已保存到服务器", "ok");
+      setHistoryKey(value => value + 1);
+      await refreshList();
+    } catch (error) {
+      if (generation.current === request) setSaveError((error as Error).message);
+      else toast((error as Error).message, "danger");
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
   }
 
-  async function save(): Promise<void> {
-    await run(async () => {
-      if (!slug.trim()) {
-        toast("请填写路径", "danger");
-        return;
-      }
-      // 保存发起时的会话代际与草稿桶：期间用户若新建或切走，代际递增，
-      // 响应只提示，不再回写 savedRef / 路径 / id；草稿桶按发起时的 key 清。
-      const session = editGeneration.current;
-      const submittedDraftKey = draftKey(userIdRef.current, contentId);
-      const submittedBody = body;
-      const submittedSlug = slug;
-      const submittedFormat = format;
-      const submittedHead = head;
-      const submittedPublished = published;
-      try {
-        const result = await api.saveContent({
-          id: contentId ?? undefined,
-          slug,
-          format,
-          body,
-          head,
-          published,
-          message: message.trim() || undefined,
-        });
-        removeDraft(submittedDraftKey);
-        if (editGeneration.current !== session) {
-          // 保存期间已切走：结果只做提示，不污染当前编辑器状态。
-          toast(published ? "上一次保存已完成并已编译" : "上一次保存已完成（草稿）", "ok");
-          await refreshList();
-          setHistoryKey((value) => value + 1);
-          return;
-        }
-        // 已保存基线 = 服务端实际保存的内容（规范化后的路径）。
-        // 若保存期间用户继续输入，当前状态与基线不同，dirty 会继续保持。
-        savedRef.current = snap(
-          result.item.id,
-          editorPath(result.item),
-          submittedFormat,
-          submittedBody,
-          submittedHead,
-          submittedPublished,
-        );
-        // 服务端把 /xef/index、/eoe/index.md 归一化成输出路径，这里回显源文件路径。
-        // 守卫：保存后用户已继续输入（正文或路径变了）就丢弃回写，避免慢响应覆盖新输入。
-        if (bodyRef.current === submittedBody && slugRef.current === submittedSlug) {
-          setContentId(result.item.id);
-          setSlug(editorPath(result.item));
-          setMessage("");
-        }
-        toast(
-          published ? "内容已保存，并已自动编译当前页" : "内容已保存（草稿，暂不生成页面）",
-          "ok",
-        );
-        await refreshList();
-        setHistoryKey((value) => value + 1);
-      } catch (e) {
-        toast((e as Error).message, "danger");
-      }
-    });
-  }
-
-  /** 删除是破坏性操作：要求输入完整路径确认，输错不放行。 */
-  async function remove(id: string, label: string): Promise<void> {
+  async function remove(id: string, label: string) {
     const typed = await promptText(
       `删除内容「${label}」？该页面将从站点移除，此操作不可撤销。请输入完整路径确认。`,
       {
-        title: "删除内容",
-        label: "路径",
-        placeholder: label,
-        validate: (value) => (value.trim() === label ? null : "路径不一致，请原样输入完整路径"),
+        title: "删除内容", label: "路径", placeholder: label,
+        validate: value => value.trim() === label ? null : "路径不一致，请原样输入完整路径",
       },
     );
     if (typed === null) return;
     try {
       await api.deleteContent(id);
-      removeDraft(draftKey(userIdRef.current, id));
-      if (id === contentIdRef.current) newContent();
+      removeDraft(draftKey(userId, id));
+      if (mounted.current && id === destination.current) onPageChange();
       toast(`已删除「${label}」`, "ok");
       await refreshList();
-      setHistoryKey((value) => value + 1);
-    } catch (e) {
-      toast((e as Error).message, "danger");
-    }
-  }
-
-  async function edit(item: ContentSummary): Promise<void> {
-    if (!(await discardOk())) return;
-    // 切换前的完整快照：加载失败时用它回滚，绝不留下「新路径 + 旧正文」的混合态。
-    const previous = {
-      contentId,
-      slug,
-      format,
-      body,
-      head,
-      published,
-      saved: savedRef.current,
-      dirty: dirtyRef.current,
-    };
-    loadingRef.current = true;
-    setContentLoading(true);
-    dirtyRef.current = false;
-    setDirtyState(false);
-    setContentId(item.id);
-    setSlug(sourcePath(item));
-    setFormat(item.format);
-    setPublished(item.published);
-    setMessage("");
-    // 列表只有摘要：正文与 head 按需取；代际号防止慢响应覆盖已切到的另一篇。
-    const generation = ++editGeneration.current;
-    try {
-      const { item: full } = await api.content(item.id);
-      if (editGeneration.current !== generation) return;
-      let bodyText = full.body;
-      let restored = false;
-      // 有 id 的草稿只存正文；与服务端一致时视为过期并清除。
-      const key = draftKey(userIdRef.current, item.id);
-      let raw: string | null = null;
-      if (key) {
-        try {
-          raw = localStorage.getItem(key);
-        } catch {
-          raw = null;
-        }
-      }
-      if (raw !== null) {
-        if (encoder.encode(raw).byteLength > DRAFT_LIMIT) {
-          toast("本机草稿超过大小限制，未恢复", "danger");
-        } else if (raw === full.body) {
-          removeDraft(key);
-        } else {
-          bodyText = raw;
-          restored = true;
-        }
-      }
-      setBody(bodyText);
-      setHead(full.head ?? "");
-      const loadedSlug = editorPath(full);
-      setSlug(loadedSlug);
-      savedRef.current = snap(item.id, loadedSlug, item.format, full.body, full.head ?? "", item.published);
-      if (restored) toast("已恢复上次未保存的本机草稿", "info");
+      setHistoryKey(value => value + 1);
     } catch (error) {
-      if (editGeneration.current !== generation) return;
-      // 回滚到切换前的状态：路径、正文、head、发布状态与保存基线一起恢复，
-      // 否则用户此时点保存会把旧正文写到新路径上。
-      setContentId(previous.contentId);
-      setSlug(previous.slug);
-      setFormat(previous.format);
-      setBody(previous.body);
-      setHead(previous.head);
-      setPublished(previous.published);
-      savedRef.current = previous.saved;
-      setDirtyState(previous.dirty);
-      loadingRef.current = false;
-      setContentLoading(false);
-      toast(
-        `加载「${editorPath(item)}」失败，已保持原内容未改动：${(error as Error).message}`,
-        "danger",
-      );
-    } finally {
-      // 只有最后一次 edit 才能解除加载态，被新一代覆盖时新的 edit 已自行接管。
-      if (editGeneration.current === generation) {
-        loadingRef.current = false;
-        setContentLoading(false);
-      }
+      toast((error as Error).message, "danger");
     }
   }
 
-  function changeFormat(next: ContentFormat) {
-    setFormat(next);
-    setSlug((current) => current.replace(/\.(html|md|typ|wj|svg)$/i, extensionOf(next)));
+  async function open(id?: string) {
+    if (id !== destination.current && !(await discardOk())) return false;
+    if (id !== destination.current) onPageChange(id);
+    return true;
   }
 
-  /** 直接重置为空编辑器（不作废守卫，调用方负责先确认）。 */
-  function newContent() {
-    // 作废仍在途的加载与保存回写。
-    editGeneration.current += 1;
-    loadingRef.current = false;
-    setContentLoading(false);
-    setContentId(null);
-    setSlug("");
-    setFormat("markdown");
-    setBody("");
-    setHead("");
-    setPublished(false);
-    setMessage("");
-    savedRef.current = EMPTY_SNAP;
-  }
-
-  async function resetEditor(): Promise<void> {
-    if (await discardOk()) newContent();
+  async function newContent() {
+    if (destination.current) return open();
+    if (sameDraft(latest.current, EMPTY)) return true;
+    const accepted = await confirm("清空当前新建表单和本机草稿？", {
+      title: "新建内容", okLabel: "清空并新建", cancelLabel: "继续编辑", danger: true,
+    });
+    if (!accepted) return false;
+    removeDraft(draftKey(userId, null));
+    await retry();
+    return true;
   }
 
   function handleReverted(item: Content) {
-    // 回滚期间编辑器已切到别的内容：丢弃结果，不覆盖当前正文。
-    if (item.id !== contentIdRef.current) {
-      toast(`版本 ${item.rev_seq} 已回滚，但编辑器已切换到其他内容，未自动载入`, "info");
-      setHistoryKey((value) => value + 1);
-      void refreshList();
-      return;
+    if (item.id === destination.current) {
+      removeDraft(draftKey(userId, item.id));
+      const base = contentDraft(item);
+      saved.current = base;
+      setDraft(base);
+      setDraftError("");
+      toast(`已回滚到版本 ${item.rev_seq}`, "ok");
     }
-    // 回滚是移动指针：编辑器同步显示回滚后的正文与格式；本机草稿随之失效。
-    removeDraft(draftKey(userIdRef.current, item.id));
-    const revertSlug = editorPath(item);
-    setContentId(item.id);
-    setSlug(revertSlug);
-    setFormat(item.format);
-    setBody(item.body);
-    setHead(item.head ?? "");
-    setPublished(item.published);
-    savedRef.current = snap(item.id, revertSlug, item.format, item.body, item.head ?? "", item.published);
-    toast(`已回滚到版本 ${item.rev_seq}`, "ok");
-    setHistoryKey((value) => value + 1);
+    setHistoryKey(value => value + 1);
     void refreshList();
   }
 
   return {
+    ...draft,
     contentId,
-    slug,
-    format,
-    body,
-    head,
-    published,
     message,
-    contentLoading,
+    contentLoading: contentLoading || (!loadError && contentId !== (pageId ?? null)),
+    loadError,
+    draftError,
+    saveError,
     busy,
     dirty,
     historyKey,
-    setSlug,
-    changeFormat,
-    setBody,
-    setHead,
-    setPublished,
+    setSlug: (slug: string) => setDraft(current => ({ ...current, slug })),
+    changeFormat: (format: ContentFormat) => setDraft(current => ({
+      ...current, format, slug: current.slug.replace(/\.(html|md|typ|wj|css|svg)$/i, extensionOf(format)),
+    })),
+    setBody: (body: string) => setDraft(current => ({ ...current, body })),
+    setHead: (head: string) => setDraft(current => ({ ...current, head })),
+    setPublished: (published: boolean) => setDraft(current => ({ ...current, published })),
     setMessage,
     save,
-    edit,
+    open,
+    newContent,
     remove,
-    resetEditor,
+    retry,
     discardOk,
     handleReverted,
   };

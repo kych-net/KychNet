@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import { useState } from "react";
 import type { ContentFormat } from "../../lib/api";
 import { CodeEditor } from "../projects/CodeEditor";
-import { Badge, Btn, Ck, Inp, Sel, Txt } from "../../ui/primitives";
-import { EDITOR_FONT_SIZES, useEditorFontSize } from "../contentsSession";
-import { formatLabel, rendersHtml } from "./helpers";
+import { Badge, Btn, Ck, Inp, Lbl, Modal, Sel, Txt } from "../../ui/primitives";
+import { EDITOR_FONT_SIZES, useEditorFontSize } from "../projects/hooks";
+import { rendersHtml } from "./helpers";
 
 type Props = {
   slug: string;
@@ -12,12 +12,12 @@ type Props = {
   head: string;
   published: boolean;
   message: string;
-  contentLoading: boolean;
   busy: boolean;
   dirty: boolean;
+  draftError: string;
+  saveError: string;
   previewSupported: boolean;
   previewOn: boolean;
-  /** 窄屏用选项卡切预览，不显示开关按钮。 */
   showPreviewToggle: boolean;
   onSlugChange: (value: string) => void;
   onFormatChange: (format: ContentFormat) => void;
@@ -27,177 +27,96 @@ type Props = {
   onMessageChange: (value: string) => void;
   onPreviewToggle: () => void;
   onOpenHistory: () => void;
-  onReset: () => void;
+  onReset: () => Promise<boolean>;
   onSave: () => void;
   onCursorLineChange: (line: number) => void;
-  /** 合入顶部元数据行右侧的扩展节点（窄屏时放内容树/编辑/预览选项卡）。 */
-  headerExtra?: ReactNode;
 };
 
-/**
- * 中栏编辑 pane（编辑器最大化布局）：
- * 顶部一行元数据（路径/格式/新建 + 工具行），中部 CodeEditor 撑满剩余高度，
- * 保存条固定在 pane 底部并一行收纳版本说明 / 状态 / 发布 / 保存。
- */
 export function EditorPane({
-  slug,
-  format,
-  body,
-  head,
-  published,
-  message,
-  contentLoading,
-  busy,
-  dirty,
-  previewSupported,
-  previewOn,
-  showPreviewToggle,
-  onSlugChange,
-  onFormatChange,
-  onBodyChange,
-  onHeadChange,
-  onPublishedChange,
-  onMessageChange,
-  onPreviewToggle,
-  onOpenHistory,
-  onReset,
-  onSave,
-  onCursorLineChange,
-  headerExtra,
+  slug, format, body, head, published, message, busy, dirty, draftError, saveError,
+  previewSupported, previewOn, showPreviewToggle, onSlugChange, onFormatChange,
+  onBodyChange, onHeadChange, onPublishedChange, onMessageChange, onPreviewToggle,
+  onOpenHistory, onReset, onSave, onCursorLineChange,
 }: Props) {
   const { fontSize, changeFontSize } = useEditorFontSize();
+  const [settings, setSettings] = useState(false);
   return (
-    <form
-      className="ws-pane"
-      style={{ gap: 0, background: "var(--panel)", border: "1px solid var(--border)", borderRadius: "var(--r2)", overflow: "hidden" }}
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSave();
-      }}
-    >
-      {/* 元数据收成一行：路径撑满剩余宽度，label 全部隐藏（aria-label 代替）。 */}
-      <div className="ws-bar" style={{ padding: "10px 12px", borderBottom: "1px solid var(--border)" }}>
-        <Inp
-          style={{ flex: 1, minWidth: 120 }}
-          value={slug}
-          onChange={(event) => onSlugChange(event.target.value)}
-          placeholder="/xef/index 或 /reff/93df/l.html"
-          aria-label="内容路径"
-          required
-        />
-        <Sel
-          value={format}
-          onChange={(event) => onFormatChange(event.target.value as ContentFormat)}
-          aria-label="内容格式"
-          title="内容格式"
-          style={{ width: "auto", flex: "none" }}
-        >
-          <option value="markdown">Markdown</option>
-          <option value="html">HTML</option>
-          <option value="typst">Typst</option>
-          <option value="wikidot">Wikidot</option>
-          <option value="css">CSS</option>
-          <option value="svg">SVG</option>
-        </Sel>
-        <Btn onClick={onReset} disabled={busy} title="清空表单，新建内容">
-          新建
-        </Btn>
-        <Sel
-          value={fontSize}
-          onChange={(event) => changeFontSize(Number(event.target.value))}
-          aria-label="编辑器字号"
-          title="编辑器字号"
-          style={{ width: "auto", flex: "none" }}
-        >
-          {EDITOR_FONT_SIZES.map((size) => (
-            <option key={size} value={size}>{size}px</option>
-          ))}
-        </Sel>
-        <Btn size="sm" variant="ghost" onClick={onOpenHistory} title="版本历史">
-          历史
-        </Btn>
-        {previewSupported && showPreviewToggle && (
-          <Btn size="sm" variant="ghost" onClick={onPreviewToggle}>
-            {previewOn ? "隐藏预览" : "实时预览"}
-          </Btn>
-        )}
-        {headerExtra}
-      </div>
-
-      {/* 编辑区自动填满剩余高度；规则与 head 展开时只在自身区域内滚动。 */}
-      <div className="editor-stack">
-        <details className="cnt-hint">
-          <summary>路径与格式规则</summary>
-          <p className="hint">
-            目录主页必须写 <code>/eoe/index</code>，不再接受 <code>/eoe/</code>；普通页面用{" "}
-            <code>/reff/93df/l.html</code>。<code>.html/.md/.typ/.wj</code> 最终都输出同一个{" "}
-            <code>.html</code>，同一路径只保留一条内容。<code>/api</code> 是保留路径；
-            <code>/index.html</code> 是主页，只能编辑不能删除。SVG 文件使用{" "}
-            <code>/media/xxx.svg</code> 路径和 SVG 格式，原样输出，不套页面模板。CSS 文件必须使用{" "}
-            <code>/css/xxx</code> 路径和 CSS 格式；页面正文最前面写 <code>---</code>、
-            <code>css: /css/xxx.css</code>、<code>---</code> 才会加载它。
-          </p>
-        </details>
-
-        <div className="cnt-editor">
-          <CodeEditor
-            value={body}
-            format={format}
-            onChange={onBodyChange}
-            onCursorLineChange={onCursorLineChange}
-            fontSize={fontSize}
-            readOnly={contentLoading}
-          />
+    <>
+      <form className="ws-pane cnt-edit-form" onSubmit={event => { event.preventDefault(); onSave(); }}>
+        <div className="cnt-titlebar">
+          <h1>内容</h1>
+          <Inp value={slug} onChange={event => onSlugChange(event.target.value)}
+            placeholder="/路径/index.md" aria-label="内容路径" required />
+          {showPreviewToggle && previewSupported && (
+            <Btn onClick={onPreviewToggle} aria-expanded={previewOn}>{previewOn ? "隐藏预览" : "预览"}</Btn>
+          )}
+          <Btn onClick={() => setSettings(true)} aria-haspopup="dialog">更多</Btn>
         </div>
-
-        {rendersHtml(format) && (
-          <details className="cnt-hint">
-            <summary>
-              页面 &lt;head&gt; 自定义{" "}
-              <span style={{ color: "var(--faint)", fontSize: 12 }}>
-                {head.trim() ? `已设置 ${head.trim().length} 字符` : "未设置"}
-              </span>
-            </summary>
-            <p className="hint">
-              原样注入到 &lt;/head&gt; 之前，可写 meta、link、script 等标签；只影响当前这一页。
-              css / svg 类内容没有页面结构，不提供此项。
-            </p>
-            <Txt
-              value={head}
-              spellCheck={false}
-              placeholder={'<meta name="robots" content="noindex" />'}
-              onChange={(event) => onHeadChange(event.target.value)}
-            />
-          </details>
+        <div className="cnt-editor">
+          <CodeEditor value={body} format={format} onChange={onBodyChange}
+            onCursorLineChange={onCursorLineChange} fontSize={fontSize} />
+        </div>
+        {(saveError || draftError) && (
+          <div className="cnt-feedback" role="alert">
+            {saveError && <div>保存失败：{saveError}</div>}
+            {draftError && <div>{draftError}</div>}
+          </div>
         )}
-      </div>
-
-      {/* 保存条固定在 pane 底部并收成一行：版本说明 / 状态徽章 / 发布 / 保存。 */}
-      <div className="ws-save">
-        <Inp
-          value={message}
-          onChange={(event) => onMessageChange(event.target.value)}
-          placeholder="版本说明（可选）"
-          aria-label="版本说明"
-        />
-        <span className="row-tight">
-          {dirty && <Badge tone="warn">未保存</Badge>}
-          {contentLoading && <Badge tone="accent">加载正文…</Badge>}
-          <span className="hint" style={{ flex: "none" }}>
-            {formatLabel(format)} · {body.length} 字符
-          </span>
-        </span>
-        <span className="row-tight" style={{ flex: "none" }}>
-          <Ck
-            label="发布"
-            checked={published}
-            onChange={(event) => onPublishedChange(event.target.checked)}
-          />
-          <Btn variant="primary" type="submit" disabled={busy || contentLoading}>
-            {busy ? "保存中…" : "保存"}
+        <div className="cnt-savebar">
+          <div className="cnt-save-status" role="status">
+            <Badge tone={published ? "ok" : undefined}>{published ? (dirty ? "待发布" : "已发布") : "草稿"}</Badge>
+            {dirty && <span className="cnt-unsaved">未保存</span>}
+          </div>
+          <Btn variant="primary" type="submit" disabled={busy}>
+            {busy ? "保存中…" : published ? "保存并发布" : "保存草稿"}
           </Btn>
-        </span>
-      </div>
-    </form>
+        </div>
+      </form>
+      <Modal open={settings} onClose={() => setSettings(false)} label="内容设置">
+        <h2 className="modal-title">内容设置</h2>
+        <div className="cnt-settings">
+          <Lbl label="内容格式">
+            <Sel value={format} onChange={event => onFormatChange(event.target.value as ContentFormat)}>
+              <option value="markdown">Markdown</option>
+              <option value="html">HTML</option>
+              <option value="typst">Typst</option>
+              <option value="wikidot">Wikidot</option>
+              <option value="css">CSS</option>
+              <option value="svg">SVG</option>
+            </Sel>
+          </Lbl>
+          <Lbl label="编辑器字号">
+            <Sel value={fontSize} onChange={event => changeFontSize(Number(event.target.value))}>
+              {EDITOR_FONT_SIZES.map(size => <option key={size} value={size}>{size}px</option>)}
+            </Sel>
+          </Lbl>
+          <Lbl label="版本说明（可选）">
+            <Inp value={message} onChange={event => onMessageChange(event.target.value)} />
+          </Lbl>
+          <Ck label="保存时发布" checked={published} onChange={event => onPublishedChange(event.target.checked)} />
+          {rendersHtml(format) && (
+            <Lbl label="页面 <head> 自定义" hint="标签将插入当前页的 </head> 之前。">
+              <Txt value={head} spellCheck={false} placeholder={'<meta name="robots" content="noindex" />'}
+                onChange={event => onHeadChange(event.target.value)} />
+            </Lbl>
+          )}
+          <details className="cnt-hint">
+            <summary>路径与格式规则</summary>
+            <p className="hint">
+              目录主页使用 <code>/eoe/index</code>，普通页面使用 <code>/reff/93df/l.html</code>。
+              <code>.html/.md/.typ/.wj</code> 均输出为 <code>.html</code>，同一输出路径只保留一条内容。
+              <code>/api</code> 是保留路径，<code>/index.html</code> 主页可以编辑。
+              SVG 使用 <code>/media/xxx.svg</code>，CSS 使用 <code>/css/xxx</code>。
+              在页面的 front matter 中填写 <code>css: /css/xxx.css</code> 即可加载对应样式。
+            </p>
+          </details>
+          <div className="cnt-settings-actions">
+            <Btn onClick={() => { setSettings(false); onOpenHistory(); }}>版本历史</Btn>
+            <Btn onClick={async () => { if (await onReset()) setSettings(false); }} disabled={busy}>新建内容</Btn>
+            <Btn variant="primary" onClick={() => setSettings(false)}>完成</Btn>
+          </div>
+        </div>
+      </Modal>
+    </>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useGuardCtx } from "../hooks/useGuard";
-import { Badge, Btn, Skeleton, useConfirm } from "../ui/primitives";
+import { Badge, Btn, EmptyState, Skeleton, useConfirm } from "../ui/primitives";
 
 /* ============ 格式化 ============ */
 export function fmtBytes(bytes: number): string {
@@ -100,6 +100,32 @@ export function Table<T>(props: {
         {body}
       </table>
     </div>
+  );
+}
+
+export function ResponsiveTable<T>(props: Parameters<typeof Table<T>>[0] & {
+  summary: (row: T) => ReactNode;
+  details: (row: T) => ReactNode;
+}) {
+  const { rows, rowKey, loading, empty, summary, details } = props;
+  return (
+    <>
+      <div className="admin-table"><Table {...props} /></div>
+      <div className="admin-summaries">
+        {rows.length ? (
+          <ul>
+            {rows.map(row => (
+              <li key={rowKey(row)}>
+                <details>
+                  <summary>{summary(row)}</summary>
+                  <div className="admin-row-details">{details(row)}</div>
+                </details>
+              </li>
+            ))}
+          </ul>
+        ) : loading ? <Skeleton rows={4} /> : <EmptyState title={empty ?? "暂无数据"} />}
+      </div>
+    </>
   );
 }
 

@@ -645,28 +645,37 @@ pub async fn list_contents(pool: &PgPool) -> Result<Vec<Content>> {
     )
 }
 
-/// 列表摘要：只取元数据与正文长度，不读正文本体。
+/// 与编辑器一致，按源文件路径过滤摘要和总数。
+const CONTENT_PATH_FILTER: &str = "$1 = '' OR strpos(lower('/' || CASE
+    WHEN format = 'css' THEN slug
+    WHEN right(slug, 5) = '.html' THEN left(slug, -5) || CASE format
+        WHEN 'markdown' THEN '.md' WHEN 'typst' THEN '.typ'
+        WHEN 'wikidot' THEN '.wj' ELSE '.html' END
+    ELSE slug END), lower($1)) > 0";
+
 pub async fn list_content_summaries(
     pool: &PgPool,
     limit: i64,
     offset: i64,
+    query: &str,
 ) -> Result<Vec<crate::models::ContentSummary>> {
-    let limit = limit.clamp(1, 500);
-    Ok(sqlx::query_as::<_, crate::models::ContentSummary>(
+    let sql = format!(
         "SELECT id, slug, short_uuid, format, published, created_at, updated_at, rev_seq,
                 octet_length(body)::bigint AS size
-         FROM contents ORDER BY updated_at DESC LIMIT $1 OFFSET $2",
-    )
-    .bind(limit)
-    .bind(offset.max(0))
-    .fetch_all(pool)
-    .await?)
+         FROM contents WHERE {CONTENT_PATH_FILTER}
+         ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3"
+    );
+    Ok(sqlx::query_as::<_, crate::models::ContentSummary>(&sql)
+        .bind(query)
+        .bind(limit.clamp(1, 500))
+        .bind(offset.max(0))
+        .fetch_all(pool)
+        .await?)
 }
 
-pub async fn count_contents(pool: &PgPool) -> Result<i64> {
-    Ok(sqlx::query_scalar("SELECT count(*) FROM contents")
-        .fetch_one(pool)
-        .await?)
+pub async fn count_contents(pool: &PgPool, query: &str) -> Result<i64> {
+    let sql = format!("SELECT count(*) FROM contents WHERE {CONTENT_PATH_FILTER}");
+    Ok(sqlx::query_scalar(&sql).bind(query).fetch_one(pool).await?)
 }
 
 pub async fn list_published(pool: &PgPool) -> Result<Vec<Content>> {

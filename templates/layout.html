@@ -66,11 +66,21 @@
         {% endif %}
       </a>
       <button id="dir-tree-toggle" class="dir-tree-toggle" type="button" aria-expanded="false" aria-controls="dir-tree-panel" aria-haspopup="true">目录</button>
-      <nav class="nav">
-        {% for link in site.nav %}
-        <a href="{{ link.href }}">{{ link.label }}</a>
-        {% endfor %}
-      </nav>
+      <div class="section-nav">
+        <nav class="nav" aria-label="站点栏目">
+          {% for link in site.nav %}
+          <a href="{{ link.href }}">{{ link.label }}</a>
+          {% endfor %}
+        </nav>
+        <details class="section-nav-more" hidden>
+          <summary>更多栏目</summary>
+          <nav aria-label="全部栏目">
+            {% for link in site.nav %}
+            <a href="{{ link.href }}">{{ link.label }}</a>
+            {% endfor %}
+          </nav>
+        </details>
+      </div>
       <div class="actions">
         <div class="theme-picker">
           <button id="theme-toggle" type="button" aria-pressed="false" title="切换深色/浅色主题">主题</button>
@@ -106,6 +116,32 @@
       {% endif %}
     </footer>
     {% endif %}
+    <script>
+      (function () {
+        var wrapper = document.querySelector(".section-nav");
+        var nav = wrapper.querySelector(".nav");
+        var more = wrapper.querySelector(".section-nav-more");
+        var mobile = window.matchMedia("(max-width: 820px)");
+        function update() {
+          // 按整行宽度判断，避免按钮本身挤窄滚动区后导致无法隐藏。
+          more.hidden = !mobile.matches || nav.scrollWidth <= wrapper.clientWidth + 1;
+          if (more.hidden) more.open = false;
+        }
+        if (window.ResizeObserver) new ResizeObserver(update).observe(wrapper);
+        window.addEventListener("resize", update);
+        if (document.fonts) document.fonts.ready.then(update);
+        document.addEventListener("click", function (event) {
+          if (more.open && !more.contains(event.target)) more.open = false;
+        });
+        more.addEventListener("keydown", function (event) {
+          if (event.key !== "Escape" || !more.open) return;
+          event.preventDefault();
+          more.open = false;
+          more.querySelector("summary").focus();
+        });
+        update();
+      })();
+    </script>
     <script>
       (function () {
         var root = document.documentElement;

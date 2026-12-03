@@ -193,7 +193,7 @@ export function ProjectWorkspaceHeader({
   }
 
   return (
-    <div className="ws-bar" style={{ flex: "none" }}>
+    <div className="ws-bar project-header" style={{ flex: "none" }}>
       <h2
         style={{ fontSize: 17, margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
         title={selected.description || selected.slug}
@@ -217,7 +217,7 @@ export function ProjectWorkspaceHeader({
         ))}
       </Sel>
       <span
-        className="hint"
+        className="hint project-clone-address"
         style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 }}
         title={`${gitUrl(selected.slug)}\n${sshGitUrl(selected.slug)}`}
       >

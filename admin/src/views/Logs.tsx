@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { api, type LogEntry, type LogsResponse } from "../lib/api";
+import { useMediaQuery } from "./projects/hooks";
 import { useResource } from "../hooks/useResource";
-import { Badge, Btn, Ck, ErrorState, Inp, Lbl, Sel, useToast } from "../ui/primitives";
-import { Table, usePolling, type Column } from "./common";
+import { Badge, Btn, Ck, ErrorState, Inp, Lbl, Modal, Sel, useToast } from "../ui/primitives";
+import { ResponsiveTable, usePolling, type Column } from "./common";
 
 const SERVICES: [string, string][] = [
   ["all", "全部服务"],
@@ -42,6 +43,8 @@ function priorityTone(priority: string): "danger" | "warn" | "" {
 }
 
 export function Logs() {
+  const narrow = useMediaQuery("(max-width: 860px)");
+  const [detail, setDetail] = useState<LogEntry | null>(null);
   const [service, setService] = useState("all");
   const [level, setLevel] = useState("info");
   const [hours, setHours] = useState(24);
@@ -98,6 +101,7 @@ export function Logs() {
     ...entry,
     rowId: `${index}-${entry.timestamp}-${entry.service}`,
   }));
+  const priority = (entry: LogEntry) => <Badge tone={priorityTone(entry.priority)}>{PRIORITY_LABELS[entry.priority] ?? entry.priority}</Badge>;
   const columns: Column<Row>[] = [
     { key: "time", head: "时间", width: "160px", render: (e) => <span style={{ fontSize: 13 }}>{formatTime(e.timestamp)}</span> },
     {
@@ -110,19 +114,12 @@ export function Logs() {
       key: "level",
       head: "级别",
       width: "76px",
-      render: (e) => <Badge tone={priorityTone(e.priority)}>{PRIORITY_LABELS[e.priority] ?? e.priority}</Badge>,
+      render: priority,
     },
     {
       key: "message",
       head: "内容",
-      render: (e) => (
-        <div style={{ display: "grid", gap: 2 }}>
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-            {e.message}
-          </span>
-          {e.request_id && <code style={{ fontSize: 11, color: "var(--faint)" }}>请求 ID：{e.request_id}</code>}
-        </div>
-      ),
+      render: (e) => <button type="button" className="log-open" onClick={() => setDetail(e)}>{e.message}</button>,
     },
     {
       key: "actions",
@@ -137,6 +134,8 @@ export function Logs() {
 
   return (
     <div className="admin-view" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <details key={String(narrow)} className="log-filters" open={!narrow}>
+      <summary>筛选日志</summary>
       <form className="row" onSubmit={submit} style={{ flex: "none" }}>
         <Lbl label="日志来源">
           <Sel value={service} onChange={(e) => setService(e.target.value)} style={{ width: 170 }}>
@@ -165,6 +164,7 @@ export function Logs() {
           {loading ? "查询中…" : "查询"}
         </Btn>
       </form>
+      </details>
       <div className="row" style={{ flex: "none" }}>
         <Ck label="每 15 秒刷新" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
         <span style={{ color: "var(--faint)", fontSize: 11 }}>
@@ -180,8 +180,25 @@ export function Logs() {
         </Btn>
       </div>
       {logs.error && <ErrorState message={logs.error} onRetry={logs.retry} />}
-      <Table columns={columns} rows={rows} rowKey={(e) => e.rowId} loading={loading}
+      <ResponsiveTable columns={columns} rows={rows} rowKey={e => e.rowId} loading={loading}
+        summary={entry => <><time dateTime={entry.timestamp}>{formatTime(entry.timestamp)}</time>{priority(entry)}<span className="log-summary">{entry.message}</span></>}
+        details={entry => <><span>{SERVICE_LABELS[entry.service] ?? entry.service}</span><pre className="log-message">{entry.message}</pre>
+          {entry.request_id && <code>请求 ID {entry.request_id}</code>}
+          <Btn size="sm" onClick={() => void copy(entry)}>复制</Btn>
+        </>}
         empty="当前筛选条件下没有日志。" />
+      <Modal open={detail !== null} onClose={() => setDetail(null)} label="日志详情" wide>
+        {detail && <>
+          <h2 className="modal-title">日志详情</h2>
+          <p className="row-tight">{formatTime(detail.timestamp)} {priority(detail)} {SERVICE_LABELS[detail.service] ?? detail.service}</p>
+          {detail.request_id && <code>请求 ID {detail.request_id}</code>}
+          <pre className="log-message">{detail.message}</pre>
+          <div className="modal-acts">
+            <Btn onClick={() => void copy(detail)}>复制</Btn>
+            <Btn onClick={() => setDetail(null)}>关闭</Btn>
+          </div>
+        </>}
+      </Modal>
     </div>
   );
 }

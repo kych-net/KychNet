@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { editorPath, type ContentSummary } from "../../lib/api";
 import { Badge, Btn, ErrorState } from "../../ui/primitives";
 import { Table, type Column } from "../common";
@@ -6,6 +7,8 @@ import { formatLabel } from "./helpers";
 type Props = {
   items: ContentSummary[];
   loading: boolean;
+  total: number;
+  pagination: ReactNode;
   error: string;
   onRetry: () => void;
   onEdit: (item: ContentSummary) => void;
@@ -14,7 +17,7 @@ type Props = {
 };
 
 /** 全站内容清单（Dialog 内满高 pane）：Table 内滚 + sticky 表头；主页不可删除。 */
-export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onClose }: Props) {
+export function ListPane({ items, total, pagination, loading, error, onRetry, onEdit, onRemove, onClose }: Props) {
   const columns: Column<ContentSummary>[] = [
     {
       key: "path",
@@ -58,7 +61,7 @@ export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onC
   return (
     <section className="ws-pane" aria-label="全部内容">
       <div className="ws-bar">
-        <strong>全部内容（{items.length}）</strong>
+        <strong>内容清单（{total}）</strong>
         <div className="row-tight" style={{ marginLeft: "auto" }}>
           {error && items.length > 0 && (
             <Btn size="sm" onClick={onRetry}>
@@ -70,19 +73,20 @@ export function ListPane({ items, loading, error, onRetry, onEdit, onRemove, onC
           </Btn>
         </div>
       </div>
-      {error && items.length === 0 ? (
+      {error ? (
         <ErrorState message={error} onRetry={onRetry} />
       ) : (
         <div className="ws-scroll">
           <Table
             columns={columns}
-            rows={items}
+            rows={loading ? [] : items}
             rowKey={(item) => item.id}
             loading={loading}
             empty="还没有内容：在编辑器填写路径与正文即可创建第一篇。"
           />
         </div>
       )}
+      {pagination}
     </section>
   );
 }

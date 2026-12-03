@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { CodeEditor, type EditorFormat } from "./CodeEditor";
-import { Badge, Btn, EmptyState, Inp, Sel, Skeleton, Tabs, useConfirm, usePrompt, useToast } from "../../ui/primitives";
+import { Badge, Btn, EmptyState, Inp, Modal, Sel, Skeleton, Tabs, useConfirm, usePrompt, useToast } from "../../ui/primitives";
 import { EDITOR_FONT_SIZES, useEditorFontSize, useMediaQuery, useSaveShortcut } from "./hooks";
 import { normalizeChange, type LocalChange } from "../../lib/drafts";
 import { useCommitProject } from "./CommitPanel";
@@ -77,9 +77,14 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
   const toast = useToast();
   // 窄屏不并排 SVG 预览。
   const narrow = useMediaQuery("(max-width: 860px)");
-  const [mobilePane, setMobilePane] = useState<"tree" | "editor">("tree");
+  const [mobilePane, setMobilePane] = useState<"tree" | "editor">(ws.draftPath ? "editor" : "tree");
+  const [fileOptions, setFileOptions] = useState(false);
+  const [mobilePreview, setMobilePreview] = useState(false);
   const { commitProject } = useCommitProject(ws, commitBusy);
   const { file, draftPath, content, changes } = ws;
+  useEffect(() => {
+    if (draftPath) setMobilePane("editor");
+  }, [draftPath]);
   const pendingCount = Object.keys(changes).length;
   const { fontSize, changeFontSize } = useEditorFontSize();
 
@@ -215,8 +220,32 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
   const isSvg = currentFormat === "svg";
   const showPreview = isSvg && ws.svgPreviewOn && !narrow;
 
+  const fileTools = (
+    <>
+      <Sel value={fontSize} onChange={event => changeFontSize(Number(event.target.value))}
+        aria-label="编辑器字号" style={{ width: "auto" }}>
+        {EDITOR_FONT_SIZES.map(size => <option key={size} value={size}>{size}px</option>)}
+      </Sel>
+      {isSvg && <Btn size="sm" variant="ghost" onClick={() => {
+        if (narrow) {
+          setFileOptions(false);
+          setMobilePreview(true);
+        } else {
+          ws.setSvgPreviewOn(value => !value);
+        }
+      }}>
+        {showPreview ? "隐藏预览" : "预览 SVG"}
+      </Btn>}
+      {file && <>
+        <Btn size="sm" variant="ghost" onClick={() => { setFileOptions(false); void renameFile(); }}>重命名</Btn>
+        <Btn size="sm" variant="danger" onClick={() => { setFileOptions(false); void removeFile(); }}>标记删除</Btn>
+      </>}
+      <Btn size="sm" onClick={() => { setFileOptions(false); closeCurrentEditor(); }}>关闭文件</Btn>
+    </>
+  );
+
   return (
-    <div className="ws-split" style={{ flex: 1, minHeight: 0 }}>
+    <div className="ws-split project-files" style={{ flex: 1, minHeight: 0 }}>
       {narrow && (
         <div style={{ gridColumn: "1 / -1" }}>
           <Tabs
@@ -293,41 +322,20 @@ export function FilePane({ ws, commitBusy }: { ws: Workspace; commitBusy: BusyLo
                   <Badge tone="warn">待提交</Badge>
                 )}
               </span>
-              <span className="row-tight" style={{ marginLeft: "auto", flex: "none" }}>
-                <span className="hint" style={{ fontSize: 12 }}>
-                  {currentFormat} · {content.length} 字符
-                </span>
-                <Sel
-                  value={fontSize}
-                  onChange={(event) => changeFontSize(Number(event.target.value))}
-                  aria-label="编辑器字号"
-                  title="编辑器字号"
-                  style={{ width: "auto", padding: "2px 6px" }}
-                >
-                  {EDITOR_FONT_SIZES.map((size) => (
-                    <option key={size} value={size}>{size}px</option>
-                  ))}
-                </Sel>
-                {isSvg && (
-                  <Btn size="sm" variant="ghost" onClick={() => ws.setSvgPreviewOn((value) => !value)}>
-                    {ws.svgPreviewOn ? "隐藏预览" : "预览"}
-                  </Btn>
-                )}
-                {file && (
-                  <>
-                    <Btn size="sm" variant="ghost" onClick={() => void renameFile()}>
-                      重命名
-                    </Btn>
-                    <Btn size="sm" variant="ghost" style={{ color: "var(--danger)" }} onClick={() => void removeFile()}>
-                      标记删除
-                    </Btn>
-                  </>
-                )}
-                <Btn size="sm" variant="ghost" onClick={closeCurrentEditor}>
-                  关闭
-                </Btn>
-              </span>
+              {narrow ? <Btn className="project-file-more" onClick={() => setFileOptions(true)} aria-haspopup="dialog">文件选项</Btn>
+                : <span className="row-tight" style={{ marginLeft: "auto", flex: "none" }}>{fileTools}</span>}
             </div>
+            {narrow && <>
+              <Modal open={fileOptions} onClose={() => setFileOptions(false)} label="文件选项">
+                <h2 className="modal-title">文件选项</h2>
+                <p className="hint">{currentFormat} · {content.length} 字符</p>
+                <div className="cnt-settings-actions">{fileTools}</div>
+              </Modal>
+              <Modal open={mobilePreview && isSvg} onClose={() => setMobilePreview(false)} label="SVG 预览">
+                <iframe className="project-mobile-preview" title="SVG 预览" sandbox="" srcDoc={svgPreviewDocument(content)} />
+                <div className="modal-acts"><Btn onClick={() => setMobilePreview(false)}>关闭</Btn></div>
+              </Modal>
+            </>}
             {showPreview ? (
               <div
                 className="editor-split"

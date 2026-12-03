@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { api, type WorkflowRunner } from "../lib/api";
 import { useResource } from "../hooks/useResource";
-import { Badge, Btn, ErrorState, Inp, Lbl, useToast } from "../ui/primitives";
-import { SecretRow, Table, errMsg, fmtDate, type Column } from "./common";
+import { Badge, Btn, ErrorState, Inp, Lbl, Sel, useConfirm, useToast } from "../ui/primitives";
+import { SecretRow, ResponsiveTable, errMsg, fmtDate, type Column } from "./common";
 
 /**
  * 站点级执行器管理。工作流定义与运行记录属于项目（见项目 → 工作流），
@@ -10,9 +10,12 @@ import { SecretRow, Table, errMsg, fmtDate, type Column } from "./common";
  */
 export function Runners() {
   const runners = useResource<WorkflowRunner[]>(() => api.runners().then((r) => r.items));
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
   const [runnerName, setRunnerName] = useState("");
   const [code, setCode] = useState("");
   const toast = useToast();
+  const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -43,6 +46,9 @@ export function Runners() {
   }
 
   async function toggleRunner(runner: WorkflowRunner) {
+    if (runner.enabled && !(await confirm(`禁用执行器「${runner.name}」？禁用后该执行器将无法领取新的任务。`, {
+      title: "禁用执行器", okLabel: "禁用", danger: true,
+    }))) return;
     setBusyId(runner.id);
     try {
       await api.setRunnerEnabled(runner.id, !runner.enabled);
@@ -55,26 +61,25 @@ export function Runners() {
     }
   }
 
+  const rows = (runners.data ?? []).filter(runner =>
+    runner.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+    (status === "all" || runner.enabled === (status === "enabled")));
+  const state = (runner: WorkflowRunner) => runner.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="danger">已禁用</Badge>;
+  const seen = (runner: WorkflowRunner) => fmtDate(runner.last_seen_at, "从未");
+  const actions = (runner: WorkflowRunner) => (
+    <details className="row-actions">
+      <summary aria-label={`操作：${runner.name}`}>操作</summary>
+      <Btn size="sm" disabled={busyId !== null} variant={runner.enabled ? "danger" : "default"} onClick={() => void toggleRunner(runner)}>
+        {busyId === runner.id ? "处理中…" : runner.enabled ? "禁用执行器" : "启用执行器"}
+      </Btn>
+    </details>
+  );
   const columns: Column<WorkflowRunner>[] = [
-    { key: "name", head: "名称", render: (r) => <strong>{r.name}</strong> },
-    { key: "protocol", head: "协议", render: (r) => `v${r.protocol_version}` },
-    { key: "seen", head: "最近在线", render: (r) => fmtDate(r.last_seen_at, "从未") },
-    {
-      key: "state",
-      head: "状态",
-      render: (r) => (r.enabled ? <Badge tone="ok">已启用</Badge> : <Badge tone="danger">已禁用</Badge>),
-    },
-    {
-      key: "actions",
-      head: "操作",
-      align: "right",
-      width: "90px",
-      render: (r) => (
-        <Btn size="sm" disabled={busyId === r.id} onClick={() => void toggleRunner(r)}>
-          {busyId === r.id ? "处理中…" : r.enabled ? "禁用" : "启用"}
-        </Btn>
-      ),
-    },
+    { key: "name", head: "名称", render: runner => <strong>{runner.name}</strong> },
+    { key: "protocol", head: "协议", render: runner => `v${runner.protocol_version}` },
+    { key: "seen", head: "最近在线", render: seen },
+    { key: "state", head: "状态", render: state },
+    { key: "actions", head: "操作", width: "110px", render: actions },
   ];
 
   return (
@@ -98,12 +103,22 @@ export function Runners() {
         </div>
       )}
       {runners.error && <ErrorState message={runners.error} onRetry={runners.retry} />}
-      <Table
+      <div className="admin-filters">
+        <Inp type="search" aria-label="搜索执行器名称" placeholder="搜索执行器名称" value={search} onChange={event => setSearch(event.target.value)} />
+        <Sel aria-label="执行器状态" value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="all">全部状态</option>
+          <option value="enabled">已启用</option>
+          <option value="disabled">已禁用</option>
+        </Sel>
+      </div>
+      <ResponsiveTable
         columns={columns}
-        rows={runners.data ?? []}
+        rows={rows}
+        summary={runner => <><strong>{runner.name}</strong>{state(runner)}<span>{seen(runner)}</span></>}
+        details={runner => <><span>协议 v{runner.protocol_version}</span>{actions(runner)}</>}
         rowKey={(r) => r.id}
         loading={runners.loading}
-        empty="还没有执行器。在上方填写名称并生成注册码，交给 kychrunner 注册后即可运行工作流。"
+        empty="没有符合条件的执行器。"
       />
     </div>
   );

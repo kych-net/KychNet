@@ -24,8 +24,9 @@ pub(crate) async fn contents(
     }
     let limit = query.limit.unwrap_or(100);
     let offset = query.offset.unwrap_or(0);
-    let items = service::list_content_summaries(&state.pool, limit, offset).await?;
-    let total = service::count_contents(&state.pool).await?;
+    let search = query.q.as_deref().unwrap_or_default().trim();
+    let items = service::list_content_summaries(&state.pool, limit, offset, search).await?;
+    let total = service::count_contents(&state.pool, search).await?;
     Ok(Json(json!({ "items": items, "total": total })))
 }
 
@@ -60,6 +61,7 @@ pub(crate) struct ContentsQuery {
     limit: Option<i64>,
     #[serde(default)]
     offset: Option<i64>,
+    q: Option<String>,
 }
 
 impl ContentsQuery {
@@ -80,7 +82,7 @@ pub(crate) async fn content_one(
     current_user(&state, &session).await?;
     let content = service::find_content_by_id(&state.pool, id)
         .await?
-        .context("内容不存在")?;
+        .ok_or_else(|| ApiError::with_status(StatusCode::NOT_FOUND, "内容不存在"))?;
     Ok(Json(
         json!({ "item": content, "filename": content.filename() }),
     ))

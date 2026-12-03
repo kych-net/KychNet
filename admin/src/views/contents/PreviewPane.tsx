@@ -6,6 +6,7 @@ import { formatLabel, normalizeHeading, previewDocument, stripPreviewHeader, sup
 
 type Props = {
   body: string;
+  active?: boolean;
   format: ContentFormat;
   /** 源码光标所在行；预览只在该行变化时跟随，不接管用户手动滚动。 */
   cursorLine: number;
@@ -14,17 +15,20 @@ type Props = {
 };
 
 /** 实时预览 pane：防抖渲染 + 按源码光标位置同步预览。只在需要时挂载。 */
-export function PreviewPane({ body, format, cursorLine, onClose }: Props) {
+export function PreviewPane({ body, format, cursorLine, onClose, active = true }: Props) {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const previewSupported = supportsPreview(format);
 
+  const rendered = useRef<{ body: string; format: ContentFormat }>();
   useEffect(() => {
-    if (!previewSupported) return;
+    if (!active || !previewSupported || (rendered.current?.body === body && rendered.current.format === format)) return;
+    rendered.current = undefined;
     // SVG 直接交给 iframe；Markdown 和 HTML 用浏览器端渲染，不走 API。
     if (format === "svg") {
+      rendered.current = { body, format };
       setPreviewHtml(body);
       setPreviewError("");
       setPreviewLoading(false);
@@ -49,6 +53,7 @@ export function PreviewPane({ body, format, cursorLine, onClose }: Props) {
             html = marked.parse(source, { async: false, gfm: true, breaks: false }) as string;
           }
           if (cancelled) return;
+          rendered.current = { body, format };
           setPreviewHtml(html);
           setPreviewError("");
         } catch (e) {
@@ -73,6 +78,7 @@ export function PreviewPane({ body, format, cursorLine, onClose }: Props) {
         .previewContent(format, body)
         .then((result) => {
           if (!cancelled) {
+            rendered.current = { body, format };
             setPreviewHtml(result.html);
             setPreviewError("");
           }
@@ -91,7 +97,7 @@ export function PreviewPane({ body, format, cursorLine, onClose }: Props) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [body, format, previewSupported]);
+  }, [active, body, format, previewSupported]);
 
   // 源码光标行 → 预览纵坐标。只监听光标行与预览内容变化，不监听编辑器滚动，
   // 因此用户可以自由浏览预览，不会被源码滚动位置抢走。

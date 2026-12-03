@@ -3,7 +3,7 @@ import { api, type Project, type ProjectDirItem, type ProjectFile } from "../lib
 import { useBusy, useMediaQuery } from "./projects/hooks";
 import { useResource } from "../hooks/useResource";
 import { useGuardCtx } from "../hooks/useGuard";
-import { Badge, EmptyState, Tabs, useConfirm, useToast, type TabItem } from "../ui/primitives";
+import { Badge, EmptyState, ErrorState, Skeleton, Tabs, useConfirm, useToast, type TabItem } from "../ui/primitives";
 import { draftKey, flushPersist, loadChanges, persistChanges, type ChangeMap } from "../lib/drafts";
 import type { Locks, Workspace, WorkspaceTab } from "./projects/common";
 import { ProjectNav, ProjectSidebar } from "./projects/ProjectList";
@@ -24,17 +24,16 @@ import { ProjectWorkflowsPanel } from "./Workflows";
  */
 export function Projects({
   isAdmin,
-  initialProjectId,
-  initialRef,
-  initialFile,
-  onInitialConsumed,
+  projectId,
+  refName,
+  filePath,
+  onLocationChange,
 }: {
   isAdmin: boolean;
-  /** 深链 ?project=<id>&ref=&file=：列表就绪后自动打开一次，刷新列表不重复触发。 */
-  initialProjectId?: string;
-  initialRef?: string;
-  initialFile?: string;
-  onInitialConsumed?: () => void;
+  projectId?: string;
+  refName?: string;
+  filePath?: string;
+  onLocationChange: (project?: string, ref?: string, file?: string, replace?: boolean) => void;
 }) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -59,6 +58,9 @@ export function Projects({
     discussionAction: useBusy(),
   };
 
+  const [linkLoading, setLinkLoading] = useState(!!projectId);
+  const [linkError, setLinkError] = useState("");
+  const [linkRetry, setLinkRetry] = useState(0);
   const [selected, setSelected] = useState<Project | null>(null);
   const [branch, setBranch] = useState("main");
   const [branches, setBranches] = useState<string[]>([]);
@@ -103,7 +105,7 @@ export function Projects({
   const pendingCount = Object.keys(changes).length;
   const pendingRef = useRef(0);
   pendingRef.current = pendingCount;
-  const { setGuard, setDirty: setGlobalDirty } = useGuardCtx();
+  const { canLeave, setGuard, setDirty: setGlobalDirty } = useGuardCtx();
 
   // 草稿随改动节流落盘；桶 key 跟随当前项目 / 分支，切换时不会串写。
   useEffect(() => {
@@ -138,8 +140,11 @@ export function Projects({
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [pendingCount]);
 
+  const mounted = useRef(false);
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       // 卸载前把待写草稿立刻落盘，并统一作废在途响应。
       flushPersist();
       fileGen.current += 1;
@@ -148,45 +153,91 @@ export function Projects({
     };
   }, []);
 
-  // 深链只在首次拿到项目列表时消费一次：打开项目 → 切到指定 ref → 打开文件。
-  // 每步之间用 selectedRef 校验，期间用户切走就中止，不抢用户的操作。
-  const deepLinkDone = useRef(false);
+  const changesRef = useRef(changes);
+  changesRef.current = changes;
+  const handledLocation = useRef<string>();
+  const locations = useRef(new Map<string, { ref: string; file?: string }>());
+  const locationKey = (project?: string, ref?: string, path?: string) => JSON.stringify([project, ref, path]);
+
+  function publishLocation(project?: string, ref?: string, path?: string, replace = false) {
+    if (!mounted.current) return;
+    if (project && ref) locations.current.set(project, { ref, file: path });
+    handledLocation.current = locationKey(project, ref, path);
+    onLocationChange(project, ref, path, replace);
+  }
+
   useEffect(() => {
-    // 加载失败时不消费：重试成功后再打开，避免把网络错误误报成「项目不存在」。
-    if (!initialProjectId || deepLinkDone.current || projects.loading || projects.error) return;
-    deepLinkDone.current = true;
-    onInitialConsumed?.();
-    const found = (projects.data ?? []).find((project) => project.id === initialProjectId);
-    if (!found) {
-      toast("链接指向的项目不存在或无权访问", "danger");
+    const key = locationKey(projectId, refName, filePath);
+    if (handledLocation.current === key) return;
+    let cancelled = false;
+    setLinkError("");
+    if (!projectId) {
+      clearProject();
       return;
     }
+    setLinkLoading(true);
+    fileGen.current += 1;
+    treeGen.current += 1;
     void (async () => {
-      await selectProject(found);
-      if (selectedRef.current?.id !== found.id) return;
-      if (initialRef && initialRef !== branchRef.current) await switchBranch(initialRef);
-      if (initialFile && selectedRef.current?.id === found.id) await openFile(initialFile);
+      try {
+        const detail = await api.project(projectId);
+        if (cancelled) return;
+        const next = refName || detail.item.default_branch;
+        openWorkspace(detail.item, next, detail.branches);
+        const folder = filePath?.split("/").slice(0, -1).join("/") ?? "";
+        const operations = [loadTree(detail.item, next, folder, true)];
+        if (filePath) operations.push(openFile(filePath, true));
+        await Promise.all(operations);
+        if (!cancelled) {
+          locations.current.set(projectId, { ref: next, file: filePath });
+          if (!refName) publishLocation(projectId, next, filePath, true);
+        }
+      } catch (error) {
+        if (!cancelled) setLinkError((error as Error).message);
+      } finally {
+        if (!cancelled) setLinkLoading(false);
+      }
     })();
+    return () => { cancelled = true; };
+    // URL 改变时应用已通过全局离开守卫的目标。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialProjectId, projects.loading, projects.data]);
+  }, [projectId, refName, filePath, linkRetry]);
 
-  function closeEditor() {
+  function closeEditor(updateUrl = true) {
     fileGen.current += 1;
     setFile(null);
     setDraftPath("");
     setContent("");
+    if (updateUrl && selectedRef.current) publishLocation(selectedRef.current.id, branchRef.current);
+  }
+
+  function clearProject() {
+    flushPersist();
+    closeEditor(false);
+    changesRef.current = {};
+    treeGen.current += 1;
+    detailGen.current += 1;
+    selectedRef.current = null;
+    setSelected(null);
+    setChanges({});
+    setItems([]);
+    setDir("");
+    setCommitMessage("");
+    setLinkError("");
+    setLinkLoading(false);
   }
 
   function restoreDrafts(project: Project, ref: string) {
     // 先把旧桶的待写草稿落盘，再换到新桶。
     flushPersist();
     const restored = loadChanges(draftKey(project.id, ref));
+    changesRef.current = restored;
     setChanges(restored);
     const count = Object.keys(restored).length;
     if (count > 0) toast(`恢复自上次未提交的改动（${count} 个文件）`, "info");
   }
 
-  async function loadTree(project: Project, ref: string, path: string) {
+  async function loadTree(project: Project, ref: string, path: string, linked = false) {
     const gen = ++treeGen.current;
     setTreeLoading(true);
     try {
@@ -194,85 +245,75 @@ export function Projects({
       // 代际或项目已变：丢弃陈旧响应（含快速切换项目时的慢响应）。
       if (gen !== treeGen.current || selectedRef.current?.id !== project.id) return;
       setItems(result.items);
-      setBranches(result.branches.length > 0 ? result.branches : [project.default_branch]);
+      setBranches(Array.from(new Set([...(result.branches.length ? result.branches : [project.default_branch]), ref])));
       setDir(path);
       setTreeLoading(false);
     } catch (e) {
       if (gen !== treeGen.current || selectedRef.current?.id !== project.id) return;
       setTreeLoading(false);
+      if (linked) throw e;
       toast((e as Error).message, "danger");
     }
   }
 
-  async function openFile(path: string) {
+  async function openFile(path: string, linked = false) {
     const project = selectedRef.current;
     if (!project) return;
     const gen = ++fileGen.current;
     try {
       const result = await api.projectFile(project.id, branchRef.current, path);
       if (gen !== fileGen.current) return;
-      if (!result.item) {
-        toast("文件不存在", "danger");
-        return;
-      }
       const item = result.item;
+      const existing = changesRef.current[path];
+      if (!item && existing?.kind !== "add") throw new Error("文件不存在");
       setFile(item);
-      setDraftPath(item.path);
-      const existing = changes[item.path];
-      setContent(existing && existing.kind !== "delete" ? existing.content : item.content);
+      setDraftPath(path);
+      setContent(existing && existing.kind !== "delete" ? existing.content : item?.content ?? "");
+      if (!linked) publishLocation(project.id, branchRef.current, path);
       // 重新打开文件即取消其删除标记；其余草稿保持不动。
       if (existing?.kind === "delete") {
         setChanges((current) => {
           const rest = { ...current };
-          delete rest[item.path];
+          delete rest[path];
           return rest;
         });
       }
     } catch (e) {
       if (gen !== fileGen.current) return;
+      if (linked) throw e;
       toast((e as Error).message, "danger");
     }
   }
 
-  async function selectProject(project: Project) {
-    if (
-      selected &&
-      selected.id !== project.id &&
-      pendingCount > 0 &&
-      !(await confirm("待提交的更改会保留为本机草稿，重新打开这个项目可以继续提交。继续切换？", {
-        title: "未提交的更改",
-        okLabel: "继续切换",
-        danger: true,
-      }))
-    ) {
-      // 拒绝切换：内存选中未变，窄屏项目按钮与宽屏列表的高亮自动停在原项目。
-      return;
-    }
+  function openWorkspace(project: Project, ref: string, refs = [ref]) {
     setSelected(project);
-    // 渲染期同步的 ref 这里立即跟上：深链的「选项目→切分支→开文件」链条
-    // 与快速连点场景都要在 React 重渲染前读到最新选中。
     selectedRef.current = project;
-    setBranch(project.default_branch);
-    branchRef.current = project.default_branch;
-    setBranches([project.default_branch]);
+    setBranch(ref);
+    branchRef.current = ref;
+    setBranches(Array.from(new Set([...refs, ref])));
     setDir("");
     setItems([]);
     detailGen.current += 1;
-    setDetailResetToken((value) => value + 1);
-    closeEditor();
+    setDetailResetToken(value => value + 1);
+    closeEditor(false);
     setCommitMessage("");
-    restoreDrafts(project, project.default_branch);
+    restoreDrafts(project, ref);
     setTab("files");
-    setPrForm((form) => ({ ...form, source: project.default_branch, target: project.default_branch }));
-    try {
-      const detail = await api.project(project.id);
-      // 快速连点两个项目时，先发起的响应回来不能覆盖当前项目的分支列表。
-      if (selectedRef.current?.id !== project.id) return;
-      setBranches(detail.branches.length > 0 ? detail.branches : [project.default_branch]);
-      await loadTree(project, project.default_branch, "");
-    } catch (e) {
-      if (selectedRef.current?.id === project.id) toast((e as Error).message, "danger");
-    }
+    setPrForm(form => ({ ...form, source: ref, target: project.default_branch }));
+  }
+
+  async function selectProject(project: Project) {
+    if (selectedRef.current?.id === project.id && !linkError && !linkLoading) return;
+    if (!(await canLeave())) return;
+    const remembered = locations.current.get(project.id);
+    const ref = remembered?.ref ?? project.default_branch;
+    setLinkError("");
+    setLinkLoading(false);
+    openWorkspace(project, ref);
+    publishLocation(project.id, ref, remembered?.file);
+    const folder = remembered?.file?.split("/").slice(0, -1).join("/") ?? "";
+    void loadTree(project, ref, folder);
+    if (remembered?.file) void openFile(remembered.file, true).catch(error => setLinkError(error.message));
   }
 
   /** 切换分支的统一入口：草稿留在原分支桶、清空详情、刷新文件树。 */
@@ -299,7 +340,9 @@ export function Projects({
     branchRef.current = next;
     detailGen.current += 1;
     setDetailResetToken((value) => value + 1);
-    closeEditor();
+    closeEditor(false);
+    publishLocation(project.id, next);
+    setLinkError("");
     setDir("");
     setItems([]);
     await loadTree(project, next, "");
@@ -312,22 +355,17 @@ export function Projects({
     refreshProjects: projects.refresh,
     projectBusy: locks.project,
     clearWorkspace: () => {
-      // 归档 / 删除后回列表：草稿已落盘，清掉内存态避免守卫误报。
-      flushPersist();
-      setChanges({});
-      closeEditor();
-      setItems([]);
-      setDir("");
-      setCommitMessage("");
-      detailGen.current += 1;
-      setDetailResetToken((value) => value + 1);
+      clearProject();
+      publishLocation();
     },
   });
 
   // 邮箱式右栏：选中项目 → 工作区（头部信息与 Tabs 同行，面板直接铺满）；
   // 未选中 → 空态提示。
   let workspace: ReactNode;
-  if (selected) {
+  if (linkLoading) {
+    workspace = <Skeleton rows={5} />;
+  } else if (selected) {
     const ws: Workspace = {
       project: selected,
       branch,
@@ -343,7 +381,10 @@ export function Projects({
       file,
       setFile,
       draftPath,
-      setDraftPath,
+      setDraftPath: (value: string) => {
+        setDraftPath(value);
+        if (value) publishLocation(selected.id, branchRef.current, value);
+      },
       content,
       setContent,
       svgPreviewOn,
@@ -360,9 +401,10 @@ export function Projects({
       setBranch: (value: string) => {
         setBranch(value);
         branchRef.current = value;
+        publishLocation(selected.id, value);
       },
       openFile,
-      closeEditor,
+      closeEditor: () => closeEditor(),
       gotoTab: setTab,
     };
 
@@ -446,6 +488,12 @@ export function Projects({
   }
 
   const onSelect = (project: Project) => void selectProject(project);
+  const linkFeedback = linkError && (
+    <ErrorState message={linkError} onRetry={() => {
+      handledLocation.current = undefined;
+      setLinkRetry(current => current + 1);
+    }} />
+  );
 
   // 窄屏：左列收成顶部「项目 ▾」菜单按钮＋新建 / 导入，工作区占满剩余高度。
   if (narrow) {
@@ -455,8 +503,14 @@ export function Projects({
           resource={projects}
           selectedId={selected?.id ?? null}
           onSelect={onSelect}
+          onBack={selected ? async () => {
+            if (!(await canLeave())) return;
+            clearProject();
+            publishLocation();
+          } : undefined}
           formBusy={locks.form}
         />
+        {linkFeedback}
         {workspace}
       </div>
     );
@@ -474,7 +528,7 @@ export function Projects({
           onSelect={onSelect}
           formBusy={locks.form}
         />
-        {workspace}
+        <div className="ws-pane">{linkFeedback}{workspace}</div>
       </div>
     </div>
   );

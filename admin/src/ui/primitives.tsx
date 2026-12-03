@@ -42,13 +42,17 @@ const FOCUSABLE = ["button:not([disabled])", "input:not([disabled])", "select:no
 export function Modal({ open, onClose, label, children, wide, danger }: { open: boolean; onClose: () => void; label: string; children: ReactNode; wide?: boolean; danger?: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     if (!open) return;
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const p = ref.current;
     (p?.querySelector<HTMLElement>(FOCUSABLE) ?? p)?.focus();
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+      const dialogs = document.querySelectorAll(".modal");
+      if (dialogs[dialogs.length - 1] !== ref.current) return;
+      if (e.key === "Escape") { e.preventDefault(); close.current(); return; }
       if (e.key !== "Tab") return;
       const nodes = Array.from(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter(n => n.getClientRects().length > 0);
       if (!nodes.length) { e.preventDefault(); ref.current?.focus(); return; }
@@ -62,7 +66,7 @@ export function Modal({ open, onClose, label, children, wide, danger }: { open: 
       const o = opener.current; opener.current = null;
       if (o && document.contains(o)) o.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   return (
     <div className="backdrop" onMouseDown={onClose}>

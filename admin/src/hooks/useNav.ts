@@ -1,63 +1,94 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type CanLeave = () => Promise<boolean>;
+const selectionKeys = ["page", "project", "ref", "file"];
 
-function decodePath(value: string): string {
-  try { return decodeURIComponent(value); } catch { return value; }
+function readRoute(url: URL, base: string, initial: string): string {
+  const params = url.searchParams;
+  if (params.get("project")) return "projects";
+  if (params.get("page")) return "contents";
+  let path = url.pathname;
+  try { path = decodeURIComponent(path); } catch {}
+  return (path.startsWith(base) ? path.slice(base.length).replace(/\/+$/, "") : "") || initial;
 }
 
-/** 路径路由 + 离开守卫 + 浏览器前进后退。 */
+function selection(url: URL, base: string, initial: string) {
+  return JSON.stringify([readRoute(url, base, initial), ...selectionKeys.map(key => url.searchParams.get(key))]);
+}
+
 export function useNav(base: string, initial: string, canLeave: CanLeave) {
-  const read = useCallback(() => {
-    const path = decodePath(location.pathname).replace(/\/+$/, "");
-    const prefix = decodePath(base).replace(/\/+$/, "");
-    const rest = path.startsWith(prefix) ? path.slice(prefix.length) : "";
-    return rest.replace(/^\//, "") || initial;
-  }, [base, initial]);
-
-  const [route, setRoute] = useState(read);
-  const idx = useRef(0);
+  const [url, setUrl] = useState(() => new URL(location.href));
+  const current = useRef(url);
+  const index = useRef<number>(history.state?.adminIndex ?? 0);
   const restoring = useRef(false);
-  const routeRef = useRef(route);
-  routeRef.current = route;
+  const popGeneration = useRef(0);
 
-  useEffect(() => {
-    history.replaceState({ k: 0 }, "", `${base.replace(/\/+$/, "")}/${routeRef.current}`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const commit = useCallback((next: URL, replace = false) => {
+    if (!replace) index.current += 1;
+    const state = { ...history.state, adminIndex: index.current };
+    if (replace) history.replaceState(state, "", next);
+    else history.pushState(state, "", next);
+    current.current = next;
+    setUrl(next);
   }, []);
 
+  const normalize = useCallback((route: string) => {
+    const next = new URL(current.current);
+    next.pathname = base + route;
+    if (next.href !== current.current.href || history.state?.adminIndex == null) commit(next, true);
+  }, [base, commit]);
+
   useEffect(() => {
-    async function onPop(e: PopStateEvent) {
-      if (restoring.current) { restoring.current = false; return; }
-      const next = read();
-      const st = e.state as { k?: number } | null;
-      const nextIdx = typeof st?.k === "number" ? st.k : null;
-      if (next === routeRef.current) return;
-      if (!(await canLeave())) {
-        if (nextIdx !== null && nextIdx !== idx.current) {
+    normalize(readRoute(current.current, base, initial));
+    async function onPop(event: PopStateEvent) {
+      if (restoring.current) {
+        restoring.current = false;
+        return;
+      }
+      const generation = ++popGeneration.current;
+      const next = new URL(location.href);
+      const nextIndex = event.state?.adminIndex as number | undefined;
+      const changed = selection(next, base, initial) !== selection(current.current, base, initial);
+      const allowed = !changed || await canLeave();
+      if (generation !== popGeneration.current) return;
+      if (!allowed) {
+        if (nextIndex !== undefined && nextIndex !== index.current) {
           restoring.current = true;
-          history.go(idx.current - nextIdx);
+          history.go(index.current - nextIndex);
         } else {
-          history.pushState({ k: idx.current }, "", `${base.replace(/\/+$/, "")}/${routeRef.current}`);
+          commit(current.current);
         }
         return;
       }
-      if (nextIdx !== null) idx.current = nextIdx;
-      setRoute(next);
+      index.current = nextIndex ?? index.current;
+      const route = readRoute(next, base, initial);
+      next.pathname = base + route;
+      commit(next, true);
     }
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [read, canLeave, base]);
+  }, [base, initial, canLeave, commit, normalize]);
 
-  const navigate = useCallback(async (next: string) => {
-    if (next === routeRef.current) return true;
+  const navigate = useCallback(async (route: string) => {
+    if (route === readRoute(current.current, base, initial)) return true;
     if (!(await canLeave())) return false;
-    idx.current += 1;
-    history.pushState({ k: idx.current }, "", `${base.replace(/\/+$/, "")}/${next}`);
-    setRoute(next);
-    window.scrollTo({ top: 0 });
+    const next = new URL(current.current);
+    next.pathname = base + route;
+    for (const key of selectionKeys) next.searchParams.delete(key);
+    commit(next);
     return true;
-  }, [canLeave, base]);
+  }, [base, initial, canLeave, commit]);
 
-  return { route, navigate };
+  const updateSelection = useCallback((route: string, values: Record<string, string | undefined>, replace = false) => {
+    if (route !== readRoute(current.current, base, initial)) return;
+    const next = new URL(current.current);
+    for (const key of selectionKeys) {
+      const value = values[key];
+      if (value) next.searchParams.set(key, value);
+      else next.searchParams.delete(key);
+    }
+    if (next.href !== current.current.href) commit(next, replace);
+  }, [base, initial, commit]);
+
+  return { route: readRoute(url, base, initial), params: url.searchParams, navigate, normalize, updateSelection };
 }

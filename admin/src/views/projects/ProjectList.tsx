@@ -403,6 +403,7 @@ export interface ProjectNavProps {
   selectedId: string | null;
   onSelect: (project: Project) => void;
   formBusy: BusyLock;
+  onBack?: () => void;
 }
 
 /**
@@ -410,7 +411,7 @@ export interface ProjectNavProps {
  * （当前项高亮、列表内滚），新建 / 导入折叠进「＋」菜单；按钮文案直接跟随
  * 真实选中项，守卫拒绝切换后无需重挂即自动回到当前项目。
  */
-export function ProjectNav({ resource, selectedId, onSelect, formBusy }: ProjectNavProps) {
+export function ProjectNav({ resource, selectedId, onSelect, formBusy, onBack }: ProjectNavProps) {
   const forms = useProjectForms(resource, formBusy, onSelect);
   const [projectOpen, setProjectOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -424,7 +425,8 @@ export function ProjectNav({ resource, selectedId, onSelect, formBusy }: Project
       : "选择项目";
 
   return (
-    <div className="ws-bar">
+    <div className="ws-bar project-mobile-nav">
+      {onBack && <Btn onClick={onBack}>项目列表</Btn>}
       <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
         <Btn
           aria-haspopup="menu"

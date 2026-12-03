@@ -1,11 +1,20 @@
 import { useState, type FormEvent } from "react";
 import { api, type Invite } from "../lib/api";
 import { useResource } from "../hooks/useResource";
-import { Badge, Btn, ErrorState, Inp, Lbl, useConfirm, useToast } from "../ui/primitives";
-import { SecretRow, Table, errMsg, type Column } from "./common";
+import { Badge, Btn, ErrorState, Inp, Lbl, Sel, useConfirm, useToast } from "../ui/primitives";
+import { SecretRow, ResponsiveTable, errMsg, fmtDate, type Column } from "./common";
+
+function inviteStatus(invite: Invite) {
+  if (invite.revoked_at) return "已作废";
+  if (invite.expires_at && Date.parse(invite.expires_at) <= Date.now()) return "已过期";
+  if (invite.used_count >= invite.max_uses) return "已用完";
+  return "可用";
+}
 
 export function Invites() {
   const invites = useResource<Invite[]>(() => api.invites().then((r) => r.items));
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
   const [maxUses, setMaxUses] = useState(1);
   const [expiresInDays, setExpiresInDays] = useState(7);
   const toast = useToast();
@@ -62,30 +71,26 @@ export function Invites() {
     }
   }
 
+  const rows = (invites.data ?? []).filter(invite =>
+    invite.code_prefix.toLowerCase().includes(search.trim().toLowerCase()) &&
+    (!status || inviteStatus(invite) === status));
+  const uses = (invite: Invite) => `${invite.used_count}/${invite.max_uses}`;
+  const expiry = (invite: Invite) => fmtDate(invite.expires_at, "永不过期");
+  const state = (invite: Invite) => <Badge tone={inviteStatus(invite) === "可用" ? "ok" : "warn"}>{inviteStatus(invite)}</Badge>;
+  const actions = (invite: Invite) => !invite.revoked_at && (
+    <details className="row-actions">
+      <summary aria-label={`操作：${invite.code_prefix}`}>操作</summary>
+      <Btn size="sm" variant="danger" disabled={busyId !== null} onClick={() => void revoke(invite)}>
+        {busyId === invite.id ? "作废中…" : "作废邀请码"}
+      </Btn>
+    </details>
+  );
   const columns: Column<Invite>[] = [
-    {
-      key: "prefix",
-      head: "邀请码（前缀）",
-      render: (i) => (
-        <code title="完整邀请码仅在生成时显示一次，之后无法恢复">{i.code_prefix}…</code>
-      ),
-    },
-    { key: "uses", head: "使用", render: (i) => `${i.used_count}/${i.max_uses}` },
-    { key: "expires", head: "过期", render: (i) => i.expires_at ?? "永不过期" },
-    {
-      key: "actions",
-      head: "操作",
-      align: "right",
-      width: "90px",
-      render: (i) =>
-        i.revoked_at ? (
-          <Badge tone="danger">已作废</Badge>
-        ) : (
-          <Btn size="sm" variant="danger" disabled={busyId === i.id} onClick={() => void revoke(i)}>
-            {busyId === i.id ? "作废中…" : "作废"}
-          </Btn>
-        ),
-    },
+    { key: "prefix", head: "邀请码（前缀）", render: invite => <code>{invite.code_prefix}…</code> },
+    { key: "uses", head: "使用", render: uses },
+    { key: "expires", head: "过期", render: expiry },
+    { key: "state", head: "状态", render: state },
+    { key: "actions", head: "操作", width: "110px", render: actions },
   ];
 
   return (
@@ -110,12 +115,21 @@ export function Invites() {
         </div>
       )}
       {invites.error && <ErrorState message={invites.error} onRetry={invites.retry} />}
-      <Table
+      <div className="admin-filters">
+        <Inp type="search" aria-label="搜索邀请码前缀" placeholder="搜索邀请码前缀" value={search} onChange={event => setSearch(event.target.value)} />
+        <Sel aria-label="邀请码状态" value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="">全部状态</option>
+          {["可用", "已过期", "已用完", "已作废"].map(value => <option key={value}>{value}</option>)}
+        </Sel>
+      </div>
+      <ResponsiveTable
         columns={columns}
-        rows={invites.data ?? []}
+        rows={rows}
+        summary={invite => <><code>{invite.code_prefix}…</code>{state(invite)}<span>已用 {uses(invite)}</span></>}
+        details={invite => <><span>过期时间 {expiry(invite)}</span>{actions(invite)}</>}
         rowKey={(i) => i.id}
         loading={invites.loading}
-        empty="还没有邀请码。在上方设置使用次数与有效期后点「生成」，把生成的邀请码发给要邀请的人。"
+        empty="没有符合条件的邀请码。"
       />
     </div>
   );
